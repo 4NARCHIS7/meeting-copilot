@@ -73,3 +73,26 @@ def test_segment_needs_existing_meeting():
             "INSERT INTO segments (meeting_id, channel, t_start, t_end, text, text_raw)"
             " VALUES (12345, 'me', 0, 1, 'a', 'a')"
         )
+
+
+def test_statement_splitter_keeps_trigger_bodies_whole():
+    from meeting_copilot.db import _split_statements
+
+    sql = (
+        "-- comment; with a semicolon\n"
+        "CREATE TABLE t (x TEXT DEFAULT 'a;b');\n"
+        "CREATE TRIGGER tr AFTER INSERT ON t BEGIN\n"
+        "    UPDATE t SET x = 'c';\n"
+        "    DELETE FROM t WHERE x = 'd';\n"
+        "END;\n"
+    )
+    statements = _split_statements(sql)
+    assert len(statements) == 2
+    assert statements[1].startswith("CREATE TRIGGER") and statements[1].endswith("END;")
+
+
+def test_incomplete_statement_is_an_error():
+    from meeting_copilot.db import _split_statements
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        _split_statements("CREATE TABLE t (x TEXT")

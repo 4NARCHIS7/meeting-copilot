@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ class StoredSegment:
     t_end: float
     text: str
     text_raw: str
+    speaker: str | None = None  # a name inside the channel; None until diarization (v1.5)
 
     @property
     def label(self) -> str:
@@ -51,6 +53,7 @@ def save_meeting(
     stt_engine: str,
     language: str,
     segments: list[StoredSegment],
+    started_at: str | None = None,
 ) -> int:
     with conn:  # one transaction: either the whole meeting is stored or nothing
         cur = conn.execute(
@@ -59,7 +62,7 @@ def save_meeting(
             (
                 title,
                 source_name,
-                datetime.now(UTC).isoformat(timespec="seconds"),
+                started_at or datetime.now(UTC).isoformat(timespec="seconds"),
                 duration_s,
                 stt_engine,
                 language,
@@ -67,10 +70,10 @@ def save_meeting(
         )
         meeting_id = int(cur.lastrowid)
         conn.executemany(
-            "INSERT INTO segments (meeting_id, channel, t_start, t_end, text, text_raw)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO segments (meeting_id, channel, speaker, t_start, t_end, text, text_raw)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
-                (meeting_id, s.channel.value, s.t_start, s.t_end, s.text, s.text_raw)
+                (meeting_id, s.channel.value, s.speaker, s.t_start, s.t_end, s.text, s.text_raw)
                 for s in segments
             ],
         )
@@ -79,12 +82,14 @@ def save_meeting(
 
 def load_segments(conn: sqlite3.Connection, meeting_id: int) -> list[StoredSegment]:
     rows = conn.execute(
-        "SELECT channel, t_start, t_end, text, text_raw FROM segments"
+        "SELECT channel, speaker, t_start, t_end, text, text_raw FROM segments"
         " WHERE meeting_id = ? ORDER BY t_start, channel",
         (meeting_id,),
     ).fetchall()
     return [
-        StoredSegment(Channel(r["channel"]), r["t_start"], r["t_end"], r["text"], r["text_raw"])
+        StoredSegment(
+            Channel(r["channel"]), r["t_start"], r["t_end"], r["text"], r["text_raw"], r["speaker"]
+        )
         for r in rows
     ]
 
@@ -94,3 +99,62 @@ def format_timestamp(seconds: float) -> str:
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
     return f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+# ------------------------------------------------------------------ text transcript import
+
+_LABEL_TO_CHANNEL = {label.lower(): channel for channel, label in CHANNEL_LABELS.items()}
+_LINE = re.compile(r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s*([^:(]+?)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$")
+_DATE = re.compile(r"^date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.IGNORECASE)
+LAST_SEGMENT_S = 5.0
+
+
+@dataclass(frozen=True)
+class ParsedTranscript:
+    title: str
+    date: str | None
+    segments: list[StoredSegment]
+
+
+def parse_transcript(text: str, *, default_title: str) -> ParsedTranscript:
+    """Parse a plain-text transcript, one utterance per line::
+
+        # Планёрка мобильной команды
+        date: 2026-11-10
+
+        [00:05] Я: Всем привет.
+        [00:12] Собеседник (Олег): Привет! По релизу...
+
+    Labels are Я / Собеседник / Спикер, an optional name goes in brackets. A line without
+    a timestamp continues the previous utterance. Each utterance ends where the next begins.
+    """
+    title, date = default_title, None
+    rows: list[tuple[float, Channel, str | None, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("# ") and not rows:
+            title = line[2:].strip()
+            continue
+        if (m := _DATE.match(line)) and not rows:
+            date = m.group(1)
+            continue
+        m = _LINE.match(line)
+        if m:
+            h, mm, ss, label, name, body = m.groups()
+            channel = _LABEL_TO_CHANNEL.get(label.strip().lower())
+            if channel is None:
+                raise ValueError(f"Unknown speaker label {label!r} in line: {line!r}")
+            t = int(h or 0) * 3600 + int(mm) * 60 + int(ss)
+            rows.append((float(t), channel, (name or "").strip() or None, body.strip()))
+        elif rows:
+            t, channel, name, body = rows[-1]
+            rows[-1] = (t, channel, name, f"{body} {line}")
+        else:
+            raise ValueError(f"Text before the first timestamped line: {line!r}")
+    segments = []
+    for i, (t, channel, name, body) in enumerate(rows):
+        end = rows[i + 1][0] if i + 1 < len(rows) else t + LAST_SEGMENT_S
+        segments.append(StoredSegment(channel, t, max(t, end), body, body, name))
+    return ParsedTranscript(title, date, segments)

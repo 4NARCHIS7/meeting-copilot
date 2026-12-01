@@ -1,0 +1,384 @@
+"""Knowledge-base writes: documents in, meetings re-indexed, vectors kept consistent.
+
+Every write follows the same shape:
+1. compute chunks and embeddings outside any transaction (slow, read-only);
+2. in one short transaction, delete the owner's old chunks and insert the new ones.
+Triggers remove the old full-text rows, ON DELETE CASCADE removes the old vectors, and the
+UNIQUE (owner, ordinal) index makes a duplicate chunk impossible rather than unlikely.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from meeting_copilot.audio import Channel
+from meeting_copilot.glossary import Glossary
+from meeting_copilot.kb.chunking import (
+    Chunk,
+    chunk_markdown,
+    chunk_meeting,
+    chunk_pages,
+    chunk_plain_text,
+)
+from meeting_copilot.kb.embeddings import Embedder
+from meeting_copilot.kb.text import fts_document
+from meeting_copilot.transcripts import StoredSegment
+
+SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pdf"}
+MAX_PDF_PAGES = 300
+MAX_DOCUMENT_CHARS = 2_000_000
+MAX_NAME_CHARS = 200
+
+
+class KnowledgeBaseError(RuntimeError):
+    pass
+
+
+class EmbeddingMismatchError(KnowledgeBaseError):
+    pass
+
+
+class DocumentError(KnowledgeBaseError):
+    pass
+
+
+# ------------------------------------------------------------------------ model guard
+
+
+def _meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM kb_meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def stored_embedding_model(conn: sqlite3.Connection) -> tuple[str, int] | None:
+    name, dim = _meta(conn, "embedding_model"), _meta(conn, "embedding_dim")
+    return (name, int(dim)) if name and dim else None
+
+
+def check_embedding_model(conn: sqlite3.Connection, embedder: Embedder) -> None:
+    """Refuse to mix vectors of different models: their similarities mean nothing together."""
+    embedder.load()
+    stored = stored_embedding_model(conn)
+    if stored and stored != (embedder.name, embedder.dim):
+        raise EmbeddingMismatchError(
+            f"The knowledge base was indexed with {stored[0]} ({stored[1]}-d), "
+            f"but the current model is {embedder.name} ({embedder.dim}-d). "
+            "Run `mc reindex --all` to re-embed everything with the current model."
+        )
+
+
+def _record_model(conn: sqlite3.Connection, embedder: Embedder) -> None:
+    conn.executemany(
+        "INSERT INTO kb_meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [("embedding_model", embedder.name), ("embedding_dim", str(embedder.dim))],
+    )
+
+
+# ---------------------------------------------------------------------- chunk writing
+
+_OWNER_COLUMNS = ("meeting_id", "document_id")
+
+
+def _vector_blob(vector: np.ndarray) -> bytes:
+    return np.asarray(vector, dtype="<f4").tobytes()
+
+
+def _replace_chunks(
+    conn: sqlite3.Connection,
+    owner_column: str,
+    owner_id: int,
+    chunks: list[Chunk],
+    vectors: np.ndarray,
+) -> None:
+    """Swap the owner's chunks for new ones. The caller holds the transaction."""
+    if owner_column not in _OWNER_COLUMNS:  # never interpolate anything else into SQL
+        raise ValueError(owner_column)
+    if len(chunks) != len(vectors):
+        raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+    conn.execute(f"DELETE FROM chunks WHERE {owner_column} = ?", (owner_id,))  # noqa: S608
+    for chunk, vector in zip(chunks, vectors, strict=True):
+        cur = conn.execute(
+            f"INSERT INTO chunks ({owner_column}, ordinal, text, search_text,"  # noqa: S608
+            " t_start, t_end, page, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                owner_id,
+                chunk.ordinal,
+                chunk.text,
+                chunk.search_text,
+                chunk.t_start,
+                chunk.t_end,
+                chunk.page,
+                chunk.section,
+            ),
+        )
+        chunk_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO chunks_fts (rowid, stems) VALUES (?, ?)",
+            (chunk_id, fts_document(chunk.search_text)),
+        )
+        conn.execute(
+            "INSERT INTO chunk_vectors (chunk_id, vector) VALUES (?, ?)",
+            (chunk_id, _vector_blob(vector)),
+        )
+
+
+# --------------------------------------------------------------------------- meetings
+
+
+def meeting_context(title: str, started_at: str | None) -> str:
+    return f"{title} ({started_at[:10]})" if started_at else title
+
+
+@dataclass(frozen=True)
+class _MeetingPlan:
+    meeting_id: int
+    text_updates: list[tuple[str, int]]  # (new segment text, segment id)
+    chunks: list[Chunk]
+    vectors: np.ndarray
+
+
+def _plan_meeting(
+    conn: sqlite3.Connection, embedder: Embedder, meeting_id: int, glossary: Glossary | None
+) -> _MeetingPlan:
+    meeting = conn.execute(
+        "SELECT title, started_at FROM meetings WHERE id = ?", (meeting_id,)
+    ).fetchone()
+    if meeting is None:
+        raise KnowledgeBaseError(f"Meeting #{meeting_id} does not exist")
+    rows = conn.execute(
+        "SELECT id, channel, speaker, t_start, t_end, text, text_raw FROM segments"
+        " WHERE meeting_id = ? ORDER BY t_start, channel, id",
+        (meeting_id,),
+    ).fetchall()
+    updates: list[tuple[str, int]] = []
+    segments: list[StoredSegment] = []
+    for r in rows:
+        text = glossary.apply(r["text_raw"]) if glossary is not None else r["text"]
+        if text != r["text"]:
+            updates.append((text, r["id"]))
+        segments.append(
+            StoredSegment(
+                Channel(r["channel"]), r["t_start"], r["t_end"], text, r["text_raw"], r["speaker"]
+            )
+        )
+    chunks = chunk_meeting(
+        segments, context=meeting_context(meeting["title"], meeting["started_at"])
+    )
+    vectors = embedder.embed_passages([c.search_text for c in chunks])
+    return _MeetingPlan(meeting_id, updates, chunks, vectors)
+
+
+def _apply_meeting_plan(conn: sqlite3.Connection, plan: _MeetingPlan) -> None:
+    conn.executemany("UPDATE segments SET text = ? WHERE id = ?", plan.text_updates)
+    _replace_chunks(conn, "meeting_id", plan.meeting_id, plan.chunks, plan.vectors)
+
+
+def reindex_meeting(
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    meeting_id: int,
+    *,
+    glossary: Glossary | None = None,
+) -> int:
+    """Rebuild one meeting's chunks, full-text rows and vectors from its segments.
+
+    Idempotent: running it twice gives the same chunks, never duplicates. Use it after
+    * re-transcription: replace the meeting's segments, then call this;
+    * a glossary update: pass ``glossary`` and every segment's ``text`` is recomputed from
+      the untouched ``text_raw`` first, so new term fixes apply to old meetings too.
+    Returns the number of chunks. Segments and chunks change in one transaction.
+    """
+    check_embedding_model(conn, embedder)
+    plan = _plan_meeting(conn, embedder, meeting_id, glossary)
+    with conn:
+        _apply_meeting_plan(conn, plan)
+        _record_model(conn, embedder)
+    return len(plan.chunks)
+
+
+def import_transcript(
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    path: Path,
+    *,
+    glossary: Glossary | None = None,
+    max_bytes: int,
+) -> tuple[int, int]:
+    """Store a plain-text transcript (format: ``transcripts.parse_transcript``) as a meeting
+    and index it. Returns (meeting id, number of chunks)."""
+    from meeting_copilot.transcripts import parse_transcript, save_meeting
+
+    if path.stat().st_size > max_bytes:
+        raise DocumentError(f"{_safe_name(path)}: larger than {max_bytes / 2**20:.0f} MB")
+    parsed = parse_transcript(
+        _decode_text(path.read_bytes(), _safe_name(path)), default_title=path.stem
+    )
+    if not parsed.segments:
+        raise DocumentError(f"{_safe_name(path)}: no timestamped lines found")
+    segments = parsed.segments
+    if glossary is not None:
+        segments = [
+            StoredSegment(
+                s.channel, s.t_start, s.t_end, glossary.apply(s.text_raw), s.text_raw, s.speaker
+            )
+            for s in segments
+        ]
+    meeting_id = save_meeting(
+        conn,
+        title=parsed.title,
+        source_name=_safe_name(path),
+        duration_s=max(s.t_end for s in segments),
+        stt_engine="import",
+        language="ru",
+        segments=segments,
+        started_at=parsed.date,
+    )
+    return meeting_id, reindex_meeting(conn, embedder, meeting_id)
+
+
+# -------------------------------------------------------------------------- documents
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    document_id: int
+    name: str
+    chunks: int
+    created: bool  # False: the same file (by SHA-256) was already in the knowledge base
+
+
+def _safe_name(path: Path) -> str:
+    name = re.sub(r"[\x00-\x1f\x7f]", "", path.name).strip() or "document"
+    return name[:MAX_NAME_CHARS]
+
+
+def _decode_text(data: bytes, name: str) -> str:
+    if b"\x00" in data:
+        raise DocumentError(f"{name}: looks like a binary file, not text")
+    for encoding in ("utf-8-sig", "cp1251"):  # cp1251: older Russian Windows files
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:  # pragma: no cover - cp1251 decodes any byte sequence
+        raise DocumentError(f"{name}: unknown text encoding")
+    if len(text) > MAX_DOCUMENT_CHARS:
+        raise DocumentError(f"{name}: more than {MAX_DOCUMENT_CHARS:,} characters")
+    return text
+
+
+def _pdf_pages(data: bytes, name: str) -> list[str]:
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            raise DocumentError(f"{name}: encrypted PDFs are not supported")
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise DocumentError(f"{name}: more than {MAX_PDF_PAGES} pages")
+        pages, total = [], 0
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            total += len(text)
+            if total > MAX_DOCUMENT_CHARS:
+                raise DocumentError(f"{name}: more than {MAX_DOCUMENT_CHARS:,} characters")
+            pages.append(text)
+    except DocumentError:
+        raise
+    except (PyPdfError, ValueError, KeyError, TypeError, OSError) as exc:
+        raise DocumentError(f"{name}: cannot read PDF ({exc.__class__.__name__})") from exc
+    return pages
+
+
+def chunk_document(data: bytes, name: str, kind: str) -> tuple[list[Chunk], int | None]:
+    """Parse a document's bytes into chunks; returns (chunks, page count for PDFs)."""
+    if kind == "pdf":
+        pages = _pdf_pages(data, name)
+        return chunk_pages(pages, context=name), len(pages)
+    text = _decode_text(data, name)
+    if kind == "md":
+        return chunk_markdown(text, context=name), None
+    return chunk_plain_text(text, context=name), None
+
+
+def ingest_document(
+    conn: sqlite3.Connection, embedder: Embedder, path: Path, *, max_bytes: int
+) -> IngestResult:
+    """Add a .md / .txt / .pdf file. The same content twice is stored once."""
+    name = _safe_name(path)
+    kind = SUPPORTED_SUFFIXES.get(path.suffix.lower())
+    if kind is None:
+        raise DocumentError(
+            f"{name}: unsupported type; use {', '.join(sorted(SUPPORTED_SUFFIXES))}"
+        )
+    size = path.stat().st_size
+    if size > max_bytes:  # checked before reading anything into memory
+        raise DocumentError(
+            f"{name}: {size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB"
+        )
+    data = path.read_bytes()
+    sha256 = hashlib.sha256(data).hexdigest()
+    existing = conn.execute(
+        "SELECT d.id, d.name, COUNT(c.id) FROM documents d LEFT JOIN chunks c"
+        " ON c.document_id = d.id WHERE d.sha256 = ? GROUP BY d.id",
+        (sha256,),
+    ).fetchone()
+    if existing:
+        return IngestResult(existing[0], existing[1], existing[2], created=False)
+
+    chunks, pages = chunk_document(data, name, kind)
+    if not chunks:
+        raise DocumentError(f"{name}: no text found (a scanned PDF needs OCR, not supported)")
+    check_embedding_model(conn, embedder)
+    vectors = embedder.embed_passages([c.search_text for c in chunks])
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO documents (name, kind, sha256, size_bytes, pages) VALUES (?, ?, ?, ?, ?)",
+            (name, kind, sha256, size, pages),
+        )
+        document_id = int(cur.lastrowid)
+        _replace_chunks(conn, "document_id", document_id, chunks, vectors)
+        _record_model(conn, embedder)
+    return IngestResult(document_id, name, len(chunks), created=True)
+
+
+# ---------------------------------------------------------------------------- reindex
+
+
+def reindex_all(
+    conn: sqlite3.Connection, embedder: Embedder, *, glossary: Glossary | None = None
+) -> tuple[int, int]:
+    """Re-embed the whole knowledge base with the current model (after switching models).
+
+    Meetings are re-chunked from their segments (with ``glossary`` re-applied if given);
+    document chunks keep their text and only get new vectors. Everything is computed
+    first and written in one transaction, so a failure leaves the old index intact.
+    Returns (meetings, documents) processed.
+    """
+    embedder.load()
+    meeting_ids = [r[0] for r in conn.execute("SELECT id FROM meetings ORDER BY id")]
+    plans = [_plan_meeting(conn, embedder, mid, glossary) for mid in meeting_ids]
+    doc_rows = conn.execute(
+        "SELECT id, search_text FROM chunks WHERE document_id IS NOT NULL ORDER BY id"
+    ).fetchall()
+    doc_vectors = embedder.embed_passages([r["search_text"] for r in doc_rows])
+    documents = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    with conn:
+        for plan in plans:
+            _apply_meeting_plan(conn, plan)
+        conn.executemany(
+            "UPDATE chunk_vectors SET vector = ? WHERE chunk_id = ?",
+            [(_vector_blob(v), r["id"]) for r, v in zip(doc_rows, doc_vectors, strict=True)],
+        )
+        _record_model(conn, embedder)
+    return len(plans), documents

@@ -33,6 +33,11 @@ class STTEngineName(StrEnum):
     NEMOTRON_MLX = "nemotron-mlx"
 
 
+class EmbeddingModelName(StrEnum):
+    E5_SMALL = "e5-small"
+    FAKE = "fake"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix=ENV_PREFIX,
@@ -48,6 +53,8 @@ class Settings(BaseSettings):
     stt_engine: STTEngineName = STTEngineName.WHISPER_MLX
     stt_language: str = Field(default="ru", pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
     glossary_path: Path | None = None
+    embedding_model: EmbeddingModelName = EmbeddingModelName.E5_SMALL
+    max_document_mb: int = Field(default=20, ge=1, le=200)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1, le=65535)
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR)$")

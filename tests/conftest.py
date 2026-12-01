@@ -14,6 +14,8 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     for key in list(os.environ):
         if key.upper().startswith("MC_"):
             monkeypatch.delenv(key)
+    # Commands that index meetings must not load the real embedding model in unit tests.
+    monkeypatch.setenv("MC_EMBEDDING_MODEL", "fake")
     monkeypatch.chdir(tmp_path)
     return tmp_path
 

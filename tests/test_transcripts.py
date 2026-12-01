@@ -59,3 +59,31 @@ def test_format_timestamp():
     assert format_timestamp(0) == "00:00"
     assert format_timestamp(75.9) == "01:15"
     assert format_timestamp(3725) == "1:02:05"
+
+
+def test_parse_transcript_reads_title_date_labels_and_names():
+    from meeting_copilot.transcripts import parse_transcript
+
+    parsed = parse_transcript(
+        "# Планёрка\ndate: 2026-11-10\n\n"
+        "[00:05] Я: Привет.\n"
+        "[00:12] Собеседник (Олег): Релиз\nпереносим.\n"
+        "[1:02:03] Спикер: Итоги.\n",
+        default_title="file",
+    )
+    assert (parsed.title, parsed.date) == ("Планёрка", "2026-11-10")
+    a, b, c = parsed.segments
+    assert (a.channel, a.t_start, a.t_end, a.speaker) == (Channel.ME, 5, 12, None)
+    assert (b.channel, b.speaker, b.text) == (Channel.THEM, "Олег", "Релиз переносим.")
+    assert (c.channel, c.t_start, c.t_end) == (Channel.MIXED, 3723, 3728)
+
+
+def test_parse_transcript_rejects_unknown_labels_and_stray_text():
+    import pytest
+
+    from meeting_copilot.transcripts import parse_transcript
+
+    with pytest.raises(ValueError, match="label"):
+        parse_transcript("[00:01] Робот: бип", default_title="x")
+    with pytest.raises(ValueError, match="before the first"):
+        parse_transcript("просто текст", default_title="x")

@@ -51,3 +51,35 @@ def test_network_is_blocked_in_tests():
     # Guards the guard: if pytest-socket stops working, tests could silently call real APIs.
     with pytest.raises(Exception, match=r"(?i)socket"):
         socket.create_connection(("example.com", 80), timeout=1)
+
+
+def test_cli_transcribe_also_indexes_the_meeting(monkeypatch, stereo_wav, capsys):
+    monkeypatch.setenv("MC_STT_ENGINE", "fake")
+    assert main(["transcribe", str(stereo_wav), "--split-stereo"]) == 0
+    assert "search chunks" in capsys.readouterr().out
+    conn = open_db("data/meeting_copilot.sqlite3")
+    assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] >= 1
+
+
+def test_cli_knowledge_base_round_trip(tmp_path, capsys):
+    from pathlib import Path
+
+    corpus = Path(__file__).parents[1] / "bench" / "kb"
+    assert main(["ingest", str(corpus / "docs")]) == 0
+    assert main(["import-transcript", str(corpus / "meetings" / "2026-11-24_retro.md")]) == 0
+    capsys.readouterr()
+    assert main(["search", "откат helm rollback", "-k", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "1. architecture.md" in out and "fts #" in out
+    assert main(["ingest", str(corpus / "docs" / "architecture.md")]) == 0
+    assert "unchanged" in capsys.readouterr().out
+    assert main(["reindex", "--meeting", "1"]) == 0
+    assert main(["reindex", "--all"]) == 0
+    assert "re-indexed 1 meetings" in capsys.readouterr().out
+
+
+def test_cli_ingest_reports_rejected_files(tmp_path, capsys):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"%PDF-1.7 broken")
+    assert main(["ingest", str(bad)]) == 1
+    assert "cannot read PDF" in capsys.readouterr().err

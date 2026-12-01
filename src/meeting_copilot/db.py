@@ -67,10 +67,27 @@ def migrate(conn: sqlite3.Connection) -> int:
 
 
 def _split_statements(sql: str) -> list[str]:
-    # Our migrations contain no triggers or string literals with ';', so a plain
-    # split on statement boundaries is enough and keeps the runner transactional.
-    without_comments = "\n".join(line.split("--", 1)[0] for line in sql.splitlines())
-    return [s.strip() for s in without_comments.split(";") if s.strip()]
+    """Split a migration file into statements, line by line.
+
+    ``sqlite3.complete_statement`` understands quotes, comments and CREATE TRIGGER ...
+    BEGIN ... END bodies, so semicolons inside them do not end a statement.
+    (executescript() would do the splitting too, but it commits on its own and would
+    break the one-transaction-per-migration guarantee.)
+    """
+    statements, buffer = [], ""
+    for line in sql.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            if _has_code(buffer):
+                statements.append(buffer.strip())
+            buffer = ""
+    if _has_code(buffer):
+        raise RuntimeError(f"Incomplete SQL statement at the end of a migration: {buffer!r}")
+    return statements
+
+
+def _has_code(sql: str) -> bool:
+    return any(line.split("--", 1)[0].strip(" ;\t\r\n") for line in sql.splitlines())
 
 
 def open_db(path: Path | str) -> sqlite3.Connection:
