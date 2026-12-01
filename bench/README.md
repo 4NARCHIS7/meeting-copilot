@@ -1,0 +1,66 @@
+# STT benchmark
+
+Goal of Day 1: choose **one** speech-to-text engine for v1 by measurement, not by reputation.
+Candidates: Whisper large-v3-turbo (MLX) and NVIDIA Nemotron 3.5 ASR Streaming 0.6B (MLX).
+
+## What is measured
+
+| Metric | Meaning |
+|---|---|
+| WER | word error rate after lower-casing, ё→е and dropping punctuation |
+| Terms | glossary terms spelled exactly as in `glossary.toml` (strict: "Кубернетис" ≠ "Kubernetes") |
+| RTF | transcription time / audio duration; below 1 is faster than real time |
+| Peak MLX memory | GPU memory used by the model during transcription |
+| Streaming lag | Nemotron only: look-ahead + p95 compute per 160 ms chunk ≈ how late live text trails speech |
+
+Each engine is scored twice: `raw`, and `glossary` with every glossary mechanism it supports
+(Whisper: prompt hint + replacement; Nemotron: replacement only, its MLX port has no prompt).
+
+## Recordings
+
+Recordings live in `data/bench/` (ignored by git). Never commit them.
+
+**Set A — reading with a known text (exact WER).**
+Read `texts/standup_ru.txt` aloud in QuickTime Player → File → New Audio Recording.
+Read naturally, as in a real call: say the English terms the way you normally say them.
+Make two takes, 4–5 minutes each:
+
+- `data/bench/a_headset.m4a` — headset / AirPods microphone;
+- `data/bench/a_builtin_1.m4a`, `a_builtin_2.m4a` — the MacBook's built-in microphone (recorded).
+
+**Set B — spontaneous speech (optional, 8–10 min).** A fragment of a public Russian IT talk
+with human-made subtitles, saved as `data/bench/b_talk.m4a` with the subtitle text as
+`data/bench/b_talk.txt`. Use it locally only: third-party audio is not ours to publish.
+
+**Synthetic smoke test.** Before recording anything, check the pipeline end to end with the
+macOS voice Milena. Its WER is optimistic and says nothing about real calls.
+
+## Commands
+
+```bash
+uv run mc bench-tts                                        # data/bench/tts_milena.wav
+uv run mc bench --audio data/bench/tts_milena.wav --reference bench/texts/standup_ru.txt
+uv run mc bench --audio data/bench/a_builtin_1.m4a --audio data/bench/a_builtin_2.m4a \
+    --reference bench/texts/standup_ru.txt
+uv run mc bench --audio data/bench/b_talk.m4a --reference data/bench/b_talk.txt   # set B
+```
+
+One run takes one reference text, so set B is scored by a separate command.
+
+Reports are written to `data/bench/reports/stt-<time>.md` (tables + full transcripts) and
+`.json` (raw numbers).
+
+## Decision rule for v1
+
+1. Discard an engine whose streaming or batch RTF is above 0.5 (no headroom for two tracks).
+2. Among the rest, pick the lower **WER with glossary** on set A; a gap under 2 points is a tie.
+3. On a tie, prefer the engine that streams (Nemotron): live text appears while you speak.
+4. If an engine misses the same term consistently, add the misspelling to `glossary.toml`
+   and re-run; do not tune the glossary on set B, so set B stays an honest check.
+
+## Result (2026-12-01)
+
+Whisper large-v3-turbo won on the author's built-in-microphone takes: hold-out WER 26.9% vs
+33.5%, terms 62% vs 54%. Full table and consequences:
+[docs/decisions/0001-stt-engine.md](../docs/decisions/0001-stt-engine.md).
+Still to record: the headset take, `data/bench/a_headset.m4a`.

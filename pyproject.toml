@@ -1,0 +1,60 @@
+[project]
+name = "meeting-copilot"
+version = "0.1.0"
+description = "Meeting Copilot: live meeting transcription and grounded Q&A over past meetings and documents"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "numpy>=2.0",
+    # PyAV ships its own FFmpeg libraries: no system ffmpeg needed to decode m4a/mp3/opus.
+    "av>=14",
+]
+
+[project.optional-dependencies]
+# Local speech-to-text on Apple Silicon only. The Linux demo server never installs these.
+mlx = [
+    "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-audio>=0.6.9; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[project.scripts]
+mc = "meeting_copilot.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-socket>=0.7",
+    "httpx>=0.27",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# SQL migrations live inside the package and must ship with it.
+source-include = ["src/meeting_copilot/migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests must never touch the network: any socket other than a Unix socket fails the test.
+addopts = "--disable-socket --allow-unix-socket -m 'not mlx'"
+markers = [
+    "mlx: needs Apple Silicon, the mlx extra and downloaded models (run with: -m mlx)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Cyrillic text in strings and comments is intentional
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S104"]  # pytest asserts; tests pass 0.0.0.0 to check it is refused

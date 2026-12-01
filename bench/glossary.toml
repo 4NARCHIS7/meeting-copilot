@@ -1,0 +1,213 @@
+# Project glossary: how terms must be spelled in transcripts, and the ways speech-to-text
+# writes them instead. Variants are matched case-insensitively as whole words; a space in a
+# variant also matches a hyphen ("пул реквест" = "пул-реквест").
+#
+# Each term has two groups of variants:
+#   1. standard: how Russian-speaking engineers usually say the term, with case endings,
+#      so that the other participants' speech is covered, not only one speaker's;
+#   2. observed: misspellings seen in our benchmark recordings (take a_builtin_1 only;
+#      a_builtin_2 stays untouched as an honest hold-out check).
+#
+# Rules: never add a common Russian word that could appear in a work meeting
+# (e.g. "кабинет", "центре", "жира", "эластик", "докеры"): replacing it would corrupt
+# correct text. Such confusions are left for the LLM stage, which also sees the raw text.
+
+[[term]]
+canonical = "PostgreSQL"
+variants = [
+    "постгрес", "постгреса", "постгресе", "постгресу", "постгресом", "постгре",
+    "постгрескьюэль", "постгрес кьюэль", "постгрескуэль", "postgres", "postgre sql",
+]
+
+[[term]]
+canonical = "GitLab"
+variants = ["гитлаб", "гитлаба", "гитлабе", "гитлабу", "гитлабом", "гит лаб", "git lab"]
+
+[[term]]
+canonical = "pull request"
+variants = [
+    "пулреквест", "пулреквеста", "пулреквесте", "пулреквесты", "пулреквестов",
+    "пул реквест", "пул реквеста", "пулл реквест", "пуллреквест", "pull-request", "pullrequest",
+    # observed
+    "полреквест", "полреквеста",
+]
+
+[[term]]
+canonical = "code review"
+variants = ["код ревью", "кодревью", "code-review"]
+
+[[term]]
+canonical = "Redis"
+variants = [
+    "редис", "редиса", "редисе", "редису", "редисом", "рэдис",
+    # observed
+    "ридис", "ридисе",
+]
+
+[[term]]
+canonical = "latency"
+variants = [
+    "лейтенси", "латенси", "лэйтенси",
+    # observed
+    "летенси",
+]
+
+[[term]]
+canonical = "Kubernetes"
+variants = [
+    "кубернетис", "кубернетиса", "кубернетисе", "кубернетисом",
+    "кубернетес", "кубернетеса", "кубернетесе", "кубер нетис",
+    "кубер", "кубера", "кубере", "кубером",
+    # observed
+    "кибернет", "кибернета", "кибернете",
+]
+
+[[term]]
+canonical = "Helm"
+variants = ["хелм", "хелма", "хелме", "хелмом", "хельм", "хельма", "хельме"]
+
+[[term]]
+canonical = "Terraform"
+variants = [
+    "терраформ", "терраформа", "терраформе", "терраформом", "тераформ", "тераформа", "тераформе",
+]
+
+[[term]]
+canonical = "staging"
+variants = [
+    "стейджинг", "стейджинга", "стейджинге", "стэйджинг", "стейдж", "стейдже",
+    # observed
+    "стейдинг", "стейдинге", "стейгинг", "стейгинге",
+]
+
+[[term]]
+canonical = "production"
+variants = [
+    "продакшн", "продакшен", "продакшена", "продакшене", "продакшна", "продакшне",
+    # observed
+    "продактен",
+]
+
+[[term]]
+canonical = "OAuth"
+variants = ["оаутх", "о аутх", "оаус", "оауф", "о ауф", "o auth"]
+
+[[term]]
+canonical = "Kafka"
+variants = ["кафка", "кафки", "кафке", "кафку", "кафкой"]
+
+[[term]]
+canonical = "ClickHouse"
+variants = [
+    "кликхаус", "кликхауса", "кликхаусе", "кликхаусом", "клик хаус", "click house",
+    # observed
+    "кликхауз", "кликхаузе",
+]
+
+[[term]]
+canonical = "consumer"
+variants = [
+    "консьюмер", "консьюмера", "консьюмеры", "консьюмеров", "консюмер",
+    # observed
+    "консамер", "консамера",
+]
+
+[[term]]
+canonical = "Grafana"
+variants = ["графана", "графаны", "графане", "графану", "графаной"]
+
+[[term]]
+canonical = "Prometheus"
+variants = ["прометеус", "прометеуса", "прометеусе", "прометеусом", "прометиус"]
+
+[[term]]
+canonical = "React"
+variants = ["реакт", "реакта", "реакте", "реактом", "риакт", "рэакт"]
+
+[[term]]
+canonical = "TypeScript"
+variants = [
+    "тайпскрипт", "тайпскрипта", "тайпскрипте", "тайпскриптом", "тайп скрипт", "type script",
+    # observed
+    "типскрип", "типскрипт",
+]
+
+[[term]]
+canonical = "Figma"
+variants = ["фигма", "фигмы", "фигме", "фигму", "фигмой"]
+
+[[term]]
+canonical = "API"
+variants = ["апи", "эйпиай", "эй пи ай", "а пи ай"]
+
+[[term]]
+canonical = "Jira"
+variants = ["джира", "джиры", "джире", "джиру", "джирой"]
+
+[[term]]
+canonical = "Sentry"
+variants = ["сентри", "сэнтри"]
+
+[[term]]
+canonical = "feature flag"
+variants = [
+    "фича флаг", "фича флага", "фича флагом", "фича флаги", "фичафлаг", "фичефлаг", "фичер флаг",
+    # observed
+    "фьючер флаг", "фьючер флагом", "фьючерфлаг",
+]
+
+[[term]]
+canonical = "rollback"
+variants = ["роллбэк", "роллбэка", "роллбэком", "ролбэк", "роллбек", "ролбек", "рол бэк"]
+
+[[term]]
+canonical = "hotfix"
+variants = ["хотфикс", "хотфикса", "хотфиксом", "хотфиксы", "хот фикс"]
+
+[[term]]
+canonical = "merge"
+variants = ["мерж", "мержа", "мёрж", "мердж", "мерджа", "мёрдж"]
+
+[[term]]
+canonical = "Elasticsearch"
+variants = ["эластиксерч", "эластиксерча", "эластиксерче", "эластик серч", "elastic search"]
+
+[[term]]
+canonical = "Confluence"
+variants = [
+    "конфлюенс", "конфлюенса", "конфлюенсе", "конфлюэнс",
+    # observed
+    "конфлюенсы",
+]
+
+[[term]]
+canonical = "Docker"
+variants = ["докер", "докера", "докере", "докером"]
+
+[[term]]
+canonical = "CI"
+variants = ["си ай", "сиай"]
+
+[[term]]
+canonical = "on-call"
+variants = ["он колл", "онколл", "он кол", "онкол", "oncall", "on call"]
+
+[[term]]
+canonical = "Slack"
+variants = ["слак", "слака", "слаке", "слаку", "слэк", "слэке"]
+
+[[term]]
+canonical = "nginx"
+variants = ["энджинкс", "энджинкса", "энджинксе", "энжинкс", "нджинкс", "энджин икс", "engine x"]
+
+[[term]]
+canonical = "SLA"
+variants = ["эс эл эй", "эсэлэй", "эс эль эй"]
+
+[[term]]
+canonical = "backlog"
+variants = [
+    "бэклог", "бэклога", "бэклоге", "бэклогу", "беклог", "беклоге",
+    # observed
+    "бэклок", "бэклоке",
+]
