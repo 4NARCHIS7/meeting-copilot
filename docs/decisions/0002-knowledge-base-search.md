@@ -20,7 +20,10 @@ small: a year of meetings is tens of thousands of chunks.
   pinned. Stored as float32 BLOBs, searched by brute force in numpy. The model name is recorded
   in the database, and vectors from different models are never mixed (`mc reindex --all`).
 - **Fusion:** Reciprocal Rank Fusion, `1 / (60 + rank)` from each list, so BM25 scores and
-  cosines never need to be calibrated against each other.
+  cosines never need to be calibrated against each other. A third list, weighted 2x, holds
+  chunks that contain every identifier of the question (a token with a digit: `INC-4821`,
+  `8443`). Without it, a chunk found only by full text (1/61) lost to merely similar chunks
+  present in both lists (1/61 + 1/62).
 - **Chunks:** ~150 words. Meetings are cut into time windows overlapping by one utterance;
   Markdown by headings; text by paragraphs; PDF never across a page. Every chunk keeps a
   locator for the citation: time range, page or heading path.

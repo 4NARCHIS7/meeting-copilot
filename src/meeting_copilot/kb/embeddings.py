@@ -14,6 +14,7 @@ Vectors are mean-pooled over real tokens and L2-normalised, so a dot product is 
 from __future__ import annotations
 
 import hashlib
+import threading
 from typing import Protocol
 
 import numpy as np
@@ -52,11 +53,18 @@ class E5OnnxEmbedder:
         self.dim = 0
         self._session = None
         self._tokenizer = None
+        self._load_lock = threading.Lock()
         self._input_names: list[str] = []
 
     def load(self) -> None:
+        """Load once, even when several request threads ask at the same moment."""
         if self._session is not None:
             return
+        with self._load_lock:
+            if self._session is None:
+                self._load()
+
+    def _load(self) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
@@ -76,9 +84,9 @@ class E5OnnxEmbedder:
             model_path, sess_options=options, providers=["CPUExecutionProvider"]
         )
         self._tokenizer = tokenizer
-        self._session = session
         self._input_names = [i.name for i in session.get_inputs()]
         self.dim = int(session.get_outputs()[0].shape[-1])
+        self._session = session  # last: other threads treat a session as "fully loaded"
 
     def _embed(self, texts: list[str]) -> np.ndarray:
         self.load()
@@ -138,6 +146,19 @@ class FakeEmbedder:
 def _normalize(m: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(m, axis=1, keepdims=True)
     return (m / np.clip(norms, 1e-12, None)).astype(np.float32)
+
+
+# Best cosine below which a question has nothing relevant, per model. A threshold means
+# nothing outside the model it was measured on (e5 cosines sit in a narrow 0.75-0.9 band),
+# so unknown models get no threshold unless MC_RAG_MIN_COSINE sets one.
+# e5-small: unanswerable questions 0.77-0.82, answerable from 0.80 (docs/decisions/0002).
+CALIBRATED_MIN_COSINE: dict[str, float] = {
+    f"{E5_SMALL_REPO}@{E5_SMALL_REVISION[:10]}": 0.79,
+}
+
+
+def min_cosine_for(embedder_name: str, override: float | None) -> float | None:
+    return override if override is not None else CALIBRATED_MIN_COSINE.get(embedder_name)
 
 
 def create_embedder(name: str) -> Embedder:

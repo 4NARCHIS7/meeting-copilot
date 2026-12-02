@@ -12,7 +12,7 @@ import os
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_PREFIX = "MC_"
@@ -38,6 +38,14 @@ class EmbeddingModelName(StrEnum):
     FAKE = "fake"
 
 
+class LLMProviderName(StrEnum):
+    FAKE = "fake"  # deterministic, offline: tests and demos without a model
+    OLLAMA = "ollama"  # local models through Ollama's OpenAI-compatible API, free
+    OPENAI_COMPATIBLE = "openai-compatible"  # any other /v1/chat/completions API
+    GEMINI = "gemini"  # Google Gemini through its OpenAI-compatible endpoint
+    CLAUDE = "claude"  # Anthropic API, native citations
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix=ENV_PREFIX,
@@ -45,6 +53,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         # Unknown keys in .env are rejected by pydantic itself.
         extra="forbid",
+        # "MC_LLM_MODEL=" (as in .env.example) means "not set", not an empty string.
+        env_ignore_empty=True,
         frozen=True,
     )
 
@@ -55,6 +65,32 @@ class Settings(BaseSettings):
     glossary_path: Path | None = None
     embedding_model: EmbeddingModelName = EmbeddingModelName.E5_SMALL
     max_document_mb: int = Field(default=20, ge=1, le=200)
+
+    # Answering questions (stage 3)
+    llm_provider: LLMProviderName = LLMProviderName.GEMINI  # same as .env.example
+    llm_model: str | None = Field(default=None, max_length=200)  # None: provider default
+    llm_base_url: str | None = Field(default=None, pattern=r"^https?://")
+    # Keys per provider, so switching MC_LLM_PROVIDER (or `--provider`) needs no other edits.
+    # MC_LLM_API_KEY is the fallback for any provider. SecretStr: never printed or logged.
+    gemini_api_key: SecretStr | None = None
+    claude_api_key: SecretStr | None = None  # Claude also finds ANTHROPIC_API_KEY itself
+    llm_api_key: SecretStr | None = None
+    # Thinking depth for OpenAI-compatible reasoning models; gemini defaults to "low".
+    llm_reasoning_effort: str | None = Field(
+        default=None, pattern=r"^(none|minimal|low|medium|high|xhigh)$"
+    )
+    llm_max_output_tokens: int = Field(default=800, ge=64, le=4000)
+    llm_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    # Retries on overload / rate limits (429, 5xx) before any text is shown, with backoff.
+    llm_max_retries: int = Field(default=3, ge=0, le=8)
+    llm_daily_budget_usd: float = Field(default=1.0, ge=0)
+    llm_price_input_per_mtok: float | None = Field(default=None, ge=0)  # for unknown models
+    llm_price_output_per_mtok: float | None = Field(default=None, ge=0)
+    rag_top_k: int = Field(default=6, ge=1, le=20)
+    # Refuse without calling the model when the best vector similarity is below this and
+    # there is no strong word match. None: the value calibrated for the embedding model
+    # (kb.embeddings.CALIBRATED_MIN_COSINE), no threshold for unknown models.
+    rag_min_cosine: float | None = Field(default=None, ge=0, le=1)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1, le=65535)
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR)$")

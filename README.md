@@ -7,9 +7,10 @@ questions over past meetings and uploaded documents, always citing the source an
 The web part (backend + database + UI) also runs as a public demo on an ordinary Linux server
 without a GPU.
 
-> Status: **Day 2 of 6** — speech-to-text and the STT benchmark (Day 1); knowledge base with
-> hybrid search over meetings and documents (Day 2). Answers with citations, live capture and
-> the web UI arrive in later stages.
+> Status: **stage 3 of 4** — speech-to-text and the STT benchmark (stage 1), knowledge base
+> with hybrid search (stage 2), grounded answers with verified citations, refusals, prompt-
+> injection defence, a cost ledger and SSE streaming (stage 3). Live capture on the Mac and
+> the web UI come next.
 
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
@@ -19,6 +20,12 @@ NVIDIA Nemotron 3.5 ASR 0.6B. Numbers, caveats and trade-offs:
 **Search: SQLite FTS5 over Snowball stems + multilingual-e5-small vectors, fused with RRF.**
 On the evaluation corpus: hybrid recall@5 94%, recall@1 65%, p95 latency 5 ms. Design and
 known weak spots: [docs/decisions/0002-knowledge-base-search.md](docs/decisions/0002-knowledge-base-search.md).
+
+**Answers: every claim cites a verified quote, or the assistant refuses.** Works with Gemini,
+Claude (native citations), Ollama locally or any OpenAI-compatible API; each provider has its
+own key in `.env`, switching is one setting. Links are never
+passed through, planted instructions are flagged, every model call is costed and capped by a
+daily budget: [docs/decisions/0003-grounded-answers.md](docs/decisions/0003-grounded-answers.md).
 
 ## Quick start
 
@@ -32,7 +39,10 @@ uv run mc ingest docs/ notes.md spec.pdf       # .md / .txt / .pdf into the know
 uv run mc search "когда релиз мобилки?"        # hybrid search with citations
 uv run mc reindex --meeting 3 --apply-glossary # after a glossary update or re-transcription
 uv run mc kb-eval                              # retrieval quality and latency
-uv run mc serve              # API on http://127.0.0.1:8765/healthz
+uv run mc ask "что решили по релизу?"          # streamed answer with verified citations
+uv run mc usage                                # tokens and cost of model calls
+uv run mc rag-eval                             # answer quality, refusals, injection, cost
+uv run mc serve              # API: GET /healthz, POST /api/ask (SSE), GET /api/usage
 ```
 
 Configuration is read from `MC_*` environment variables or `.env` (see `.env.example`).
@@ -44,7 +54,7 @@ Unknown `MC_*` names are rejected, so a typo cannot silently fall back to a defa
 src/meeting_copilot/
   config.py        settings: strict MC_* whitelist, local mode binds loopback only
   db.py            SQLite connection + forward-only migrations (PRAGMA user_version)
-  migrations/      0001 meetings, segments; 0002 documents, chunks, FTS5, vectors
+  migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface
     base.py          Segment, STTEngine, Whisper hallucination filter
@@ -60,8 +70,15 @@ src/meeting_copilot/
     store.py         ingest_document, import_transcript, reindex_meeting, reindex_all
     search.py        full-text + vector search, RRF fusion, citations
     eval.py          recall@k / MRR / latency on bench/kb
+  rag/             grounded answers
+    llm.py           provider interface + factory; providers/: claude, openai_compat, fake
+    prompt.py        rules, source delimiters, detection of instructions aimed at an AI
+    citations.py     quote verification, marker cleanup, link removal, refusal rules
+    answer.py        search -> gates -> model stream -> verified answer, as events
+    usage.py         prices, cost, ledger, daily budget
+    eval.py          answer quality / refusals / injection / latency / cost on bench/kb
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag
-  api.py           FastAPI app (Day 1: /healthz only)
+  api.py           FastAPI: /healthz, POST /api/ask (Server-Sent Events), /api/usage
   cli.py           `mc` command
 bench/
   texts/           reference texts to read aloud
@@ -87,6 +104,15 @@ meeting segments / document ──chunking──▶ chunks (text + locator: time
    ├─ Snowball stems ──▶ chunks_fts (FTS5, BM25)
    └─ e5 "passage:" ──▶ chunk_vectors (384 float32)
 question ──▶ FTS top 30 + vector top 30 ──RRF──▶ top k hits, each with a citation
+```
+
+Data flow of an answer:
+
+```
+question ─▶ hybrid search (top 6) ─▶ gate: nothing relevant? budget? ──▶ refusal, no tokens
+   └─▶ model (Claude documents with citations | "[N]" markers + quotes) ─▶ live deltas
+   └─▶ verify every quote against its source, drop the rest, strip links
+   └─▶ answer with citations (or refusal) + tokens, cost, latency ─▶ llm_usage ledger
 ```
 
 ## Benchmarks

@@ -3,7 +3,7 @@
 Builds a fresh in-memory knowledge base from a corpus folder (meetings/*.md transcripts,
 docs/* documents), runs every question in three modes (full-text, vector, hybrid) and
 reports recall@k, MRR, query latency and how well scores separate answerable questions
-from unanswerable ones (input for the "no answer in the knowledge base" gate on Day 3).
+from unanswerable ones (input for the "no answer in the knowledge base" gate of stage 3).
 """
 
 from __future__ import annotations
@@ -36,6 +36,9 @@ class Question:
     text: str
     source: str | None = None
     needle: str | None = None
+    expect: tuple[str, ...] = ()  # answer must contain one of these (rag-eval)
+    forbid: tuple[str, ...] = ()  # answer must contain none of these (rag-eval)
+    accept_refusal: bool = False  # rag-eval: refusing is also fine (garbled input)
 
     @property
     def has_answer(self) -> bool:
@@ -78,7 +81,12 @@ class EvalReport:
 def load_questions(path: Path) -> list[Question]:
     with open(path, "rb") as fh:
         data = tomllib.load(fh)
-    questions = [Question(**q) for q in data.get("question", [])]
+    questions = [
+        Question(
+            **{**q, "expect": tuple(q.get("expect", ())), "forbid": tuple(q.get("forbid", ()))}
+        )
+        for q in data.get("question", [])
+    ]
     for q in questions:
         if q.type not in ("answerable", "injection", "unanswerable"):
             raise ValueError(f"{q.id}: unknown type {q.type!r}")

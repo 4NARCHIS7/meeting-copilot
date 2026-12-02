@@ -15,10 +15,12 @@ from pathlib import Path
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
+def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Open SQLite with foreign keys on. ``check_same_thread=False`` is for a connection that
+    is used by one request at a time but may hop between worker threads (streaming)."""
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # readers do not block the writer
@@ -90,7 +92,7 @@ def _has_code(sql: str) -> bool:
     return any(line.split("--", 1)[0].strip(" ;\t\r\n") for line in sql.splitlines())
 
 
-def open_db(path: Path | str) -> sqlite3.Connection:
-    conn = connect(path)
+def open_db(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    conn = connect(path, check_same_thread=check_same_thread)
     migrate(conn)
     return conn

@@ -5,7 +5,11 @@ embeddings blur; embeddings find paraphrases and other languages ("когда в
 vs "релиз перенесли") that share no words. Reciprocal Rank Fusion combines the two rank
 lists without having to calibrate BM25 scores against cosines:
 
-    score(chunk) = sum over lists of 1 / (60 + rank in that list)
+    score(chunk) = sum over lists of weight / (60 + rank in that list)
+
+A third list holds chunks that contain every identifier of the question (a token with a
+digit: "INC-4821", "8443") with weight 2, so an exact match found only by full text is not
+outranked by chunks that are merely similar in both lists.
 
 Vectors are searched by brute force in numpy: a year of meetings is tens of thousands of
 chunks, a matrix of a few dozen MB, one matrix-vector product per query.
@@ -14,6 +18,7 @@ chunks, a matrix of a few dozen MB, one matrix-vector product per query.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -21,7 +26,7 @@ import numpy as np
 
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.store import check_embedding_model
-from meeting_copilot.kb.text import fts_query
+from meeting_copilot.kb.text import fts_query, stems
 from meeting_copilot.transcripts import format_timestamp
 
 MAX_QUERY_CHARS = 1000
@@ -70,41 +75,65 @@ class SearchHit:
         return self.source_title
 
 
+@dataclass(frozen=True)
+class _Snapshot:
+    version: str | None
+    ids: np.ndarray  # chunk ids, row i of the matrix belongs to ids[i]
+    matrix: np.ndarray
+
+
+_EMPTY = _Snapshot(None, np.zeros(0, dtype=np.int64), np.zeros((0, 0), dtype=np.float32))
+
+
 class VectorIndex:
-    """All chunk vectors in one numpy matrix, reloaded only when the index version moves."""
+    """All chunk vectors in one numpy matrix, reloaded only when the index version moves.
+
+    Shared by concurrent requests: a reload builds a new immutable snapshot and swaps it in
+    under a lock, and every search works on one snapshot, so ids and vectors always belong
+    together and two threads never load the same version twice.
+    """
 
     def __init__(self) -> None:
-        self._version: str | None = None
-        self._ids = np.zeros(0, dtype=np.int64)
-        self._matrix = np.zeros((0, 0), dtype=np.float32)
+        self._lock = threading.Lock()
+        self._snapshot = _EMPTY
+
+    def snapshot(self, conn: sqlite3.Connection) -> _Snapshot:
+        row = conn.execute("SELECT value FROM kb_meta WHERE key = 'index_version'").fetchone()
+        version = row[0] if row else None
+        current = self._snapshot
+        if version == current.version:
+            return current
+        with self._lock:
+            current = self._snapshot
+            if version == current.version:  # another thread reloaded while we waited
+                return current
+            # Version first, rows second: if a write lands in between, the snapshot is
+            # labelled older than its rows and is simply reloaded on the next search.
+            rows = conn.execute(
+                "SELECT chunk_id, vector FROM chunk_vectors ORDER BY chunk_id"
+            ).fetchall()
+            if rows:
+                ids = np.array([r[0] for r in rows], dtype=np.int64)
+                matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
+            else:
+                ids, matrix = _EMPTY.ids, _EMPTY.matrix
+            self._snapshot = _Snapshot(version, ids, matrix)
+            return self._snapshot
 
     def refresh(self, conn: sqlite3.Connection) -> None:
-        version = conn.execute("SELECT value FROM kb_meta WHERE key = 'index_version'").fetchone()
-        version = version[0] if version else None
-        if version == self._version:
-            return
-        rows = conn.execute(
-            "SELECT chunk_id, vector FROM chunk_vectors ORDER BY chunk_id"
-        ).fetchall()
-        if rows:
-            self._ids = np.array([r[0] for r in rows], dtype=np.int64)
-            self._matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
-        else:
-            self._ids = np.zeros(0, dtype=np.int64)
-            self._matrix = np.zeros((0, 0), dtype=np.float32)
-        self._version = version
+        self.snapshot(conn)
 
     def top(
         self, conn: sqlite3.Connection, query_vector: np.ndarray, n: int
     ) -> list[tuple[int, float]]:
-        self.refresh(conn)
-        if not len(self._ids):
+        snap = self.snapshot(conn)
+        if not len(snap.ids):
             return []
-        scores = self._matrix @ query_vector.astype(np.float32)
+        scores = snap.matrix @ query_vector.astype(np.float32)
         n = min(n, len(scores))
         best = np.argpartition(-scores, n - 1)[:n]
         best = best[np.argsort(-scores[best])]
-        return [(int(self._ids[i]), float(scores[i])) for i in best]
+        return [(int(snap.ids[i]), float(scores[i])) for i in best]
 
 
 def _fts_top(conn: sqlite3.Connection, query: str, n: int) -> list[tuple[int, float]]:
@@ -137,6 +166,40 @@ def _hydrate(conn: sqlite3.Connection, ids: list[int]) -> dict[int, sqlite3.Row]
     return {r["id"]: r for r in rows}
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    hits: list[SearchHit]
+    # Best cosine over the whole knowledge base (the vector top-1), not just over the hits:
+    # a hit that came from full-text only has no vector score of its own.
+    best_vector_score: float | None
+    # Share of the question's word stems found in the best full-text chunk (0..1).
+    lexical_coverage: float
+    # A question term with a digit ("INC-4821", "8443", "p95") occurs verbatim in a chunk.
+    identifier_match: bool
+
+
+LEXICAL_TOP = 3  # full-text candidates inspected for lexical coverage
+# An exact identifier match ("INC-4821", "8443") acts as a third ranked list in the fusion,
+# weighted 2x: otherwise a chunk found only by full text (1/61) loses to vaguely similar
+# chunks that sit in both lists (1/61 + 1/62).
+EXACT_MATCH_WEIGHT = 2.0
+
+
+def _identifiers(query_stems: set[str]) -> set[str]:
+    return {s for s in query_stems if any(c.isdigit() for c in s) and len(s) >= 3}
+
+
+def _candidate_stems(conn: sqlite3.Connection, ids: list[int]) -> dict[int, set[str]]:
+    if not ids:
+        return {}
+    placeholders = ",".join("?" * len(ids))  # only "?" characters reach the SQL text
+    rows = conn.execute(
+        f"SELECT rowid, stems FROM chunks_fts WHERE rowid IN ({placeholders})",  # noqa: S608
+        ids,
+    ).fetchall()
+    return {int(r[0]): set(r[1].split()) for r in rows}
+
+
 def search(
     conn: sqlite3.Connection,
     embedder: Embedder,
@@ -147,10 +210,26 @@ def search(
     index: VectorIndex | None = None,
     candidates: int = CANDIDATES,
 ) -> list[SearchHit]:
+    return search_detailed(
+        conn, embedder, query, k=k, mode=mode, index=index, candidates=candidates
+    ).hits
+
+
+def search_detailed(
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    query: str,
+    *,
+    k: int = 5,
+    mode: Mode | str = Mode.HYBRID,
+    index: VectorIndex | None = None,
+    candidates: int = CANDIDATES,
+) -> SearchResult:
+    """Like ``search`` plus the relevance evidence the answer pipeline needs for its gate."""
     mode = Mode(mode)
     query = query.strip()[:MAX_QUERY_CHARS]
     if not query:
-        return []
+        return SearchResult([], None, 0.0, False)
     fts = _fts_top(conn, query, candidates) if mode in (Mode.HYBRID, Mode.FTS) else []
     vec: list[tuple[int, float]] = []
     if mode in (Mode.HYBRID, Mode.VECTOR):
@@ -160,15 +239,34 @@ def search(
     fts_rank = {cid: i for i, (cid, _) in enumerate(fts, start=1)}
     vec_rank = {cid: i for i, (cid, _) in enumerate(vec, start=1)}
     vec_score = dict(vec)
+
+    wanted = set(stems(query))
+    identifiers = _identifiers(wanted)
+    candidate_stems = _candidate_stems(conn, [cid for cid, _ in fts])
+    exact = [
+        cid for cid, _ in fts if identifiers and identifiers <= candidate_stems.get(cid, set())
+    ]
+    exact_rank = {cid: i for i, cid in enumerate(exact, start=1)}
+    coverage = (
+        max(
+            (
+                len(wanted & candidate_stems.get(cid, set())) / len(wanted)
+                for cid, _ in fts[:LEXICAL_TOP]
+            ),
+            default=0.0,
+        )
+        if wanted
+        else 0.0
+    )
     if mode is Mode.FTS:
         scored = fts
     elif mode is Mode.VECTOR:
         scored = vec
     else:
         fused: dict[int, float] = {}
-        for ranks in (fts_rank, vec_rank):
+        for ranks, weight in ((fts_rank, 1.0), (vec_rank, 1.0), (exact_rank, EXACT_MATCH_WEIGHT)):
             for cid, rank in ranks.items():
-                fused[cid] = fused.get(cid, 0.0) + 1.0 / (RRF_K + rank)
+                fused[cid] = fused.get(cid, 0.0) + weight / (RRF_K + rank)
         scored = sorted(fused.items(), key=lambda item: (-item[1], item[0]))
     top = scored[:k]
 
@@ -197,4 +295,5 @@ def search(
                 vector_score=vec_score.get(cid),
             )
         )
-    return hits
+    best_vector = vec[0][1] if vec else None
+    return SearchResult(hits, best_vector, coverage, bool(exact))

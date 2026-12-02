@@ -1,4 +1,4 @@
--- Day 2: knowledge base. Uploaded documents, searchable chunks of meetings and documents,
+-- Stage 2: knowledge base. Uploaded documents, searchable chunks of meetings and documents,
 -- a full-text index over word stems and one embedding vector per chunk.
 
 CREATE TABLE documents (

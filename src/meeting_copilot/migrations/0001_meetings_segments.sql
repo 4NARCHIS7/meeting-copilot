@@ -1,4 +1,4 @@
--- Day 1: meetings and their transcript segments.
+-- Stage 1: meetings and their transcript segments.
 -- Times are seconds from the start of the meeting; timestamps are ISO-8601 UTC.
 
 CREATE TABLE meetings (

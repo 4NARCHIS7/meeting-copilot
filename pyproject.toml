@@ -17,6 +17,8 @@ dependencies = [
     "huggingface-hub>=2.5.0",
     "snowballstemmer>=3.1.1",
     "pypdf>=7.2.0",
+    "anthropic>=2.15.0",
+    "httpx>=0.29.0",
 ]
 
 [project.optional-dependencies]
@@ -64,3 +66,5 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # Cyrillic text in strings and comments
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S104"]  # pytest asserts; tests pass 0.0.0.0 to check it is refused
+# Prompt texts: a line break inside a prompt changes what the model reads; keep lines as written.
+"src/meeting_copilot/rag/prompt.py" = ["E501"]

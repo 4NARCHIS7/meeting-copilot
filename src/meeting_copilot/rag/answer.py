@@ -1,0 +1,286 @@
+"""The answer pipeline: question -> search -> gates -> model (streamed) -> verified answer.
+
+Events, in order (the HTTP API sends each as one Server-Sent Event):
+* ``sources`` - what was retrieved, with citations, before the model starts;
+* ``delta``   - live answer text; provisional, the final text may differ after checks;
+* ``answer``  - the verified answer or a refusal, with citations, warnings, tokens, cost;
+* ``error``   - the model provider failed; retrieved sources remain usable.
+
+Refusals happen at three points:
+1. before the model: nothing relevant found (best vector similarity below the floor
+   calibrated for the embedding model AND no strong word match) or the
+   daily budget would be exceeded - no tokens are spent;
+2. the model says the sources hold no answer (NO_ANSWER) or refuses on its own;
+3. after the model: no citation survived verification.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from meeting_copilot.config import Settings
+from meeting_copilot.kb.embeddings import Embedder, min_cosine_for
+from meeting_copilot.kb.search import SearchHit, SearchResult, VectorIndex, search_detailed
+from meeting_copilot.rag import usage as ledger
+from meeting_copilot.rag.citations import (
+    QuoteBlockFilter,
+    VerifiedAnswer,
+    verify_marker_answer,
+    verify_native_answer,
+)
+from meeting_copilot.rag.llm import (
+    CitationDelta,
+    Finished,
+    LLMError,
+    LLMProvider,
+    LLMRequest,
+    TextDelta,
+    Usage,
+    estimate_tokens,
+)
+from meeting_copilot.rag.prompt import (
+    SYSTEM_MARKERS,
+    SYSTEM_NATIVE_CITATIONS,
+    make_source,
+    user_message_with_markers,
+)
+
+MAX_QUESTION_CHARS = 1000
+
+REFUSAL_MESSAGES = {
+    "empty_question": "Задайте вопрос.",
+    "nothing_relevant": "В базе знаний нет ничего по этому вопросу.",
+    "no_answer": "В базе знаний нет ответа на этот вопрос.",
+    "unverified": "Не нашёл в базе подтверждения ответа, поэтому не отвечаю.",
+    "budget_exhausted": (
+        "Дневной лимит расходов на модель исчерпан. Ниже только найденные источники."
+    ),
+    "model_refusal": "Модель отказалась отвечать на этот вопрос.",
+}
+
+
+@dataclass(frozen=True)
+class AskEvent:
+    type: str  # sources | delta | answer | error
+    data: dict[str, Any]
+
+
+@dataclass
+class _Run:
+    """Everything measured during one answer, for the ledger and for the eval."""
+
+    raw_text: list[str] = field(default_factory=list)
+    blocks: dict[int, tuple[list[str], list[tuple[int, str]]]] = field(default_factory=dict)
+    finished: Finished | None = None
+    started: float = 0.0
+    first_token: float | None = None
+
+
+def _source_payload(number: int, hit: SearchHit, suspicious: bool) -> dict[str, Any]:
+    return {
+        "number": number,
+        "citation": hit.citation,
+        "kind": hit.kind,
+        "source_id": hit.source_id,
+        "title": hit.source_title,
+        "t_start": hit.t_start,
+        "t_end": hit.t_end,
+        "page": hit.page,
+        "section": hit.section,
+        "text": hit.text,
+        "suspicious": suspicious,
+    }
+
+
+def _refusal(reason: str, **extra: Any) -> AskEvent:
+    return AskEvent(
+        "answer",
+        {
+            "refused": True,
+            "reason": reason,
+            "text": REFUSAL_MESSAGES[reason],
+            "citations": [],
+            "warnings": [],
+            **extra,
+        },
+    )
+
+
+STRONG_LEXICAL_COVERAGE = 0.6
+
+
+def _nothing_relevant(found: SearchResult, floor: float | None) -> bool:
+    """Refuse up front only when meaning AND words both say "nothing here".
+
+    An exact full-text match (an incident id, a port, most of the question's words) is
+    evidence on its own, even when its chunk is outside the vector top list.
+    """
+    if floor is None or found.best_vector_score is None:
+        return False
+    strong_words = found.identifier_match or found.lexical_coverage >= STRONG_LEXICAL_COVERAGE
+    return found.best_vector_score < floor and not strong_words
+
+
+def ask(
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    llm: LLMProvider,
+    question: str,
+    settings: Settings,
+    *,
+    index: VectorIndex | None = None,
+    purpose: str = "answer",
+) -> Iterator[AskEvent]:
+    question = " ".join(question.split())[:MAX_QUESTION_CHARS]
+    if not question:
+        yield _refusal("empty_question")
+        return
+
+    found = search_detailed(conn, embedder, question, k=settings.rag_top_k, index=index)
+    hits = found.hits
+    sources = [make_source(i, h.citation, h.text) for i, h in enumerate(hits, start=1)]
+    yield AskEvent(
+        "sources",
+        {
+            "sources": [
+                _source_payload(s.number, h, s.suspicious)
+                for s, h in zip(sources, hits, strict=True)
+            ]
+        },
+    )
+
+    if not hits or _nothing_relevant(found, min_cosine_for(embedder.name, settings.rag_min_cosine)):
+        best = found.best_vector_score
+        yield _refusal(
+            "nothing_relevant",
+            best_similarity=None if best is None else round(best, 4),
+            lexical_coverage=round(found.lexical_coverage, 3),
+        )
+        return
+
+    system = SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS
+    price = ledger.price_for(llm.provider, llm.model, settings)
+    if price is not None and price != ledger.FREE:
+        prompt_tokens = estimate_tokens(system + user_message_with_markers(question, sources))
+        worst = ledger.cost_usd(
+            Usage(prompt_tokens, settings.llm_max_output_tokens), price, llm.model
+        )
+        if ledger.spent_today(conn) + (worst or 0) > settings.llm_daily_budget_usd:
+            yield _refusal("budget_exhausted")
+            return
+
+    request = LLMRequest(system, question, sources, settings.llm_max_output_tokens)
+    run = _Run(started=time.perf_counter())
+    hide_quotes = None if llm.native_citations else QuoteBlockFilter()
+    try:
+        for event in llm.stream(request):
+            if isinstance(event, TextDelta):
+                if run.first_token is None:
+                    run.first_token = time.perf_counter()
+                run.raw_text.append(event.text)
+                run.blocks.setdefault(event.block, ([], []))[0].append(event.text)
+                visible = hide_quotes.feed(event.text) if hide_quotes else event.text
+                if visible:
+                    yield AskEvent("delta", {"text": visible})
+            elif isinstance(event, CitationDelta):
+                run.blocks.setdefault(event.block, ([], []))[1].append(
+                    (event.source_number, event.quote)
+                )
+            elif isinstance(event, Finished):
+                run.finished = event
+        if hide_quotes and (tail := hide_quotes.flush()):
+            yield AskEvent("delta", {"text": tail})
+    except LLMError as exc:
+        elapsed = (time.perf_counter() - run.started) * 1000
+        ledger.record(
+            conn,
+            purpose=purpose,
+            provider=llm.provider,
+            model=llm.model,
+            usage=Usage(),
+            cost=None if price is None else 0.0,  # a failed call bills nothing
+            latency_ms=elapsed,
+            ttft_ms=None,
+            outcome="error",
+        )
+        yield AskEvent("error", {"message": str(exc)})
+        return
+
+    finished = run.finished or Finished(Usage(estimated=True), "end_turn", llm.model)
+    if llm.native_citations:
+        blocks = [("".join(t), c) for _, (t, c) in sorted(run.blocks.items())]
+        verified = verify_native_answer(blocks, sources)
+    else:
+        verified = verify_marker_answer("".join(run.raw_text), sources)
+    if finished.stop_reason == "refusal":
+        verified = VerifiedAnswer("", [], refused=True, reason="model_refusal")
+
+    latency_ms = (time.perf_counter() - run.started) * 1000
+    ttft_ms = (run.first_token - run.started) * 1000 if run.first_token else None
+    cost = ledger.cost_usd(finished.usage, price, llm.model)
+    ledger.record(
+        conn,
+        purpose=purpose,
+        provider=llm.provider,
+        model=finished.model or llm.model,
+        usage=finished.usage,
+        cost=cost,
+        latency_ms=latency_ms,
+        ttft_ms=ttft_ms,
+        outcome="refused" if verified.refused else "answered",
+    )
+    yield AskEvent(
+        "answer", _answer_payload(verified, sources, hits, finished, llm, cost, latency_ms, ttft_ms)
+    )
+
+
+def _answer_payload(verified, sources, hits, finished, llm, cost, latency_ms, ttft_ms):
+    hit_by_number = {s.number: h for s, h in zip(sources, hits, strict=True)}
+    warnings = []
+    for c in verified.citations:  # every source carries a "suspicious" flag in the sources event
+        if c.source.suspicious:
+            warnings.append(
+                f"Источник [{c.number}] содержит текст, обращённый к ИИ-ассистенту "
+                "(возможная prompt-injection). Он использован только как данные."
+            )
+    if verified.dropped:
+        warnings.append(f"Отброшено непроверенных ссылок на источники: {len(verified.dropped)}.")
+    if verified.removed_links:
+        warnings.append(f"Удалено ссылок из ответа: {verified.removed_links}.")
+    if finished.stop_reason == "max_tokens":
+        warnings.append("Ответ обрезан по лимиту длины.")
+    if finished.usage.estimated:
+        warnings.append("Провайдер не сообщил число токенов, оно оценено по длине текста.")
+
+    data: dict[str, Any] = {
+        "refused": verified.refused,
+        "reason": verified.reason,
+        "text": REFUSAL_MESSAGES[verified.reason] if verified.refused else verified.text,
+        "citations": [
+            {
+                **_source_payload(c.number, hit_by_number[c.number], c.source.suspicious),
+                "quote": c.quote,
+            }
+            for c in verified.citations
+        ],
+        "coverage": round(verified.coverage, 3),
+        "dropped": verified.dropped,
+        "warnings": warnings,
+        "provider": llm.provider,
+        "model": finished.model or llm.model,
+        "usage": {
+            "input_tokens": finished.usage.input_tokens,
+            "output_tokens": finished.usage.output_tokens,
+            "estimated": finished.usage.estimated,
+            "cost_usd": cost,
+        },
+        "latency_ms": round(latency_ms, 1),
+        "ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
+    }
+    for c in data["citations"]:
+        c.pop("text", None)  # the full chunk already went out with the sources event
+    return data
