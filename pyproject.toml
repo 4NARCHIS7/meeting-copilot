@@ -19,6 +19,7 @@ dependencies = [
     "pypdf>=7.2.0",
     "anthropic>=2.15.0",
     "httpx>=0.29.0",
+    "python-multipart>=0.0.34",
 ]
 
 [project.optional-dependencies]
@@ -68,3 +69,4 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # Cyrillic text in strings and comments
 "tests/**" = ["S101", "S104"]  # pytest asserts; tests pass 0.0.0.0 to check it is refused
 # Prompt texts: a line break inside a prompt changes what the model reads; keep lines as written.
 "src/meeting_copilot/rag/prompt.py" = ["E501"]
+"src/meeting_copilot/rag/summary.py" = ["E501"]

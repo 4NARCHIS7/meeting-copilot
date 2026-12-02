@@ -45,7 +45,7 @@ class SearchHit:
     chunk_id: int
     score: float  # RRF score in hybrid mode, -BM25 in fts mode, cosine in vector mode
     text: str
-    kind: str  # "meeting" | "document"
+    kind: str  # "meeting" | "document" | "live" (the meeting going on right now)
     source_id: int
     source_title: str
     source_date: str | None
@@ -60,7 +60,7 @@ class SearchHit:
     @property
     def citation(self) -> str:
         """Where the text comes from, in the form an answer will quote it."""
-        if self.kind == "meeting":
+        if self.kind in ("meeting", "live"):
             date = f" ({self.source_date[:10]})" if self.source_date else ""
             span = ""
             if self.t_start is not None:

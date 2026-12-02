@@ -1,0 +1,171 @@
+// Knowledge base: documents, uploads (documents and meeting audio), questions to the base.
+
+import { useEffect, useState } from "./vendor/preact-hooks.mjs";
+import { formatDate, getJSON, send, upload } from "./api.mjs";
+import { AskPanel } from "./ask.mjs";
+import { Empty, ErrorBox, Spinner, html } from "./ui.mjs";
+
+const DOC_TYPES = ".md,.markdown,.txt,.pdf";
+const AUDIO_TYPES = ".wav,.m4a,.mp3,.ogg,.opus,.flac,.aac,.webm";
+
+function DocumentUpload({ onDone }) {
+  const [results, setResults] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  async function handle(files) {
+    setBusy(true);
+    const out = [];
+    for (const file of files) {
+      const form = new FormData();
+      form.append("file", file);
+      try {
+        const { document: d } = await upload("/api/documents", form);
+        out.push({ name: file.name, ok: true, text: d.created ? `добавлен, фрагментов: ${d.chunks}` : "уже был в базе" });
+      } catch (exc) {
+        out.push({ name: file.name, ok: false, text: exc.message });
+      }
+    }
+    setResults(out);
+    setBusy(false);
+    onDone();
+  }
+
+  return html`
+    <div class="upload">
+      <label class="drop"
+        onDragOver=${(e) => e.preventDefault()}
+        onDrop=${(e) => { e.preventDefault(); handle([...e.dataTransfer.files]); }}>
+        <input type="file" multiple accept=${DOC_TYPES}
+          onChange=${(e) => { handle([...e.currentTarget.files]); e.currentTarget.value = ""; }} />
+        ${busy ? "Загружаю…" : "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"}
+      </label>
+      <ul class="results">${results.map((r) => html`
+        <li class=${r.ok ? "ok" : "error"}>${r.name}: ${r.text}</li>`)}</ul>
+    </div>`;
+}
+
+function AudioUpload() {
+  const [title, setTitle] = useState("");
+  const [stereo, setStereo] = useState(false);
+  const [job, setJob] = useState(null);
+  const [error, setError] = useState(null);
+
+  // One timer per job and state: polling replaces the job object every tick, which must not
+  // tear the interval down and start it again.
+  const jobId = job?.id;
+  const jobState = job?.state;
+  useEffect(() => {
+    if (!jobId || jobState === "done" || jobState === "error") return undefined;
+    const timer = setInterval(async () => {
+      try {
+        setJob((await getJSON(`/api/jobs/${jobId}`)).job);
+      } catch (exc) {
+        setError(exc);
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [jobId, jobState]);
+
+  async function submit(event) {
+    event.preventDefault();
+    const file = event.currentTarget.elements.audio.files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    form.append("title", title);
+    form.append("split_stereo", stereo ? "true" : "false");
+    setError(null);
+    try {
+      setJob((await upload("/api/meetings/upload", form)).job);
+    } catch (exc) {
+      setError(exc);
+    }
+  }
+
+  return html`
+    <form class="audio-form" onSubmit=${submit}>
+      <input type="file" name="audio" accept=${AUDIO_TYPES} required />
+      <input type="text" placeholder="Название встречи (необязательно)" maxlength="200"
+        value=${title} onInput=${(e) => setTitle(e.currentTarget.value)} />
+      <label class="check"><input type="checkbox" checked=${stereo}
+        onChange=${(e) => setStereo(e.currentTarget.checked)} />
+        стерео: левый канал — я, правый — собеседник</label>
+      <button type="submit" disabled=${job && (job.state === "queued" || job.state === "running")}>Распознать</button>
+      <${ErrorBox} error=${error} />
+      ${job ? html`<p class=${job.state === "error" ? "error" : "muted"}>${job.title}: ${job.message}
+        ${job.state === "done" ? html` · <a href=${`#/archive/${job.result.meeting_id}`}>открыть встречу</a>` : null}</p>` : null}
+    </form>`;
+}
+
+export function KnowledgePage() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const load = () => getJSON("/api/documents").then(setData).catch(setError);
+  useEffect(() => { load(); }, []);
+
+  async function remove(doc) {
+    if (!confirm(`Удалить «${doc.name}» из базы знаний?`)) return;
+    try {
+      await send("DELETE", `/api/documents/${doc.id}`);
+      load();
+    } catch (exc) {
+      setError(exc);
+    }
+  }
+
+  return html`
+    <div class="kb">
+      <section class="panel">
+        <h3>Спросить базу знаний</h3>
+        <${AskPanel} />
+      </section>
+      <div class="kb-grid">
+        <section class="panel">
+          <h3>Документы</h3>
+          <${DocumentUpload} onDone=${load} />
+          <${ErrorBox} error=${error} />
+          ${!data ? html`<${Spinner} />` : data.documents.length ? html`
+            <table class="table">
+              <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th><th></th></tr></thead>
+              <tbody>${data.documents.map((d) => html`
+                <tr>
+                  <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a></td>
+                  <td>${d.kind}${d.pages ? `, ${d.pages} стр.` : ""}</td>
+                  <td>${d.chunks}</td>
+                  <td>${formatDate(d.created_at)}</td>
+                  <td><button type="button" class="danger small" onClick=${() => remove(d)}>Удалить</button></td>
+                </tr>`)}</tbody>
+            </table>` : html`<${Empty}>Документов пока нет.</${Empty}>`}
+          ${data ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
+            из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>` : null}
+        </section>
+        <section class="panel">
+          <h3>Встреча из аудиофайла</h3>
+          <p class="muted small">Распознавание идёт локально; аудио удаляется сразу после обработки, хранится только транскрипт.</p>
+          <${AudioUpload} />
+        </section>
+      </div>
+    </div>`;
+}
+
+export function DocumentView({ id }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    getJSON(`/api/documents/${id}`).then(setData).catch(setError);
+  }, [id]);
+  if (error) return html`<${ErrorBox} error=${error} />`;
+  if (!data) return html`<${Spinner} />`;
+  return html`
+    <div>
+      <p><a href="#/kb">← База знаний</a></p>
+      <section class="panel">
+        <h2>${data.document.name}</h2>
+        <ol class="chunks">${data.chunks.map((c) => html`
+          <li>
+            <p class="muted small">${c.section || ""}${c.page ? `стр. ${c.page}` : ""}</p>
+            <p class="chunk-text">${c.text}</p>
+          </li>`)}</ol>
+      </section>
+    </div>`;
+}

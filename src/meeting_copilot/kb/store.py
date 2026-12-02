@@ -256,7 +256,9 @@ class IngestResult:
 
 
 def _safe_name(path: Path) -> str:
-    name = re.sub(r"[\x00-\x1f\x7f]", "", path.name).strip() or "document"
+    """File name only (no directories, even Windows-style), no control characters."""
+    raw = path.name.replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", raw).strip() or "document"
     return name[:MAX_NAME_CHARS]
 
 
@@ -312,11 +314,20 @@ def chunk_document(data: bytes, name: str, kind: str) -> tuple[list[Chunk], int 
 
 
 def ingest_document(
-    conn: sqlite3.Connection, embedder: Embedder, path: Path, *, max_bytes: int
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    path: Path,
+    *,
+    max_bytes: int,
+    name: str | None = None,
 ) -> IngestResult:
-    """Add a .md / .txt / .pdf file. The same content twice is stored once."""
-    name = _safe_name(path)
-    kind = SUPPORTED_SUFFIXES.get(path.suffix.lower())
+    """Add a .md / .txt / .pdf file. The same content twice is stored once.
+
+    ``name``: what to show and cite (an upload's original file name); default: path's name.
+    The file type is decided by that name's extension.
+    """
+    name = _safe_name(Path(name) if name else path)
+    kind = SUPPORTED_SUFFIXES.get(Path(name).suffix.lower())
     if kind is None:
         raise DocumentError(
             f"{name}: unsupported type; use {', '.join(sorted(SUPPORTED_SUFFIXES))}"

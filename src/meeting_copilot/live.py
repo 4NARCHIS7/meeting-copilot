@@ -1,0 +1,285 @@
+"""Live sessions: a stream of transcript, summary and status events for the Live screen.
+
+Protocol (docs/live-protocol.md): every session is an append-only log of numbered events,
+``segment`` / ``summary`` / ``notice`` / ``status``. The UI reads it over Server-Sent
+Events; the event number is the SSE id, so a reconnect resumes exactly where it stopped
+(``Last-Event-ID``). Two kinds of producers feed the same log:
+* replay (this stage): a stored meeting played back in real time or faster;
+* the Mac capture agent (a later stage): audio -> speech-to-text -> ``segment`` events.
+The UI cannot tell them apart, so the Live screen needs no changes for the Mac agent.
+
+A rolling summary is refreshed from the transcript so far whenever enough new words have
+arrived and enough time has passed, in a background thread so the transcript never stalls.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from meeting_copilot.config import Settings
+from meeting_copilot.db import connect
+from meeting_copilot.rag.llm import LLMError, LLMProvider
+from meeting_copilot.rag.summary import MeetingSummary, SummaryBudgetError, summarize_segments
+from meeting_copilot.transcripts import CHANNEL_LABELS, StoredSegment, load_segments
+
+log = logging.getLogger("meeting_copilot.live")
+
+MAX_SESSIONS = 16
+ROLLING_MIN_WORDS = 120  # new words before the rolling summary is refreshed
+ROLLING_MIN_INTERVAL_S = 20.0  # and at least this much wall time between refreshes
+MAX_REPLAY_GAP_S = 3.0  # silences in a replay are shortened to at most this
+CONTEXT_WINDOW_S = 180.0  # how much of the current meeting goes into a live question
+CONTEXT_MAX_CHARS = 1500
+
+
+@dataclass(frozen=True)
+class LiveEvent:
+    id: int  # 1-based position in the session log; the SSE event id
+    type: str  # segment | summary | notice | status
+    data: dict[str, Any]
+
+
+def segment_payload(seq: int, seg: StoredSegment) -> dict[str, Any]:
+    return {
+        "id": seq,  # a later event with the same id replaces this one (partial -> final)
+        "channel": seg.channel.value,
+        "label": CHANNEL_LABELS[seg.channel],
+        "speaker": seg.speaker,
+        "t_start": seg.t_start,
+        "t_end": seg.t_end,
+        "text": seg.text,
+        "final": True,
+    }
+
+
+def summary_payload(summary: MeetingSummary) -> dict[str, Any]:
+    data = asdict(summary)
+    for key in ("decisions", "action_items"):
+        for item, obj in zip(data[key], getattr(summary, key), strict=True):
+            item["timestamp"] = obj.timestamp
+    return data
+
+
+@dataclass
+class LiveSession:
+    id: str
+    title: str
+    source: str  # "replay" now; "agent" for the Mac capture agent later
+    meeting_id: int | None = None
+    events: list[LiveEvent] = field(default_factory=list)
+    segments: list[StoredSegment] = field(default_factory=list)
+    summary: MeetingSummary | None = None
+    state: str = "live"  # live | ended
+    created: float = field(default_factory=time.time)
+    _cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
+    _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def publish(self, type_: str, data: dict[str, Any]) -> LiveEvent:
+        with self._cond:
+            event = LiveEvent(len(self.events) + 1, type_, data)
+            self.events.append(event)
+            if type_ == "status" and data.get("state") == "ended":
+                self.state = "ended"
+            self._cond.notify_all()
+            return event
+
+    def add_segment(self, seg: StoredSegment) -> LiveEvent:
+        with self._cond:
+            self.segments.append(seg)
+            seq = len(self.segments)
+        return self.publish("segment", segment_payload(seq, seg))
+
+    def end(self) -> None:
+        if self.state != "ended":
+            self.publish("status", {"state": "ended"})
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def events_after(self, after: int, timeout: float) -> list[LiveEvent]:
+        """Events with id > after; waits up to ``timeout`` for new ones."""
+        with self._cond:
+            self._cond.wait_for(
+                lambda: len(self.events) > after or self.state == "ended", timeout=timeout
+            )
+            return self.events[after:]
+
+    def context_window(self) -> list[StoredSegment]:
+        """The last few minutes of the meeting, for questions asked during it."""
+        with self._cond:
+            if not self.segments:
+                return []
+            end = self.segments[-1].t_end
+            window = [s for s in self.segments if s.t_end >= end - CONTEXT_WINDOW_S]
+        while window and sum(len(s.text) for s in window) > CONTEXT_MAX_CHARS:
+            window = window[1:]
+        return window
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "source": self.source,
+            "meeting_id": self.meeting_id,
+            "state": self.state,
+            "events": len(self.events),
+        }
+
+
+class LiveHub:
+    """All live sessions of this process. Old ended sessions are evicted first."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, LiveSession] = {}
+        self._lock = threading.Lock()
+
+    def create(self, title: str, source: str, meeting_id: int | None = None) -> LiveSession:
+        with self._lock:
+            if len(self._sessions) >= MAX_SESSIONS:
+                ended = [s for s in self._sessions.values() if s.state == "ended"]
+                if not ended:
+                    raise RuntimeError("Too many live sessions running")
+                oldest = min(ended, key=lambda s: s.created)
+                del self._sessions[oldest.id]
+            session = LiveSession(uuid.uuid4().hex[:12], title, source, meeting_id)
+            self._sessions[session.id] = session
+            return session
+
+    def get(self, session_id: str) -> LiveSession | None:
+        with self._lock:
+            return self._sessions.get(session_id)
+
+    def list(self) -> list[LiveSession]:
+        with self._lock:
+            return sorted(self._sessions.values(), key=lambda s: s.created, reverse=True)
+
+
+class RollingSummarizer:
+    """Refreshes a session's summary in the background when enough new speech arrived."""
+
+    def __init__(
+        self,
+        session: LiveSession,
+        db_path: Path,
+        llm_factory: Callable[[], LLMProvider],
+        settings: Settings,
+    ):
+        self.session = session
+        self.db_path = db_path
+        self.llm_factory = llm_factory
+        self.settings = settings
+        self.words_at_last = 0
+        self.last_run = 0.0
+        self._busy = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def _words(self) -> int:
+        return sum(len(s.text.split()) for s in self.session.segments)
+
+    def maybe_run(self, *, force: bool = False) -> threading.Thread | None:
+        new_words = self._words() - self.words_at_last
+        due = time.monotonic() - self.last_run >= ROLLING_MIN_INTERVAL_S
+        if new_words <= 0 or (not force and (new_words < ROLLING_MIN_WORDS or not due)):
+            return None
+        if not self._busy.acquire(blocking=False):
+            return None  # one refresh at a time; the next trigger picks up the rest
+        thread = threading.Thread(target=self._run, daemon=True)
+        self._thread = thread
+        thread.start()
+        return thread
+
+    def finish(self, *, final: bool = True, timeout: float = 120.0) -> None:
+        """At the end of a meeting: wait for a refresh in flight, then (unless the session
+        was stopped) run a final one, so no summary can arrive after the session ended."""
+        if self._thread is not None:
+            self._thread.join(timeout)
+        if not final:
+            return
+        final_run = self.maybe_run(force=True)
+        if final_run is not None:
+            final_run.join(timeout)
+
+    def _run(self) -> None:
+        try:
+            segments = list(self.session.segments)
+            words = sum(len(s.text.split()) for s in segments)
+            # last_run moves even on failure (no hammering a failing provider), but the
+            # word count only on success: a failed refresh leaves its words "new", so the
+            # final refresh at the end of the meeting still runs.
+            self.last_run = time.monotonic()
+            conn = connect(self.db_path, check_same_thread=False)
+            try:
+                summary = summarize_segments(
+                    conn,
+                    self.llm_factory(),
+                    segments,
+                    self.settings,
+                    title=self.session.title,
+                    previous=self.session.summary,
+                )
+            finally:
+                conn.close()
+            if summary.points:
+                self.words_at_last = words
+                self.session.summary = summary
+                self.session.publish("summary", summary_payload(summary))
+        except SummaryBudgetError as exc:
+            self.session.publish("notice", {"level": "warning", "message": str(exc)})
+        except LLMError as exc:
+            self.session.publish("notice", {"level": "warning", "message": f"Саммари: {exc}"})
+        except Exception:  # a summary failure must never kill the live transcript
+            log.exception("rolling summary failed")
+            self.session.publish("notice", {"level": "warning", "message": "Саммари не обновилось"})
+        finally:
+            self._busy.release()
+
+
+def start_replay(
+    hub: LiveHub,
+    db_path: Path,
+    meeting_id: int,
+    *,
+    speed: float,
+    summarizer_factory: Callable[[LiveSession], RollingSummarizer] | None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> LiveSession:
+    """Play a stored meeting into a new live session: same events as a real call."""
+    conn = connect(db_path)
+    try:
+        row = conn.execute("SELECT title FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+        if row is None:
+            raise KeyError(meeting_id)
+        segments = load_segments(conn, meeting_id)
+    finally:
+        conn.close()
+    session = hub.create(row["title"], "replay", meeting_id)
+    summarizer = summarizer_factory(session) if summarizer_factory else None
+
+    def run() -> None:
+        session.publish("status", {"state": "live", "title": session.title, "source": "replay"})
+        previous = segments[0].t_start if segments else 0.0
+        for seg in segments:
+            if session.stopped:
+                break
+            sleep(min(max(0.0, seg.t_start - previous) / speed, MAX_REPLAY_GAP_S))
+            previous = seg.t_start
+            session.add_segment(seg)
+            if summarizer:
+                summarizer.maybe_run()
+        if summarizer:
+            summarizer.finish(final=not session.stopped)
+        session.end()
+
+    threading.Thread(target=run, daemon=True, name=f"replay-{session.id}").start()
+    return session

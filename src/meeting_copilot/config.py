@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     glossary_path: Path | None = None
     embedding_model: EmbeddingModelName = EmbeddingModelName.E5_SMALL
     max_document_mb: int = Field(default=20, ge=1, le=200)
+    max_audio_mb: int = Field(default=200, ge=1, le=2000)
 
     # Answering questions (stage 3)
     llm_provider: LLMProviderName = LLMProviderName.GEMINI  # same as .env.example

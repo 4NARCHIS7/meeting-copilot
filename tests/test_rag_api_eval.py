@@ -30,7 +30,7 @@ def make_client(isolated_env, llm=None):
     ingest_document(conn, FakeEmbedder(), CORPUS / "docs" / "release_checklist.md", max_bytes=2**20)
     conn.close()
     app = create_app(settings, embedder=FakeEmbedder(), llm=llm or FakeLLM())
-    return TestClient(app)
+    return TestClient(app, base_url="http://127.0.0.1", headers={"X-MC-Client": "web"})
 
 
 def test_ask_streams_server_sent_events(isolated_env):

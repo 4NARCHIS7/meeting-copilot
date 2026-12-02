@@ -1,0 +1,223 @@
+import threading
+from pathlib import Path
+
+import pytest
+
+from meeting_copilot.config import load_settings
+from meeting_copilot.db import open_db
+from meeting_copilot.kb.embeddings import FakeEmbedder
+from meeting_copilot.kb.store import import_transcript
+from meeting_copilot.live import LiveHub, RollingSummarizer, start_replay
+from meeting_copilot.rag.providers.fake import FakeLLM
+
+CORPUS = Path(__file__).parents[1] / "bench" / "kb"
+SUMMARY = (
+    "САММАРИ:\n- Релиз перенесли.\nРЕШЕНИЯ:\n"
+    "- [01:10] Релиз 14 декабря | «релиз мобильного приложения переносим"
+    " с первого декабря на 14 декабря»\n"
+    "ЗАДАЧИ:\n- нет\n"
+)
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "live.sqlite3"
+    conn = open_db(path)
+    mid, _ = import_transcript(
+        conn, FakeEmbedder(), CORPUS / "meetings" / "2026-11-10_mobile_planning.md", max_bytes=2**20
+    )
+    conn.close()
+    return path, mid
+
+
+def wait_ended(session, timeout=10):
+    session.events_after(len(session.events), timeout=0)
+    deadline = threading.Event()
+    for _ in range(int(timeout * 100)):
+        if session.state == "ended":
+            return
+        deadline.wait(0.01)
+    raise AssertionError("session did not end")
+
+
+def test_replay_emits_every_segment_then_ends(db):
+    path, mid = db
+    hub = LiveHub()
+    session = start_replay(hub, path, mid, speed=60, summarizer_factory=None, sleep=lambda s: None)
+    wait_ended(session)
+    types = [e.type for e in session.events]
+    assert types[0] == "status" and types[-1] == "status"
+    segments = [e.data for e in session.events if e.type == "segment"]
+    assert len(segments) == 13
+    assert [s["id"] for s in segments] == list(range(1, 14))
+    assert segments[1]["label"] == "Собеседник" and segments[1]["speaker"] == "Олег"
+    assert [e.id for e in session.events] == list(range(1, len(session.events) + 1))
+
+
+def test_replay_waits_scaled_and_capped(db):
+    path, mid = db
+    waits: list[float] = []
+    session = start_replay(
+        LiveHub(), path, mid, speed=10, summarizer_factory=None, sleep=waits.append
+    )
+    wait_ended(session)
+    assert max(waits) <= 3.0  # long silences are shortened
+    assert waits[1] == pytest.approx((12 - 4) / 10)  # 00:04 -> 00:12 at 10x
+
+
+def test_events_after_resumes_and_waits():
+    session = LiveHub().create("t", "replay")
+    session.publish("status", {"state": "live"})
+    session.publish("notice", {"message": "x"})
+    assert [e.id for e in session.events_after(1, timeout=0)] == [2]
+    got = []
+    t = threading.Thread(target=lambda: got.extend(session.events_after(2, timeout=5)))
+    t.start()
+    session.publish("notice", {"message": "y"})
+    t.join(2)
+    assert [e.id for e in got] == [3]
+
+
+def test_rolling_summary_is_published(db):
+    path, mid = db
+    llm = FakeLLM(script=[SUMMARY, SUMMARY])
+    settings = load_settings(llm_provider="fake")
+    session = start_replay(
+        LiveHub(),
+        path,
+        mid,
+        speed=60,
+        sleep=lambda s: None,
+        summarizer_factory=lambda s: RollingSummarizer(s, path, lambda: llm, settings),
+    )
+    wait_ended(session)
+    summaries = [e.data for e in session.events if e.type == "summary"]
+    assert summaries, "the final forced refresh must publish a summary"
+    assert summaries[-1]["decisions"][0]["timestamp"] == "01:10"
+    # The summary is published before the session ends.
+    assert session.events[-1].type == "status"
+
+
+def test_summary_failure_becomes_a_notice_not_a_crash(db):
+    from meeting_copilot.rag.llm import LLMError
+
+    class Broken(FakeLLM):
+        def stream(self, request):
+            raise LLMError("gemini HTTP 503: high demand")
+
+    path, mid = db
+    session = start_replay(
+        LiveHub(),
+        path,
+        mid,
+        speed=60,
+        sleep=lambda s: None,
+        summarizer_factory=lambda s: RollingSummarizer(
+            s, path, lambda: Broken(), load_settings(llm_provider="fake")
+        ),
+    )
+    wait_ended(session)
+    notices = [e.data["message"] for e in session.events if e.type == "notice"]
+    assert any("503" in n for n in notices)
+    assert len([e for e in session.events if e.type == "segment"]) == 13
+
+
+def test_context_window_is_recent_and_bounded():
+    from meeting_copilot.audio import Channel
+    from meeting_copilot.transcripts import StoredSegment
+
+    session = LiveHub().create("t", "agent")
+    for i in range(40):
+        t = i * 20.0
+        session.add_segment(StoredSegment(Channel.ME, t, t + 19, f"реплика {i} " * 8, "x"))
+    window = session.context_window()
+    assert window[-1].t_start == 780.0
+    assert window[0].t_end >= 799 - 180
+    assert sum(len(s.text) for s in window) <= 1500
+
+
+def test_hub_evicts_ended_sessions_only():
+    from meeting_copilot import live
+
+    hub = LiveHub()
+    sessions = [hub.create(str(i), "replay") for i in range(live.MAX_SESSIONS)]
+    with pytest.raises(RuntimeError):
+        hub.create("extra", "replay")
+    sessions[3].end()
+    hub.create("extra", "replay")
+    assert hub.get(sessions[3].id) is None
+
+
+def test_stopping_mid_summary_never_publishes_after_the_end(db):
+    import time
+
+    path, mid = db
+    started = threading.Event()
+
+    class Slow(FakeLLM):
+        def stream(self, request):
+            started.set()
+            time.sleep(0.3)
+            yield from super().stream(request)
+
+    llm = Slow(script=[SUMMARY] * 5)
+    settings = load_settings(llm_provider="fake")
+    session_box = {}
+
+    def slow_sleep(_seconds):
+        if started.is_set():
+            session_box["s"].stop()
+
+    session = start_replay(
+        LiveHub(),
+        path,
+        mid,
+        speed=60,
+        sleep=slow_sleep,
+        summarizer_factory=lambda s: (
+            session_box.setdefault("s", s),
+            RollingSummarizer(s, path, lambda: llm, settings),
+        )[1],
+    )
+    wait_ended(session)
+    time.sleep(0.5)  # give a stray summary thread time to misbehave
+    assert session.events[-1].type == "status" and session.events[-1].data["state"] == "ended"
+
+
+def test_failed_refresh_does_not_swallow_the_final_summary(db):
+    from meeting_copilot.rag.llm import LLMError
+
+    path, _ = db
+    calls = []
+
+    class FlakyOnce(FakeLLM):
+        def stream(self, request):
+            calls.append(1)
+            if len(calls) == 1:
+                raise LLMError("gemini HTTP 503: high demand")
+            yield from super().stream(request)
+
+    llm = FlakyOnce(script=[SUMMARY])
+    session = LiveHub().create("Планёрка", "replay")
+    from meeting_copilot.audio import Channel
+    from meeting_copilot.transcripts import StoredSegment
+
+    session.add_segment(
+        StoredSegment(
+            Channel.ME,
+            70,
+            84,
+            "Тогда фиксируем: релиз мобильного приложения переносим"
+            " с первого декабря на 14 декабря.",
+            "x",
+        )
+    )
+    summarizer = RollingSummarizer(session, path, lambda: llm, load_settings(llm_provider="fake"))
+    summarizer.maybe_run(force=True).join(5)  # fails: 503
+    assert summarizer.words_at_last == 0
+    summarizer.finish()  # the end of the meeting: the same words are still new
+    assert len(calls) == 2
+    assert [e.type for e in session.events if e.type in ("notice", "summary")] == [
+        "notice",
+        "summary",
+    ]

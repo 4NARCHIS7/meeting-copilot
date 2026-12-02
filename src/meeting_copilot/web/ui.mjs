@@ -1,0 +1,76 @@
+// Shared building blocks. Every piece of text from the server (transcripts, answers, file
+// names) is rendered as a text node: Preact escapes it. No HTML strings are ever inserted,
+// so a planted "<img onerror=...>" in a document stays visible text and does nothing.
+
+import htm from "./vendor/htm.mjs";
+import { h } from "./vendor/preact.mjs";
+import { formatTime } from "./api.mjs";
+
+export const html = htm.bind(h);
+
+export function Spinner({ label = "Загрузка…" }) {
+  return html`<span class="spinner" role="status">${label}</span>`;
+}
+
+export function ErrorBox({ error }) {
+  return error ? html`<div class="error" role="alert">${String(error.message || error)}</div>` : null;
+}
+
+export function Empty({ children }) {
+  return html`<p class="empty">${children}</p>`;
+}
+
+// In-app link to the place a citation points at.
+export function sourceHref(c) {
+  if (c.kind === "meeting") return `#/archive/${c.source_id}?t=${Math.floor(c.t_start || 0)}`;
+  if (c.kind === "document") return `#/kb/doc/${c.source_id}`;
+  return null; // live: the caller scrolls its own transcript
+}
+
+export function Speaker({ segment }) {
+  const who = segment.speaker ? `${segment.label} (${segment.speaker})` : segment.label;
+  return html`<span class="speaker speaker-${segment.channel}">${who}</span>`;
+}
+
+export function SegmentLine({ segment, highlight, onRef }) {
+  return html`
+    <li class=${`segment ${highlight ? "highlight" : ""}`} ref=${onRef}>
+      <span class="ts">${formatTime(segment.t_start)}</span>
+      <${Speaker} segment=${segment} />
+      <span class="text">${segment.text}</span>
+    </li>`;
+}
+
+function TimeLink({ seconds, onJump }) {
+  const label = formatTime(seconds);
+  return onJump
+    ? html`<button class="ts link" type="button" onClick=${() => onJump(seconds)}>${label}</button>`
+    : html`<span class="ts">${label}</span>`;
+}
+
+export function SummaryView({ summary, onJump }) {
+  if (!summary) return null;
+  const items = (list, render) =>
+    list.length ? html`<ul class="items">${list.map(render)}</ul>` : html`<${Empty}>нет</${Empty}>`;
+  return html`
+    <div class="summary">
+      <h4>Главное</h4>
+      ${items(summary.points, (p) => html`<li>${p}</li>`)}
+      <h4>Решения</h4>
+      ${items(summary.decisions, (d) => html`
+        <li><${TimeLink} seconds=${d.t_start} onJump=${onJump} /> ${d.text}
+          <q class="quote">${d.quote}</q></li>`)}
+      <h4>Задачи</h4>
+      ${items(summary.action_items, (a) => html`
+        <li><${TimeLink} seconds=${a.t_start} onJump=${onJump} />${" "}
+          <b>${a.owner || "не назначен"}</b> — ${a.text}
+          ${a.due ? html` <span class="due">срок: ${a.due}</span>` : null}
+          <q class="quote">${a.quote}</q></li>`)}
+      ${summary.dropped
+        ? html`<p class="muted">Отброшено пунктов без подтверждающей цитаты: ${summary.dropped}</p>`
+        : null}
+      <p class="muted small">${summary.provider}/${summary.model}
+        ${summary.usage && summary.usage.cost_usd != null
+          ? ` · $${summary.usage.cost_usd.toFixed(5)}` : ""}</p>
+    </div>`;
+}

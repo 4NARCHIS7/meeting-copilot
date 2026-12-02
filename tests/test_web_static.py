@@ -1,0 +1,57 @@
+"""Static checks of the web UI: no way to inject HTML, no third-party code or hosts."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+WEB = Path(__file__).parents[1] / "src" / "meeting_copilot" / "web"
+OUR_SCRIPTS = sorted(p for p in WEB.glob("*.mjs"))
+FORBIDDEN = {
+    "innerHTML": r"\binnerHTML\b",
+    "outerHTML": r"\bouterHTML\b",
+    "insertAdjacentHTML": r"\binsertAdjacentHTML\b",
+    "dangerouslySetInnerHTML": r"dangerouslySetInnerHTML",
+    "document.write": r"document\.write",
+    "eval": r"(?<![\w.])eval\s*\(",
+    "new Function": r"new\s+Function\s*\(",
+    "string timers": r"set(?:Timeout|Interval)\s*\(\s*[\"'`]",
+}
+
+
+def test_there_are_scripts_to_check():
+    assert {p.name for p in OUR_SCRIPTS} >= {"app.mjs", "api.mjs", "ask.mjs", "live.mjs"}
+
+
+@pytest.mark.parametrize("script", OUR_SCRIPTS, ids=lambda p: p.name)
+def test_no_html_injection_sinks(script):
+    code = script.read_text(encoding="utf-8")
+    found = [name for name, pattern in FORBIDDEN.items() if re.search(pattern, code)]
+    assert not found, f"{script.name}: {found}"
+
+
+@pytest.mark.parametrize(
+    "path", [*OUR_SCRIPTS, WEB / "index.html", WEB / "style.css"], ids=lambda p: p.name
+)
+def test_no_external_hosts(path):
+    # Everything is served by the app itself (CSP: 'self'); no CDNs, fonts or trackers.
+    assert not re.search(r"https?://", path.read_text(encoding="utf-8")), path.name
+
+
+def test_index_has_no_inline_script():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for tag in re.findall(r"<script[^>]*>", html):
+        assert "src=" in tag  # inline scripts would be blocked by script-src 'self'
+    assert "style=" not in html
+
+
+def test_vendored_files_match_their_recorded_checksums():
+    import hashlib
+
+    readme = (WEB / "vendor" / "README.md").read_text(encoding="utf-8")
+    recorded = dict(
+        (name, digest) for digest, name in re.findall(r"^([0-9a-f]{64})\s+(\S+)$", readme, re.M)
+    )
+    assert set(recorded) == {"preact.mjs", "preact-hooks.mjs", "htm.mjs"}
+    for name, digest in recorded.items():
+        assert hashlib.sha256((WEB / "vendor" / name).read_bytes()).hexdigest() == digest, name

@@ -1,0 +1,118 @@
+// Talking to the backend. Every request that changes something carries X-MC-Client: the
+// server refuses such requests without it, which other web sites cannot forge (CSRF).
+
+const CLIENT = { "X-MC-Client": "web" };
+
+async function failure(response) {
+  let detail = response.statusText || `HTTP ${response.status}`;
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string") detail = body.detail;
+    else if (body.detail) detail = "Неверный запрос";
+  } catch {
+    // not JSON: keep the status text
+  }
+  return new Error(detail);
+}
+
+export async function getJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw await failure(response);
+  return response.json();
+}
+
+export async function send(method, url, body) {
+  const response = await fetch(url, {
+    method,
+    headers: { ...CLIENT, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) throw await failure(response);
+  return response.json();
+}
+
+export async function upload(url, form) {
+  const response = await fetch(url, { method: "POST", headers: CLIENT, body: form });
+  if (!response.ok) throw await failure(response);
+  return response.json();
+}
+
+// Server-Sent Events parser for streamed fetch bodies (EventSource can only GET).
+// Follows the SSE rules that matter here: "\r\n", "\r" and "\n" all end a line (proxies may
+// rewrite line endings), a blank line ends an event, several "data:" lines join with "\n",
+// and an unfinished event at the end of the stream is dropped.
+export function createSSEParser(onEvent) {
+  let buffer = "";
+
+  function dispatch(block) {
+    let event = "message";
+    const data = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith(":")) continue; // comment / keep-alive
+      const colon = line.indexOf(":");
+      const field = colon < 0 ? line : line.slice(0, colon);
+      let value = colon < 0 ? "" : line.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") event = value;
+      else if (field === "data") data.push(value);
+    }
+    if (data.length) onEvent(event, JSON.parse(data.join("\n")));
+  }
+
+  function drain() {
+    // A "\r" at the very end may be the first half of "\r\n": wait for the next chunk.
+    buffer = buffer.replace(/\r\n|\r(?!$)/g, "\n");
+    let end;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      dispatch(block);
+    }
+  }
+
+  return {
+    feed(text) {
+      buffer += text;
+      drain();
+    },
+    end() {
+      buffer = buffer.replace(/\r$/, "\n");
+      drain(); // whatever is left has no closing blank line: not an event
+      buffer = "";
+    },
+  };
+}
+
+export async function postStream(url, body, onEvent, signal) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { ...CLIENT, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) throw await failure(response);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = createSSEParser(onEvent);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parser.feed(decoder.decode(value, { stream: true }));
+  }
+  parser.feed(decoder.decode()); // flush a multi-byte character split at the very end
+  parser.end();
+}
+
+export function formatTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${String(m).padStart(2, "0")}:${s}`;
+}
+
+export function formatDate(iso) {
+  if (!iso) return "";
+  const date = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString("ru-RU");
+}

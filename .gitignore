@@ -30,3 +30,6 @@ data/
 
 # macOS
 .DS_Store
+
+# Local Claude Code tooling (preview launch config, local settings)
+.claude/

@@ -1,0 +1,126 @@
+// Archive: list of meetings, and one meeting with its transcript and summary.
+// Citations open "#/archive/<id>?t=<seconds>": the segment at that time is highlighted.
+
+import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
+import { formatDate, formatTime, getJSON, send } from "./api.mjs";
+import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html } from "./ui.mjs";
+
+export function ArchiveList() {
+  const [meetings, setMeetings] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    getJSON("/api/meetings").then((d) => setMeetings(d.meetings)).catch(setError);
+  }, []);
+  if (error) return html`<${ErrorBox} error=${error} />`;
+  if (!meetings) return html`<${Spinner} />`;
+  if (!meetings.length) return html`<${Empty}>Встреч пока нет.</${Empty}>`;
+  return html`
+    <section class="panel">
+      <table class="table">
+        <thead><tr><th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th></tr></thead>
+        <tbody>${meetings.map((m) => html`
+          <tr>
+            <td><a href=${`#/archive/${m.id}`}>${m.title}</a></td>
+            <td>${formatDate(m.started_at)}</td>
+            <td>${formatTime(m.duration_s)}</td>
+            <td>${m.segments}</td>
+            <td>${m.has_summary ? "есть" : "—"}</td>
+          </tr>`)}</tbody>
+      </table>
+    </section>`;
+}
+
+export function MeetingView({ id, at }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  const [highlight, setHighlight] = useState(null);
+  const refs = useRef(new Map());
+
+  useEffect(() => {
+    setData(null);
+    getJSON(`/api/meetings/${id}`).then(setData).catch(setError);
+  }, [id]);
+
+  function jump(seconds) {
+    if (!data) return;
+    const segs = data.segments;
+    const target = segs.find((s) => s.t_start <= seconds && seconds < s.t_end)
+      || segs.find((s) => s.t_start >= seconds) || segs[segs.length - 1];
+    if (!target) return;
+    setHighlight(target.id);
+    refs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  useEffect(() => {
+    if (data && at != null) setTimeout(() => jump(at), 50);
+  }, [data, at]);
+
+  async function run(label, action) {
+    setBusy(label);
+    setError(null);
+    setMessage("");
+    try {
+      await action();
+    } catch (exc) {
+      setError(exc);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const summarize = () => run("summary", async () => {
+    const { summary } = await send("POST", `/api/meetings/${id}/summary`);
+    setData((d) => ({ ...d, summary }));
+  });
+  const reindex = () => run("reindex", async () => {
+    const r = await send("POST", `/api/meetings/${id}/reindex?apply_glossary=true`);
+    // The glossary may have rewritten segment text: show the fresh transcript at once.
+    setData(await getJSON(`/api/meetings/${id}`));
+    setMessage(`Переиндексировано: ${r.chunks} фрагментов.`);
+  });
+  const remove = () => {
+    if (!confirm("Удалить встречу вместе с транскриптом и индексом?")) return;
+    run("delete", async () => {
+      await send("DELETE", `/api/meetings/${id}`);
+      location.hash = "#/archive";
+    });
+  };
+
+  if (error && !data) return html`<${ErrorBox} error=${error} />`;
+  if (!data) return html`<${Spinner} />`;
+  const m = data.meeting;
+  return html`
+    <div class="meeting">
+      <p><a href="#/archive">← Все встречи</a></p>
+      <header class="panel meeting-head">
+        <h2>${m.title}</h2>
+        <p class="muted">${formatDate(m.started_at)} · ${formatTime(m.duration_s)}
+          ${m.source_name ? ` · ${m.source_name}` : ""} · ${m.stt_engine}</p>
+        <div class="actions">
+          <button type="button" disabled=${!!busy} onClick=${summarize}>
+            ${busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари"}</button>
+          <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
+            title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">Переиндексировать</button>
+          <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>Удалить</button>
+        </div>
+        <${ErrorBox} error=${error} />
+        ${message ? html`<p class="ok">${message}</p>` : null}
+      </header>
+      <div class="meeting-grid">
+        <section class="panel transcript">
+          <h3>Транскрипт</h3>
+          <ol class="segments">${data.segments.map((s) => html`
+            <${SegmentLine} key=${s.id} segment=${s} highlight=${highlight === s.id}
+              onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`)}
+          </ol>
+        </section>
+        <aside class="panel">
+          <h3>Саммари</h3>
+          ${data.summary ? html`<${SummaryView} summary=${data.summary} onJump=${jump} />`
+            : html`<p class="muted">Саммари ещё нет.</p>`}
+        </aside>
+      </div>
+    </div>`;
+}

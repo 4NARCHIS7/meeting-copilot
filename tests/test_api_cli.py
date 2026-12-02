@@ -10,7 +10,9 @@ from meeting_copilot.db import open_db
 
 
 def test_healthz(isolated_env):
-    client = TestClient(create_app(load_settings(data_dir=isolated_env / "data")))
+    client = TestClient(
+        create_app(load_settings(data_dir=isolated_env / "data")), base_url="http://127.0.0.1"
+    )
     body = client.get("/healthz").json()
     assert body["status"] == "ok"
     assert body["mode"] == "local"

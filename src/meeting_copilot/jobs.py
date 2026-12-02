@@ -1,0 +1,93 @@
+"""Background jobs (audio transcription): one worker thread, jobs run one at a time.
+
+Transcribing an hour of audio takes minutes and needs the whole GPU, so uploads are queued
+and the UI polls the job. Uploaded audio is deleted as soon as the job ends: only the
+transcript is kept.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+log = logging.getLogger("meeting_copilot.jobs")
+
+MAX_KEPT_JOBS = 50
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    title: str
+    state: str = "queued"  # queued | running | done | error
+    message: str = ""
+    result: dict[str, Any] = field(default_factory=dict)
+    created: float = field(default_factory=time.time)
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "title": self.title,
+            "state": self.state,
+            "message": self.message,
+            "result": self.result,
+        }
+
+
+class JobQueue:
+    def __init__(self) -> None:
+        self._jobs: dict[str, Job] = {}
+        self._queue: queue.Queue[tuple[Job, Callable[[Job], dict[str, Any]]]] = queue.Queue()
+        self._lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+
+    def submit(self, kind: str, title: str, work: Callable[[Job], dict[str, Any]]) -> Job:
+        job = Job(uuid.uuid4().hex[:12], kind, title)
+        with self._lock:
+            self._jobs[job.id] = job
+            finished = [j for j in self._jobs.values() if j.state in ("done", "error")]
+            for old in sorted(finished, key=lambda j: j.created)[
+                : max(0, len(self._jobs) - MAX_KEPT_JOBS)
+            ]:
+                del self._jobs[old.id]
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._run, daemon=True, name="jobs")
+                self._worker.start()
+        self._queue.put((job, work))
+        return job
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def list(self) -> list[Job]:
+        with self._lock:
+            return sorted(self._jobs.values(), key=lambda j: j.created, reverse=True)
+
+    def _run(self) -> None:
+        while True:
+            job, work = self._queue.get()
+            job.state, job.message = "running", "Обработка…"
+            try:
+                job.result = work(job)
+                job.state, job.message = "done", "Готово"
+            except Exception as exc:  # reported to the user; details go to the log
+                log.exception("job %s failed", job.id)
+                job.state = "error"
+                job.message = str(exc) if isinstance(exc, ValueError | RuntimeError) else "Ошибка"
+            finally:
+                self._queue.task_done()
+
+    def wait_idle(self, timeout: float = 30.0) -> None:
+        """For tests: block until every submitted job finished."""
+        deadline = time.monotonic() + timeout
+        while self._queue.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)

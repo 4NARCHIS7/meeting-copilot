@@ -134,14 +134,19 @@ def ask(
     *,
     index: VectorIndex | None = None,
     purpose: str = "answer",
+    context_hits: list[SearchHit] | None = None,
 ) -> Iterator[AskEvent]:
+    """``context_hits``: text that is relevant by definition (the last minutes of the
+    meeting going on now). It comes first among the sources and skips the relevance gate;
+    its quotes are verified like any other source."""
     question = " ".join(question.split())[:MAX_QUESTION_CHARS]
     if not question:
         yield _refusal("empty_question")
         return
 
     found = search_detailed(conn, embedder, question, k=settings.rag_top_k, index=index)
-    hits = found.hits
+    context = list(context_hits or [])
+    hits = context + found.hits
     sources = [make_source(i, h.citation, h.text) for i, h in enumerate(hits, start=1)]
     yield AskEvent(
         "sources",
@@ -153,7 +158,8 @@ def ask(
         },
     )
 
-    if not hits or _nothing_relevant(found, min_cosine_for(embedder.name, settings.rag_min_cosine)):
+    floor = min_cosine_for(embedder.name, settings.rag_min_cosine)
+    if not hits or (not context and _nothing_relevant(found, floor)):
         best = found.best_vector_score
         yield _refusal(
             "nothing_relevant",

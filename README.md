@@ -7,10 +7,10 @@ questions over past meetings and uploaded documents, always citing the source an
 The web part (backend + database + UI) also runs as a public demo on an ordinary Linux server
 without a GPU.
 
-> Status: **stage 3 of 4** — speech-to-text and the STT benchmark (stage 1), knowledge base
-> with hybrid search (stage 2), grounded answers with verified citations, refusals, prompt-
-> injection defence, a cost ledger and SSE streaming (stage 3). Live capture on the Mac and
-> the web UI come next.
+> Status: **stage 4 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
+> hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
+> summaries and action items (4). Next: the public demo deployment (5) and live audio
+> capture on the Mac (6).
 
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
@@ -26,6 +26,25 @@ Claude (native citations), Ollama locally or any OpenAI-compatible API; each pro
 own key in `.env`, switching is one setting. Links are never
 passed through, planted instructions are flagged, every model call is costed and capped by a
 daily budget: [docs/decisions/0003-grounded-answers.md](docs/decisions/0003-grounded-answers.md).
+
+## Web UI
+
+```bash
+uv run mc serve          # then open http://127.0.0.1:8765
+```
+
+- **Live** — a meeting as it happens: transcript split into Me / Them, a rolling summary
+  and questions that can cite the last minutes of the meeting. The source today is a
+  replay of a stored meeting; the Mac capture agent will feed the same events
+  ([docs/live-protocol.md](docs/live-protocol.md)).
+- **Архив встреч** — every meeting with its transcript, summary, decisions and action
+  items. Each item links to its timestamp, and summaries are generated on demand.
+- **База знаний** — upload documents (.md / .txt / .pdf) or meeting audio, and ask the
+  base. Every answer shows citation cards that open the meeting at the right second or the
+  document.
+
+Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
+[docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
 
 ## Quick start
 
@@ -54,7 +73,8 @@ Unknown `MC_*` names are rejected, so a typo cannot silently fall back to a defa
 src/meeting_copilot/
   config.py        settings: strict MC_* whitelist, local mode binds loopback only
   db.py            SQLite connection + forward-only migrations (PRAGMA user_version)
-  migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger
+  migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
+                   0004 meeting summaries
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface
     base.py          Segment, STTEngine, Whisper hallucination filter
@@ -77,8 +97,13 @@ src/meeting_copilot/
     answer.py        search -> gates -> model stream -> verified answer, as events
     usage.py         prices, cost, ledger, daily budget
     eval.py          answer quality / refusals / injection / latency / cost on bench/kb
+    summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag
-  api.py           FastAPI: /healthz, POST /api/ask (Server-Sent Events), /api/usage
+  api.py           FastAPI: UI, meetings, documents, audio jobs, summaries, ask (SSE),
+                   live sessions (SSE); loopback/Origin/CSRF guard and security headers
+  live.py          live sessions: event log, replay, rolling summary
+  jobs.py          background audio transcription, one job at a time
+  web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)
   cli.py           `mc` command
 bench/
   texts/           reference texts to read aloud
