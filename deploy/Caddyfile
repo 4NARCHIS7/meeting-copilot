@@ -1,0 +1,21 @@
+# Public demo: HTTPS for SITE_ADDRESS (deploy/caddy.env), everything proxied to the app.
+# Caddy obtains and renews the Let's Encrypt certificate by itself and redirects http to https.
+# It ignores X-Forwarded-* headers sent by clients and sets its own, so the app sees the
+# real client address for its rate limits.
+
+{$SITE_ADDRESS} {
+	# Documents in the demo are at most a few MB (MC_MAX_DOCUMENT_MB): refuse more at the door.
+	request_body {
+		max_size 5MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy app:8000 {
+		# Answers and live sessions are Server-Sent Events: pass every byte on at once.
+		flush_interval -1
+	}
+}

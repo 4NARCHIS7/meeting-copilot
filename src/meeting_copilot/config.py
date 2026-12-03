@@ -94,7 +94,24 @@ class Settings(BaseSettings):
     rag_min_cosine: float | None = Field(default=None, ge=0, le=1)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1, le=65535)
+    # Addresses whose X-Forwarded-For / -Proto headers are trusted (the reverse proxy),
+    # comma-separated, "*" = any. The client address drives the demo's rate limits.
+    forwarded_allow_ips: str = Field(default="127.0.0.1", max_length=500)
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR)$")
+
+    # Public demo (stage 5), used only when mode = demo.
+    # Signs the anonymous visitor cookie: 32+ random characters, kept out of git.
+    demo_secret: SecretStr | None = None
+    demo_sandbox_ttl_hours: int = Field(default=24, ge=1, le=168)
+    # Questions that reach the model, per visitor and day; the example questions are free.
+    # One IP address may ask three times as many (several visitors behind one office NAT).
+    demo_questions_per_day: int = Field(default=20, ge=0, le=1000)
+    demo_requests_per_minute: int = Field(default=30, ge=1, le=1000)  # writes, per IP
+    demo_max_streams: int = Field(default=20, ge=1, le=200)  # open SSE streams, all visitors
+    demo_max_documents: int = Field(default=5, ge=0, le=100)  # per visitor
+    demo_max_chunks: int = Field(default=300, ge=1, le=10_000)  # per visitor: CPU for embeddings
+    # Audio upload in the demo: off, speech-to-text on the server would cost money / CPU.
+    demo_audio_upload: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -108,6 +125,17 @@ class Settings(BaseSettings):
                 f"MC_API_HOST={self.api_host!r} is not a loopback address; "
                 "in local mode the API may listen on 127.0.0.1 / ::1 / localhost only"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _demo_mode_needs_a_secret(self) -> Settings:
+        if self.mode is Mode.DEMO:
+            secret = self.demo_secret.get_secret_value() if self.demo_secret else ""
+            if len(secret) < 32:
+                raise ValueError(
+                    "MC_DEMO_SECRET must be set to 32+ random characters in demo mode, e.g. "
+                    "python -c 'import secrets; print(secrets.token_urlsafe(32))'"
+                )
         return self
 
 

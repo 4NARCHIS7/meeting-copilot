@@ -26,6 +26,7 @@ class Job:
     id: str
     kind: str
     title: str
+    owner: str = "shared"  # workspace that submitted it; demo visitors see only their own
     state: str = "queued"  # queued | running | done | error
     message: str = ""
     result: dict[str, Any] = field(default_factory=dict)
@@ -49,8 +50,10 @@ class JobQueue:
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
 
-    def submit(self, kind: str, title: str, work: Callable[[Job], dict[str, Any]]) -> Job:
-        job = Job(uuid.uuid4().hex[:12], kind, title)
+    def submit(
+        self, kind: str, title: str, work: Callable[[Job], dict[str, Any]], owner: str = "shared"
+    ) -> Job:
+        job = Job(uuid.uuid4().hex[:12], kind, title, owner)
         with self._lock:
             self._jobs[job.id] = job
             finished = [j for j in self._jobs.values() if j.state in ("done", "error")]
@@ -68,9 +71,10 @@ class JobQueue:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def list(self) -> list[Job]:
+    def list(self, owner: str | None = None) -> list[Job]:
         with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: j.created, reverse=True)
+            jobs = [j for j in self._jobs.values() if owner is None or j.owner == owner]
+        return sorted(jobs, key=lambda j: j.created, reverse=True)
 
     def _run(self) -> None:
         while True:

@@ -1,8 +1,14 @@
 """Token and cost ledger, prices and the daily budget.
 
 Every model call is logged with tokens, cost, latency and outcome - never the question or
-the answer. The daily budget is checked before a paid call using a worst-case estimate
-(full prompt + max_output_tokens), so a single request cannot overshoot it by much.
+the answer.
+
+The daily budget is a hard cap, also under parallel requests. Before a paid call its
+worst-case cost (full prompt + max_output_tokens) is *reserved*: in one BEGIN IMMEDIATE
+transaction, today's spending plus open reservations plus this one must fit the budget.
+SQLite lets one such transaction run at a time, so two requests cannot both see the same
+"there is still room" and overshoot together. When the call ends, the reservation is
+swapped for the real cost in the same transaction that logs the call.
 """
 
 from __future__ import annotations
@@ -106,8 +112,12 @@ def record(
     latency_ms: float | None,
     ttft_ms: float | None,
     outcome: str,
+    reservation: int | None = None,
 ) -> None:
+    """Log one call; ``reservation`` (from ``reserve``) is closed in the same transaction."""
     with conn:
+        if reservation is not None:
+            conn.execute("DELETE FROM llm_reservations WHERE id = ?", (reservation,))
         conn.execute(
             "INSERT INTO llm_usage (purpose, provider, model, input_tokens, output_tokens,"
             " cache_read_tokens, cache_write_tokens, tokens_estimated, cost_usd, latency_ms,"
@@ -139,6 +149,56 @@ def spent_today(conn: sqlite3.Connection) -> float:
         (_today_utc(),),
     ).fetchone()
     return float(row[0])
+
+
+# A reservation older than this belongs to a process that died mid-call; it stops counting.
+# Longer than the slowest call: timeout x (retries + 1) plus backoff waits.
+RESERVATION_TTL_MIN = 15
+_STALE = f"-{RESERVATION_TTL_MIN} minutes"
+
+
+def _reserved(conn: sqlite3.Connection) -> float:
+    row = conn.execute(
+        "SELECT COALESCE(SUM(amount_usd), 0) FROM llm_reservations"
+        " WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
+        (_STALE,),
+    ).fetchone()
+    return float(row[0])
+
+
+def committed_today(conn: sqlite3.Connection) -> float:
+    """Spent today plus what calls in flight have set aside."""
+    return spent_today(conn) + _reserved(conn)
+
+
+def reserve(conn: sqlite3.Connection, amount: float, budget: float) -> int | None:
+    """Set ``amount`` aside for a call about to start if it fits today's ``budget``.
+
+    Returns the reservation id, or None when the budget has no room. Close it with
+    ``record(..., reservation=id)`` or ``release``. Must be called outside a transaction.
+    """
+    conn.execute("BEGIN IMMEDIATE")  # takes the write lock first: check and insert are atomic
+    try:
+        conn.execute(
+            "DELETE FROM llm_reservations"
+            " WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
+            (_STALE,),
+        )
+        if committed_today(conn) + amount > budget:
+            conn.execute("COMMIT")
+            return None
+        cur = conn.execute("INSERT INTO llm_reservations (amount_usd) VALUES (?)", (amount,))
+        conn.execute("COMMIT")
+        return int(cur.lastrowid)
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def release(conn: sqlite3.Connection, reservation: int) -> None:
+    """Drop a reservation without logging a call (nothing was sent). Idempotent."""
+    with conn:
+        conn.execute("DELETE FROM llm_reservations WHERE id = ?", (reservation,))
 
 
 @dataclass(frozen=True)

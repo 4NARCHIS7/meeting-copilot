@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { formatDate, formatTime, getJSON, send } from "./api.mjs";
 import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html } from "./ui.mjs";
 
-export function ArchiveList() {
+export function ArchiveList({ demo }) {
   const [meetings, setMeetings] = useState(null);
   const [error, setError] = useState(null);
   useEffect(() => {
@@ -20,7 +20,8 @@ export function ArchiveList() {
         <thead><tr><th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th></tr></thead>
         <tbody>${meetings.map((m) => html`
           <tr>
-            <td><a href=${`#/archive/${m.id}`}>${m.title}</a></td>
+            <td><a href=${`#/archive/${m.id}`}>${m.title}</a>
+              ${demo && !m.shared ? html`<span class="badge mine">ваша</span>` : null}</td>
             <td>${formatDate(m.started_at)}</td>
             <td>${formatTime(m.duration_s)}</td>
             <td>${m.segments}</td>
@@ -98,13 +99,14 @@ export function MeetingView({ id, at }) {
         <h2>${m.title}</h2>
         <p class="muted">${formatDate(m.started_at)} · ${formatTime(m.duration_s)}
           ${m.source_name ? ` · ${m.source_name}` : ""} · ${m.stt_engine}</p>
+        ${m.editable ? html`
         <div class="actions">
           <button type="button" disabled=${!!busy} onClick=${summarize}>
             ${busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари"}</button>
           <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
             title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">Переиндексировать</button>
           <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>Удалить</button>
-        </div>
+        </div>` : html`<p class="muted small">Встреча демо-архива: только для чтения, саммари подготовлено заранее.</p>`}
         <${ErrorBox} error=${error} />
         ${message ? html`<p class="ok">${message}</p>` : null}
       </header>

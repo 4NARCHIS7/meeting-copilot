@@ -16,9 +16,10 @@ Refusals happen at three points:
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -49,6 +50,8 @@ from meeting_copilot.rag.prompt import (
     user_message_with_markers,
 )
 
+log = logging.getLogger("meeting_copilot.answer")
+
 MAX_QUESTION_CHARS = 1000
 
 REFUSAL_MESSAGES = {
@@ -60,6 +63,9 @@ REFUSAL_MESSAGES = {
         "Дневной лимит расходов на модель исчерпан. Ниже только найденные источники."
     ),
     "model_refusal": "Модель отказалась отвечать на этот вопрос.",
+    "visitor_limit": (
+        "Лимит вопросов на сегодня исчерпан. Примеры вопросов под полем ввода работают без лимита."
+    ),
 }
 
 
@@ -96,7 +102,8 @@ def _source_payload(number: int, hit: SearchHit, suspicious: bool) -> dict[str, 
     }
 
 
-def _refusal(reason: str, **extra: Any) -> AskEvent:
+def refusal(reason: str, **extra: Any) -> AskEvent:
+    """An "answer" event that declines, with the user-facing text for ``reason``."""
     return AskEvent(
         "answer",
         {
@@ -135,16 +142,20 @@ def ask(
     index: VectorIndex | None = None,
     purpose: str = "answer",
     context_hits: list[SearchHit] | None = None,
+    workspaces: Sequence[str] | None = None,
 ) -> Iterator[AskEvent]:
     """``context_hits``: text that is relevant by definition (the last minutes of the
     meeting going on now). It comes first among the sources and skips the relevance gate;
-    its quotes are verified like any other source."""
+    its quotes are verified like any other source. ``workspaces``: search only these
+    (the demo: the shared archive and the visitor's sandbox); None searches everything."""
     question = " ".join(question.split())[:MAX_QUESTION_CHARS]
     if not question:
-        yield _refusal("empty_question")
+        yield refusal("empty_question")
         return
 
-    found = search_detailed(conn, embedder, question, k=settings.rag_top_k, index=index)
+    found = search_detailed(
+        conn, embedder, question, k=settings.rag_top_k, index=index, workspaces=workspaces
+    )
     context = list(context_hits or [])
     hits = context + found.hits
     sources = [make_source(i, h.citation, h.text) for i, h in enumerate(hits, start=1)]
@@ -161,7 +172,7 @@ def ask(
     floor = min_cosine_for(embedder.name, settings.rag_min_cosine)
     if not hits or (not context and _nothing_relevant(found, floor)):
         best = found.best_vector_score
-        yield _refusal(
+        yield refusal(
             "nothing_relevant",
             best_similarity=None if best is None else round(best, 4),
             lexical_coverage=round(found.lexical_coverage, 3),
@@ -170,17 +181,56 @@ def ask(
 
     system = SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS
     price = ledger.price_for(llm.provider, llm.model, settings)
+    prompt_tokens = estimate_tokens(system + user_message_with_markers(question, sources))
+    reservation = None
     if price is not None and price != ledger.FREE:
-        prompt_tokens = estimate_tokens(system + user_message_with_markers(question, sources))
         worst = ledger.cost_usd(
             Usage(prompt_tokens, settings.llm_max_output_tokens), price, llm.model
         )
-        if ledger.spent_today(conn) + (worst or 0) > settings.llm_daily_budget_usd:
-            yield _refusal("budget_exhausted")
+        reservation = ledger.reserve(conn, worst or 0.0, settings.llm_daily_budget_usd)
+        if reservation is None:
+            yield refusal("budget_exhausted")
             return
 
     request = LLMRequest(system, question, sources, settings.llm_max_output_tokens)
     run = _Run(started=time.perf_counter())
+    logged = False
+    try:
+        for event in _stream_and_verify(
+            conn, llm, request, sources, hits, price, run, purpose, reservation
+        ):
+            if event.type in ("answer", "error"):
+                logged = True  # the call is in the ledger and the reservation closed
+            yield event
+    finally:
+        if reservation is not None and not logged:
+            _bill_abandoned(conn, llm, price, prompt_tokens, run, purpose, reservation)
+
+
+def _bill_abandoned(conn, llm, price, prompt_tokens, run, purpose, reservation) -> None:
+    """The client went away mid-answer (or something unexpected failed): the tokens were
+    probably billed, so log an estimate instead of forgetting the cost."""
+    usage = Usage(prompt_tokens, estimate_tokens("".join(run.raw_text)), estimated=True)
+    try:
+        ledger.record(
+            conn,
+            purpose=purpose,
+            provider=llm.provider,
+            model=llm.model,
+            usage=usage,
+            cost=ledger.cost_usd(usage, price, llm.model),
+            latency_ms=(time.perf_counter() - run.started) * 1000,
+            ttft_ms=None,
+            outcome="error",
+            reservation=reservation,
+        )
+    except Exception:  # runs while a generator is being closed: never raise from here
+        log.exception("could not log an abandoned answer; its reservation expires by itself")
+
+
+def _stream_and_verify(conn, llm, request, sources, hits, price, run, purpose, reservation):
+    """Call the model, stream visible text, verify the answer, log the call (closing the
+    budget reservation in the same transaction)."""
     hide_quotes = None if llm.native_citations else QuoteBlockFilter()
     try:
         for event in llm.stream(request):
@@ -212,6 +262,7 @@ def ask(
             latency_ms=elapsed,
             ttft_ms=None,
             outcome="error",
+            reservation=reservation,
         )
         yield AskEvent("error", {"message": str(exc)})
         return
@@ -238,6 +289,7 @@ def ask(
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
         outcome="refused" if verified.refused else "answered",
+        reservation=reservation,
     )
     yield AskEvent(
         "answer", _answer_payload(verified, sources, hits, finished, llm, cost, latency_ms, ttft_ms)

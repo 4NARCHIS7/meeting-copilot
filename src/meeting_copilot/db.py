@@ -54,17 +54,31 @@ def migrate(conn: sqlite3.Connection) -> int:
         raise RuntimeError(
             f"Database schema v{current} is newer than this code (v{len(migrations)})"
         )
-    for version, _name, sql in migrations[current:]:
-        # executescript() would commit on its own; wrap each file in one explicit transaction.
-        conn.execute("BEGIN")
-        try:
-            for statement in _split_statements(sql):
-                conn.execute(statement)
-            conn.execute(f"PRAGMA user_version = {version:d}")
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+    pending = migrations[current:]
+    if not pending:
+        return current
+    # Foreign keys off while migrating: rebuilding a table (the only way to change a
+    # constraint in SQLite) drops the old one, and with foreign keys on that DROP would
+    # cascade-delete every row that references it. Integrity is checked before each commit.
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        for version, name, sql in pending:
+            # executescript() would commit on its own; one explicit transaction per file.
+            conn.execute("BEGIN")
+            try:
+                for statement in _split_statements(sql):
+                    conn.execute(statement)
+                broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise RuntimeError(f"{name} leaves {len(broken)} broken foreign key(s)")
+                conn.execute(f"PRAGMA user_version = {version:d}")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {'ON' if foreign_keys else 'OFF'}")
     return schema_version(conn)
 
 

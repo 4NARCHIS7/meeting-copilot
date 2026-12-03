@@ -30,7 +30,7 @@ h4 { margin: 12px 0 4px; font-size: 0.85rem; text-transform: uppercase; letter-s
 .boot { padding: 24px; color: var(--muted); }
 
 .top {
-  display: flex; align-items: center; gap: 24px; padding: 10px 24px;
+  display: flex; align-items: center; gap: 24px; padding: 10px 24px; flex-wrap: wrap;
   background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1;
 }
 .brand { font-weight: 700; }
@@ -121,3 +121,19 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .audio-form { display: flex; flex-direction: column; gap: 10px; }
 .chunks { padding-left: 18px; }
 .chunk-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.banner {
+  max-width: 1280px; margin: 12px auto 0; padding: 10px 14px; border-radius: var(--radius);
+  background: var(--warn-soft); color: #5c3a06; border: 1px solid #f3d9a8;
+}
+.banner p { margin: 2px 0; }
+.warn-text { color: var(--error); }
+.badge.demo { background: var(--warn-soft); color: var(--warn); font-weight: 600; margin-left: auto; }
+.badge.mine { background: var(--accent-soft); color: var(--accent); }
+.examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.example {
+  background: white; color: var(--accent); border: 1px solid var(--line); border-radius: 999px;
+  padding: 4px 10px; font-size: 0.85rem; text-align: left;
+}
+.example:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 900px) { .banner { margin: 12px 12px 0; } }

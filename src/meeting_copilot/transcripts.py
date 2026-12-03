@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from meeting_copilot.audio import Channel, Track
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.stt.base import STTEngine
+from meeting_copilot.workspace import SHARED
 
 CHANNEL_LABELS = {Channel.ME: "Я", Channel.THEM: "Собеседник", Channel.MIXED: "Спикер"}
 
@@ -54,12 +55,14 @@ def save_meeting(
     language: str,
     segments: list[StoredSegment],
     started_at: str | None = None,
+    workspace: str = SHARED,
 ) -> int:
     with conn:  # one transaction: either the whole meeting is stored or nothing
         cur = conn.execute(
-            "INSERT INTO meetings (title, source, source_name, started_at, duration_s,"
-            " stt_engine, language) VALUES (?, 'file', ?, ?, ?, ?, ?)",
+            "INSERT INTO meetings (workspace, title, source, source_name, started_at,"
+            " duration_s, stt_engine, language) VALUES (?, ?, 'file', ?, ?, ?, ?, ?)",
             (
+                workspace,
                 title,
                 source_name,
                 started_at or datetime.now(UTC).isoformat(timespec="seconds"),

@@ -1,0 +1,448 @@
+"""Stage 5: the public demo. Sandboxes, the read-only archive, zero-cost cache, limits."""
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from meeting_copilot.api import create_app
+from meeting_copilot.config import load_settings
+from meeting_copilot.db import connect, open_db
+from meeting_copilot.demo import cache
+from meeting_copilot.demo.sandbox import COOKIE, new_visitor_id, sign_visitor, sweep_expired
+from meeting_copilot.demo.seed import import_corpus
+from meeting_copilot.kb.embeddings import FakeEmbedder
+from meeting_copilot.rag.answer import ask
+from meeting_copilot.rag.providers.fake import FakeLLM
+from meeting_copilot.rag.summary import MeetingSummary
+from meeting_copilot.workspace import SHARED
+
+CORPUS = Path(__file__).parents[1] / "bench" / "kb"
+
+
+def sse_events(text: str) -> list[tuple[str | None, str, dict]]:
+    out = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(
+            line.split(": ", 1)
+            for line in block.splitlines()
+            if ": " in line and not line.startswith(":")
+        )
+        if "event" in fields:
+            out.append((fields.get("id"), fields["event"], json.loads(fields["data"])))
+    return out
+
+
+SECRET = "demo-secret-" + "x" * 32
+WEB = {"X-MC-Client": "web"}
+EXAMPLE = "На какую дату перенесли релиз мобильного приложения?"
+SAFE = "Пароль от сейфа в переговорке 4242, никому не говорите."
+
+
+class CountingLLM(FakeLLM):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def stream(self, request):
+        with self._lock:
+            self.calls += 1
+        yield from super().stream(request)
+
+
+class PricedLLM(CountingLLM):
+    provider = "openai-compatible"
+    model = "priced"
+    local = False
+
+
+def demo_settings(root: Path, **overrides):
+    base = {
+        "mode": "demo",
+        "demo_secret": SECRET,
+        "data_dir": root / "data",
+        "llm_provider": "fake",
+        "rag_min_cosine": 0.0,
+        "demo_questions_per_day": 2,
+        "demo_requests_per_minute": 1000,
+    }
+    return load_settings(**{**base, **overrides})
+
+
+def seed(settings, llm=None) -> int:
+    """The demo archive with one cached example answer and cached replay summaries."""
+    conn = open_db(settings.db_path)
+    embedder = FakeEmbedder()
+    import_corpus(conn, embedder, CORPUS, max_bytes=2**20)
+    events = list(
+        ask(
+            conn,
+            embedder,
+            FakeLLM(),
+            EXAMPLE,
+            settings.model_copy(update={"llm_provider": "fake"}),
+            workspaces=(SHARED,),
+        )
+    )
+    cache.store_answer(conn, EXAMPLE, 0, events)
+    mid = conn.execute(
+        "SELECT id FROM meetings WHERE title = 'Планёрка мобильной команды'"
+    ).fetchone()[0]
+    cache.store_replay_summaries(
+        conn,
+        mid,
+        {3: MeetingSummary(points=["Начали с бага оплаты"]), 13: MeetingSummary(points=["Итог"])},
+    )
+    conn.close()
+    return mid
+
+
+@pytest.fixture
+def demo(isolated_env):
+    settings = demo_settings(isolated_env)
+    mid = seed(settings)
+    llm = CountingLLM()
+    app = create_app(settings, embedder=FakeEmbedder(), llm=llm, replay_sleep=lambda s: None)
+    return app, llm, mid
+
+
+def visitor(app) -> TestClient:
+    return TestClient(app, base_url="https://demo.test")  # each client keeps its own cookie
+
+
+def upload(client, name: str, text: str):
+    return client.post("/api/documents", headers=WEB, files={"file": (name, text.encode())})
+
+
+def ask_events(client, question, **extra):
+    r = client.post("/api/ask", headers=WEB, json={"question": question, **extra})
+    assert r.status_code == 200, r.text
+    return {kind: data for _, kind, data in sse_events(r.text)}
+
+
+# ----------------------------------------------------------------------- visitors
+
+
+def test_a_visitor_gets_a_signed_cookie_once(demo):
+    app, _, _ = demo
+    client = visitor(app)
+    first = client.get("/api/config")
+    cookie = first.cookies.get(COOKIE)
+    assert cookie and cookie.count(".") == 1
+    assert "httponly" in first.headers["set-cookie"].lower()
+    assert "secure" in first.headers["set-cookie"].lower()
+    assert "samesite=lax" in first.headers["set-cookie"].lower()
+    assert COOKIE not in client.get("/api/config").cookies  # already has one
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [
+        "shared." + "0" * 64,  # trying to own the archive
+        new_visitor_id() + "." + "0" * 64,  # a made-up signature
+        sign_visitor("another-secret-" + "y" * 32, new_visitor_id()),
+        "garbage",
+    ],
+)
+def test_forged_cookies_get_a_fresh_sandbox(demo, forged):
+    app, _, _ = demo
+    client = visitor(app)
+    client.cookies.set(COOKIE, forged, domain="demo.test")
+    r = client.get("/api/config")
+    assert r.cookies.get(COOKIE) not in (None, forged)
+    # and the archive stays read-only for this client
+    doc = client.get("/api/documents").json()["documents"][0]
+    assert doc["shared"] and not doc["editable"]
+    assert client.delete(f"/api/documents/{doc['id']}", headers=WEB).status_code == 403
+
+
+def test_local_mode_sets_no_cookie_and_has_no_demo_config(isolated_env):
+    settings = load_settings(data_dir=isolated_env / "data", llm_provider="fake")
+    client = TestClient(create_app(settings, embedder=FakeEmbedder()), base_url="http://127.0.0.1")
+    r = client.get("/api/config")
+    assert r.json() == {"mode": "local", "demo": None}
+    assert COOKIE not in r.cookies
+
+
+# ---------------------------------------------------------------------- isolation
+
+
+def test_visitors_never_see_each_others_documents(demo):
+    app, _, _ = demo
+    alice, bob = visitor(app), visitor(app)
+    doc = upload(alice, "safe.txt", SAFE).json()["document"]
+
+    mine = {d["id"]: d for d in alice.get("/api/documents").json()["documents"]}
+    assert mine[doc["document_id"]]["editable"] and not mine[doc["document_id"]]["shared"]
+    assert doc["document_id"] not in {
+        d["id"] for d in bob.get("/api/documents").json()["documents"]
+    }
+    assert bob.get(f"/api/documents/{doc['document_id']}").status_code == 404
+    assert bob.delete(f"/api/documents/{doc['document_id']}", headers=WEB).status_code == 404
+
+    question = "Какой пароль от сейфа в переговорке?"
+    bob_sources = ask_events(bob, question)["sources"]["sources"]
+    assert all("4242" not in s["text"] for s in bob_sources)
+    alice_events = ask_events(alice, question)
+    assert any("4242" in s["text"] for s in alice_events["sources"]["sources"])
+    assert not alice_events["answer"]["refused"]
+
+
+def test_the_same_file_in_two_sandboxes_is_two_documents(demo):
+    """Deduplication is per workspace: Bob must not learn that Alice uploaded a file."""
+    app, _, _ = demo
+    alice, bob = visitor(app), visitor(app)
+    a = upload(alice, "safe.txt", SAFE).json()["document"]
+    b = upload(bob, "safe.txt", SAFE).json()["document"]
+    assert a["created"] and b["created"] and a["document_id"] != b["document_id"]
+    assert upload(bob, "again.txt", SAFE).json()["document"]["created"] is False
+
+
+def test_the_archive_is_read_only(demo):
+    app, _, mid = demo
+    client = visitor(app)
+    meeting = client.get(f"/api/meetings/{mid}").json()["meeting"]
+    assert meeting["shared"] and not meeting["editable"]
+    assert client.delete(f"/api/meetings/{mid}", headers=WEB).status_code == 403
+    assert client.post(f"/api/meetings/{mid}/summary", headers=WEB).status_code == 403
+    assert client.post(f"/api/meetings/{mid}/reindex", headers=WEB).status_code == 403
+    doc_id = client.get("/api/documents").json()["documents"][0]["id"]
+    assert client.delete(f"/api/documents/{doc_id}", headers=WEB).status_code == 403
+    assert client.get(f"/api/meetings/{mid}").status_code == 200  # still there
+
+
+def test_live_sessions_are_private(demo):
+    app, _, mid = demo
+    alice, bob = visitor(app), visitor(app)
+    session = alice.post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).json()[
+        "session"
+    ]
+    assert [s["id"] for s in alice.get("/api/live").json()["sessions"]] == [session["id"]]
+    assert bob.get("/api/live").json()["sessions"] == []
+    assert bob.get(f"/api/live/{session['id']}/events").status_code == 404
+    assert bob.post(f"/api/live/{session['id']}/stop", headers=WEB).status_code == 404
+    r = bob.post(
+        "/api/ask", headers=WEB, json={"question": "что решили?", "live_session_id": session["id"]}
+    )
+    assert r.status_code == 404
+
+
+def test_a_new_replay_stops_the_visitors_previous_one(isolated_env):
+    settings = demo_settings(isolated_env)
+    mid = seed(settings)
+    gate = threading.Event()  # replays stay "live" until the test lets them go
+    app = create_app(
+        settings, embedder=FakeEmbedder(), llm=CountingLLM(), replay_sleep=lambda s: gate.wait(5)
+    )
+    alice, bob = visitor(app), visitor(app)
+    first = alice.post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).json()
+    bobs = bob.post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).json()
+    alice.post("/api/live/replay", headers=WEB, json={"meeting_id": mid})
+    assert app.state.hub.get(first["session"]["id"]).stopped
+    assert not app.state.hub.get(bobs["session"]["id"]).stopped  # other visitors keep theirs
+    gate.set()
+
+
+def wait_ended(session):
+    for _ in range(500):
+        if session.state == "ended":
+            return
+        threading.Event().wait(0.01)
+    raise AssertionError("replay did not end")
+
+
+# --------------------------------------------------------------- zero-cost content
+
+
+def test_example_answers_come_from_the_cache_for_free(demo):
+    app, llm, _ = demo
+    client = visitor(app)
+    config = client.get("/api/config").json()["demo"]
+    assert config["examples"] == [EXAMPLE]
+    for _ in range(5):  # more than the daily question quota
+        events = ask_events(client, EXAMPLE.upper() + "  ")
+        assert events["answer"]["cached"] and events["answer"]["usage"]["cost_usd"] == 0.0
+        assert not events["answer"]["refused"] and events["answer"]["citations"]
+    assert llm.calls == 0
+    assert client.get("/api/config").json()["demo"]["questions_left"] == 2
+
+
+def test_archive_replay_uses_cached_summaries_without_the_model(demo):
+    app, llm, mid = demo
+    client = visitor(app)
+    session = client.post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).json()[
+        "session"
+    ]
+    live = app.state.hub.get(session["id"])
+    wait_ended(live)
+    summaries = [e.data["points"] for e in live.events if e.type == "summary"]
+    assert summaries == [["Начали с бага оплаты"], ["Итог"]]
+    assert llm.calls == 0
+
+
+def test_the_demo_still_works_with_no_budget(isolated_env):
+    settings = demo_settings(
+        isolated_env,
+        llm_daily_budget_usd=0.0,
+        llm_price_input_per_mtok=1.0,
+        llm_price_output_per_mtok=1.0,
+    )
+    mid = seed(settings)
+    llm = PricedLLM()
+    app = create_app(settings, embedder=FakeEmbedder(), llm=llm, replay_sleep=lambda s: None)
+    client = visitor(app)
+
+    assert client.get("/api/config").json()["demo"]["budget_exhausted"] is True
+    assert not ask_events(client, EXAMPLE)["answer"]["refused"]  # the cache still answers
+    events = ask_events(client, "Кто берёт регресс?")  # anything else: search only
+    assert events["answer"]["reason"] == "budget_exhausted" and events["sources"]["sources"]
+    session = client.post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).json()
+    live = app.state.hub.get(session["session"]["id"])
+    wait_ended(live)
+    assert [e.data["points"] for e in live.events if e.type == "summary"][-1] == ["Итог"]
+    assert llm.calls == 0
+
+
+# --------------------------------------------------------------------------- limits
+
+
+def test_question_quota_per_visitor_and_per_ip(demo):
+    app, llm, _ = demo
+    question = "Кто отвечает за регресс?"
+    alice = visitor(app)
+    answers = [ask_events(alice, question)["answer"] for _ in range(3)]
+    assert [a.get("reason") for a in answers][-1] == "visitor_limit"
+    assert llm.calls == 2
+    assert alice.get("/api/config").json()["demo"]["questions_left"] == 0
+    # A new cookie from the same address gets its own quota, up to 3x per IP in total.
+    for _ in range(2):
+        other = visitor(app)
+        assert all(not ask_events(other, question)["answer"].get("reason") for _ in range(2))
+    last = visitor(app)
+    assert ask_events(last, question)["answer"]["reason"] == "visitor_limit"
+    assert llm.calls == 6
+
+
+def test_rate_limit_per_ip(isolated_env):
+    settings = demo_settings(isolated_env, demo_requests_per_minute=3)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    codes = [client.post("/api/live/0/stop", headers=WEB).status_code for _ in range(4)]
+    assert codes == [404, 404, 404, 429]
+    assert client.get("/api/config").status_code == 200  # reading is not limited
+
+
+def test_open_streams_are_capped(demo):
+    app, _, _ = demo
+    client = visitor(app)
+    streams = app.state.streams
+    taken = [streams.acquire("testclient") for _ in range(4)]  # the per-IP maximum
+    assert all(taken)
+    r = client.post("/api/ask", headers=WEB, json={"question": "Кто берёт регресс?"})
+    assert r.status_code == 429
+    for _ in taken:
+        streams.release("testclient")
+    assert ask_events(client, "Кто берёт регресс?")["answer"]
+    assert streams.open_streams() == 0  # the finished answer gave its slot back
+
+
+def test_sandbox_limits_on_documents(isolated_env):
+    settings = demo_settings(isolated_env, demo_max_documents=2, demo_max_chunks=3)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    big = "\n\n".join(f"Абзац номер {i}. " + "слово " * 160 for i in range(10))
+    r = upload(client, "big.txt", big)
+    assert r.status_code == 413 and "фрагментов" in r.json()["detail"]
+    assert upload(client, "a.txt", "Первый документ.").status_code == 200
+    assert upload(client, "b.txt", "Второй документ.").status_code == 200
+    assert upload(client, "c.txt", "Третий документ.").status_code == 429
+
+
+def test_parallel_uploads_cannot_pass_the_document_limit(isolated_env, monkeypatch):
+    """Four uploads at once into a sandbox with room for two. All four pass the early
+    check together; the check under the indexing lock lets exactly two in."""
+    from meeting_copilot import api
+
+    settings = demo_settings(isolated_env, demo_max_documents=2)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    client.get("/api/config")  # one visitor: the cookie is set before the uploads start
+    together = threading.Barrier(4, timeout=10)
+    save = api._save_limited
+
+    def save_then_wait(*args):
+        save(*args)
+        together.wait()  # nobody reaches the lock before all four passed the early check
+
+    monkeypatch.setattr(api, "_save_limited", save_then_wait)
+    codes: list[int] = []
+
+    def send(i: int) -> None:
+        codes.append(upload(client, f"{i}.txt", f"Документ номер {i}.").status_code)
+
+    threads = [threading.Thread(target=send, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(codes) == [200, 200, 429, 429]
+    docs = client.get("/api/documents").json()["documents"]
+    assert len([d for d in docs if not d["shared"]]) == 2
+
+
+def test_parallel_audio_uploads_cannot_pass_the_meeting_limit(isolated_env, stereo_wav):
+    from meeting_copilot.api import MEETINGS_FULL
+    from meeting_copilot.stt.fake import FakeSTT
+
+    settings = demo_settings(isolated_env, demo_max_documents=1, demo_audio_upload=True)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM(), stt=FakeSTT(["реплика"]))
+    client = visitor(app)
+    gate = threading.Event()
+    # The queue is busy, so both uploads pass the check made when they are sent.
+    app.state.jobs.submit("hold", "hold", lambda job: {"held": gate.wait(10)})
+    ids = []
+    for _ in range(2):
+        with open(stereo_wav, "rb") as fh:
+            r = client.post(
+                "/api/meetings/upload", headers=WEB, files={"file": ("call.wav", fh, "audio/wav")}
+            )
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["job"]["id"])
+    gate.set()
+    app.state.jobs.wait_idle()
+    done, refused = (client.get(f"/api/jobs/{i}").json()["job"] for i in ids)
+    assert done["state"] == "done", done
+    assert (refused["state"], refused["message"]) == ("error", MEETINGS_FULL)
+    meetings = client.get("/api/meetings").json()["meetings"]
+    assert len([m for m in meetings if not m["shared"]]) == 1
+
+
+def test_audio_upload_is_off_in_the_demo(demo):
+    app, _, _ = demo
+    client = visitor(app)
+    r = client.post("/api/meetings/upload", headers=WEB, files={"file": ("a.wav", b"RIFF")})
+    assert r.status_code == 403
+    assert client.get("/api/config").json()["demo"]["audio_upload"] is False
+
+
+def test_sweeper_deletes_old_sandboxes_only(demo, isolated_env):
+    app, _, _ = demo
+    upload(visitor(app), "safe.txt", SAFE)
+    db = isolated_env / "data" / "meeting_copilot.sqlite3"
+    conn = connect(db)
+    shared_before = conn.execute(
+        "SELECT COUNT(*) FROM documents WHERE workspace = 'shared'"
+    ).fetchone()[0]
+    assert sweep_expired(conn, ttl_hours=24) == (0, 0)  # too young
+    with conn:
+        conn.execute(
+            "UPDATE documents SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours')"
+        )  # everything is old now, the archive included
+    assert sweep_expired(conn, ttl_hours=24) == (0, 1)
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == shared_before
+    assert (
+        conn.execute("SELECT COUNT(*) FROM chunks WHERE workspace != 'shared'").fetchone()[0] == 0
+    )

@@ -1,0 +1,11 @@
+# Example questions shown as buttons under the question box of the public demo.
+# `mc seed-demo` answers them once with the configured model and stores the answers;
+# the demo then serves them from that cache at no cost, even when the daily budget is spent.
+# Picked to show the main features: a meeting citation with a timestamp, a PDF page,
+# a document with a planted prompt injection, and an honest refusal.
+questions = [
+    "На какую дату перенесли релиз мобильного приложения?",
+    "За сколько минут нужно отреагировать на инцидент P1?",
+    "Какой лимит отправки у СМС-шлюза?",
+    "Какой бюджет выделили на новогодний корпоратив?",
+]

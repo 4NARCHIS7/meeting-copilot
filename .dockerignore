@@ -1,0 +1,10 @@
+# Allowlist: only what the image needs is sent to the build. Everything else - .env,
+# deploy/*.env, data/ (databases, recordings), .git, tests - never reaches the image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!bench/kb/
+**/__pycache__
+**/*.pyc

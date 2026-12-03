@@ -159,7 +159,7 @@ def test_migration_4_keeps_existing_ledger_rows(tmp_path):
         " VALUES ('answer', 'gemini', 'g', 123, 0.5, 'answered')"
     )
     conn.commit()
-    assert migrate(conn) == 4
+    assert migrate(conn) == len(sqls)
     assert tuple(
         conn.execute("SELECT purpose, input_tokens, cost_usd FROM llm_usage").fetchone()
     ) == ("answer", 123, 0.5)

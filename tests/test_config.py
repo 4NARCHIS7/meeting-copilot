@@ -64,7 +64,17 @@ def test_local_mode_accepts_loopback(monkeypatch, host):
 def test_demo_mode_may_bind_all_interfaces(monkeypatch):
     monkeypatch.setenv("MC_MODE", "demo")
     monkeypatch.setenv("MC_API_HOST", "0.0.0.0")
+    monkeypatch.setenv("MC_DEMO_SECRET", "x" * 32)
     assert load_settings().mode is Mode.DEMO
+
+
+@pytest.mark.parametrize("secret", [None, "short"])
+def test_demo_mode_needs_a_long_secret(monkeypatch, secret):
+    monkeypatch.setenv("MC_MODE", "demo")
+    if secret:
+        monkeypatch.setenv("MC_DEMO_SECRET", secret)
+    with pytest.raises(ConfigError, match="MC_DEMO_SECRET"):
+        load_settings()
 
 
 @pytest.mark.parametrize(

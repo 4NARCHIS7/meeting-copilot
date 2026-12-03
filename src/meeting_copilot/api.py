@@ -10,6 +10,14 @@ meetings. A web page open in the same browser could still try to reach it, so:
   sends an Origin, come from this very origin. A custom header cannot be sent cross-site
   without a CORS preflight, and no CORS is enabled, so other sites cannot forge it;
 * a strict Content-Security-Policy and related headers on every response.
+
+Demo mode (``MC_MODE=demo``, stage 5) is the public web demo behind a reverse proxy:
+* every visitor gets an anonymous sandbox (``demo.sandbox``): they see the shared archive
+  plus their own uploads, change only their own, and the sandbox is deleted a day later;
+* the archive is read-only, and its replays and example answers come from a cache built by
+  ``mc seed-demo``, so they cost nothing and keep working when the daily budget is spent;
+* limits per IP (changing requests per minute, open streams) and per visitor and IP
+  (questions per day) on top of the atomic daily budget.
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -34,6 +42,15 @@ from pydantic import BaseModel, Field
 from meeting_copilot import __version__
 from meeting_copilot.config import Mode, Settings
 from meeting_copilot.db import connect, open_db, schema_version
+from meeting_copilot.demo import cache
+from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_question
+from meeting_copilot.demo.sandbox import (
+    COOKIE,
+    Sweeper,
+    new_visitor_id,
+    sign_visitor,
+    verify_visitor,
+)
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.jobs import Job, JobQueue
 from meeting_copilot.kb.chunking import transcript_line
@@ -42,12 +59,21 @@ from meeting_copilot.kb.search import SearchHit, VectorIndex
 from meeting_copilot.kb.store import (
     SUPPORTED_SUFFIXES,
     KnowledgeBaseError,
+    QuotaError,
     ingest_document,
     reindex_meeting,
     stored_embedding_model,
 )
-from meeting_copilot.live import LiveHub, RollingSummarizer, start_replay, summary_payload
-from meeting_copilot.rag.answer import MAX_QUESTION_CHARS, ask
+from meeting_copilot.live import (
+    LiveHub,
+    LiveSession,
+    RollingSummarizer,
+    Summarizer,
+    start_replay,
+    summary_payload,
+)
+from meeting_copilot.rag import usage as ledger
+from meeting_copilot.rag.answer import MAX_QUESTION_CHARS, AskEvent, ask, refusal
 from meeting_copilot.rag.llm import LLMError, LLMProvider, create_llm
 from meeting_copilot.rag.summary import SummaryBudgetError, stored_summary, summarize_meeting
 from meeting_copilot.rag.usage import summary as usage_summary
@@ -59,6 +85,7 @@ from meeting_copilot.transcripts import (
     save_meeting,
     transcribe_tracks,
 )
+from meeting_copilot.workspace import LOCAL, SHARED, Scope, sandbox_scope
 
 log = logging.getLogger("meeting_copilot.api")
 
@@ -80,6 +107,11 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+VISITOR_COOKIE_DAYS = 7  # the id lives longer than the data; each upload expires on its own
+IP_QUESTION_FACTOR = 3  # one address may ask for several visitors (an office behind NAT)
+INGEST_WAIT_S = 60.0  # demo: one document is embedded at a time, the others wait this long
+READ_ONLY = "Это демо-архив, он только для чтения. Свои файлы можно загрузить в «Базе знаний»."
+MEETINGS_FULL = "Лимит песочницы: встреч загружено максимум"
 
 
 class AskBody(BaseModel):
@@ -161,11 +193,18 @@ def create_app(
     replay_sleep: Callable[[float], None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
+    demo = settings.mode is Mode.DEMO
     models = _Models(settings, embedder, llm, stt)
-    hub = LiveHub()
+    hub = LiveHub(one_per_owner=demo)
     jobs = JobQueue()
-    app.state.hub, app.state.jobs = hub, jobs  # reachable from tests
+    rate = RateLimiter(settings.demo_requests_per_minute)
+    streams = StreamLimiter(settings.demo_max_streams)
+    ingest_lock = threading.Lock()
+    secret = settings.demo_secret.get_secret_value() if demo and settings.demo_secret else ""
+    app.state.hub, app.state.jobs, app.state.streams = hub, jobs, streams  # for tests
     open_db(settings.db_path).close()  # create / migrate once at start-up, not per request
+    if demo:
+        app.state.sweeper = Sweeper(settings.db_path, settings.demo_sandbox_ttl_hours).start()
 
     def db():
         # Used by one request at a time; streaming responses may resume on another thread.
@@ -174,6 +213,39 @@ def create_app(
     def glossary() -> Glossary:
         path = settings.glossary_path
         return Glossary.load(path) if path and Path(path).exists() else Glossary.empty()
+
+    def scope_of(request: Request) -> Scope:
+        return request.state.scope
+
+    def client_ip(request: Request) -> str:
+        # Behind the proxy uvicorn has already replaced it with X-Forwarded-For
+        # (only for MC_FORWARDED_ALLOW_IPS), so a client cannot spoof it.
+        return request.client.host if request.client else "unknown"
+
+    def owned_row(conn, table: str, row_id: int, scope: Scope, what: str):
+        """The row if this client may see it, else 404: other sandboxes do not exist."""
+        row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+        if row is None or not scope.sees(row["workspace"]):
+            raise HTTPException(404, f"{what} не найден" + ("а" if table == "meetings" else ""))
+        return row
+
+    def require_change(scope: Scope, workspace: str) -> None:
+        if not scope.can_change(workspace):
+            raise HTTPException(403, READ_ONLY)
+
+    def open_stream(request: Request) -> str | None:
+        """Demo: take a slot for one more open stream (429 when full); the key to release."""
+        if not demo:
+            return None
+        key = client_ip(request)
+        if not streams.acquire(key):
+            raise HTTPException(429, "Слишком много открытых потоков, попробуйте через минуту")
+        return key
+
+    def stream_response(body: Iterator[str], key: str | None) -> StreamingResponse:
+        if key is not None:
+            body = streams.guard(key, body)
+        return StreamingResponse(body, media_type="text/event-stream", headers=SSE_HEADERS)
 
     # ------------------------------------------------------------------ protection
 
@@ -188,7 +260,31 @@ def create_app(
                 return JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
             if request.headers.get(CLIENT_HEADER) != "web":
                 return JSONResponse({"detail": f"Missing {CLIENT_HEADER} header"}, status_code=403)
+            if demo and not rate.allow(client_ip(request)):
+                return JSONResponse(
+                    {"detail": "Слишком много запросов, подождите минуту"},
+                    status_code=429,
+                    headers={"Retry-After": "60"},
+                )
+        visitor = None
+        if demo:
+            visitor = verify_visitor(secret, request.cookies.get(COOKIE))
+            fresh = visitor is None
+            visitor = visitor or new_visitor_id()
+            request.state.scope = sandbox_scope(visitor)
+        else:
+            request.state.scope = LOCAL
         response = await call_next(request)
+        if demo and fresh:
+            response.set_cookie(
+                COOKIE,
+                sign_visitor(secret, visitor),
+                max_age=VISITOR_COOKIE_DAYS * 86400,
+                path="/",
+                secure=request.url.scheme == "https",
+                httponly=True,
+                samesite="lax",
+            )
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         return response
@@ -214,33 +310,71 @@ def create_app(
             "schema_version": version,
         }
 
+    @app.get("/api/config")
+    def api_config(request: Request) -> dict[str, Any]:
+        """What the UI needs to know about this server: demo banner, examples, limits."""
+        if not demo:
+            return {"mode": settings.mode.value, "demo": None}
+        scope = scope_of(request)
+        with db() as conn:
+            examples = cache.example_questions(conn)
+            left = questions_left(conn, f"v:{scope.own}", settings.demo_questions_per_day)
+            committed = ledger.committed_today(conn)
+        return {
+            "mode": settings.mode.value,
+            "demo": {
+                "examples": examples,
+                "sandbox_ttl_hours": settings.demo_sandbox_ttl_hours,
+                "questions_per_day": settings.demo_questions_per_day,
+                "questions_left": left,
+                "budget_exhausted": committed >= settings.llm_daily_budget_usd,
+                "audio_upload": settings.demo_audio_upload,
+                "max_document_mb": settings.max_document_mb,
+                "max_documents": settings.demo_max_documents,
+            },
+        }
+
     # -------------------------------------------------------------------- meetings
 
+    def meeting_payload(row, scope: Scope) -> dict[str, Any]:
+        keys = ("id", "title", "started_at", "duration_s", "source_name", "stt_engine", "language")
+        present = set(row.keys())
+        return {k: row[k] for k in keys if k in present} | {
+            "shared": row["workspace"] == SHARED,
+            "editable": scope.can_change(row["workspace"]),
+        }
+
     @app.get("/api/meetings")
-    def list_meetings() -> dict[str, Any]:
+    def list_meetings(request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        where, params = scope.where("m.workspace")
         with db() as conn:
             rows = conn.execute(
-                "SELECT m.id, m.title, m.started_at, m.duration_s, m.source_name, m.stt_engine,"
+                "SELECT m.id, m.workspace, m.title, m.started_at, m.duration_s,"  # noqa: S608
+                " m.source_name, m.stt_engine,"
                 " (SELECT COUNT(*) FROM segments s WHERE s.meeting_id = m.id) AS segments,"
-                " EXISTS (SELECT 1 FROM meeting_summaries x WHERE x.meeting_id = m.id)"
-                " AS has_summary FROM meetings m ORDER BY m.started_at DESC, m.id DESC"
+                " EXISTS (SELECT 1 FROM meeting_summaries x"
+                f" WHERE x.meeting_id = m.id) AS has_summary FROM meetings m WHERE {where}"
+                " ORDER BY m.started_at DESC, m.id DESC",
+                params,
             ).fetchall()
-        return {"meetings": [dict(r) | {"has_summary": bool(r["has_summary"])} for r in rows]}
+        return {
+            "meetings": [
+                meeting_payload(r, scope)
+                | {"segments": r["segments"], "has_summary": bool(r["has_summary"])}
+                for r in rows
+            ]
+        }
 
     @app.get("/api/meetings/{meeting_id}")
-    def get_meeting(meeting_id: int) -> dict[str, Any]:
+    def get_meeting(meeting_id: int, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
         with db() as conn:
-            row = conn.execute(
-                "SELECT id, title, started_at, duration_s, source_name, stt_engine, language"
-                " FROM meetings WHERE id = ?",
-                (meeting_id,),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(404, "Встреча не найдена")
+            row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
             segments = load_segments(conn, meeting_id)
             summary = stored_summary(conn, meeting_id)
         return {
-            "meeting": dict(row),
+            "meeting": meeting_payload(row, scope),
             "segments": [
                 {
                     "id": i,
@@ -258,15 +392,22 @@ def create_app(
         }
 
     @app.delete("/api/meetings/{meeting_id}")
-    def delete_meeting(meeting_id: int) -> dict[str, Any]:
-        with db() as conn, conn:
-            deleted = conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,)).rowcount
-        if not deleted:
-            raise HTTPException(404, "Встреча не найдена")
+    def delete_meeting(meeting_id: int, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
+            require_change(scope, row["workspace"])
+            with conn:
+                conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
         return {"deleted": meeting_id}
 
     @app.post("/api/meetings/{meeting_id}/summary")
-    def make_summary(meeting_id: int) -> dict[str, Any]:
+    def make_summary(meeting_id: int, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            require_change(
+                scope, owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
+            )
         try:
             llm = models.llm()
             with db() as conn:
@@ -280,7 +421,12 @@ def create_app(
         return {"summary": summary_payload(summary)}
 
     @app.post("/api/meetings/{meeting_id}/reindex")
-    def reindex(meeting_id: int, apply_glossary: bool = False) -> dict[str, Any]:
+    def reindex(meeting_id: int, request: Request, apply_glossary: bool = False) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            require_change(
+                scope, owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
+            )
         try:
             with db() as conn:
                 chunks = reindex_meeting(
@@ -293,12 +439,26 @@ def create_app(
             raise HTTPException(404 if "does not exist" in str(exc) else 409, str(exc)) from None
         return {"meeting_id": meeting_id, "chunks": chunks}
 
+    def meetings_full(conn, workspace: str) -> bool:
+        own = conn.execute(
+            "SELECT COUNT(*) FROM meetings WHERE workspace = ?", (workspace,)
+        ).fetchone()[0]
+        return own >= settings.demo_max_documents
+
     @app.post("/api/meetings/upload")
     def upload_audio(
+        request: Request,
         file: Annotated[UploadFile, File()],
         title: Annotated[str, Form(max_length=200)] = "",
         split_stereo: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
+        scope = scope_of(request)
+        if demo:
+            if not settings.demo_audio_upload:
+                raise HTTPException(403, "В демо загрузка аудио отключена")
+            with db() as conn:
+                if meetings_full(conn, scope.own):  # early answer; checked again in the job
+                    raise HTTPException(429, MEETINGS_FULL)
         name = _upload_name(file.filename)
         suffix = Path(name).suffix.lower()
         if suffix not in AUDIO_SUFFIXES:
@@ -324,7 +484,11 @@ def create_app(
                     tracks, engine, language=settings.stt_language, glossary=glossary()
                 )
                 job.message = "Индексирую…"
-                with db() as conn:
+                # Demo: the limit is checked again where the meeting is added, under the
+                # lock, so parallel uploads cannot all pass the check made at request time.
+                with ingest_lock if demo else nullcontext(), db() as conn:
+                    if demo and meetings_full(conn, scope.own):
+                        raise ValueError(MEETINGS_FULL)  # the job's message
                     meeting_id = save_meeting(
                         conn,
                         title=meeting_title,
@@ -333,99 +497,151 @@ def create_app(
                         stt_engine=engine.name,
                         language=settings.stt_language,
                         segments=segments,
+                        workspace=scope.own,
                     )
                     chunks = reindex_meeting(conn, models.embedder(), meeting_id)
                 return {"meeting_id": meeting_id, "segments": len(segments), "chunks": chunks}
             finally:
                 stored.unlink(missing_ok=True)  # keep the transcript, never the audio
 
-        job = jobs.submit("transcribe", meeting_title, work)
+        job = jobs.submit("transcribe", meeting_title, work, owner=scope.own)
         return {"job": job.info()}
 
     @app.get("/api/jobs")
-    def list_jobs() -> dict[str, Any]:
-        return {"jobs": [j.info() for j in jobs.list()]}
+    def list_jobs(request: Request) -> dict[str, Any]:
+        owner = scope_of(request).own if demo else None
+        return {"jobs": [j.info() for j in jobs.list(owner)]}
 
     @app.get("/api/jobs/{job_id}")
-    def get_job(job_id: str) -> dict[str, Any]:
+    def get_job(job_id: str, request: Request) -> dict[str, Any]:
         job = jobs.get(job_id)
-        if job is None:
+        if job is None or (demo and job.owner != scope_of(request).own):
             raise HTTPException(404, "Задача не найдена")
         return {"job": job.info()}
 
     # ------------------------------------------------------------------- documents
 
+    def document_payload(row, scope: Scope) -> dict[str, Any]:
+        keys = ("id", "name", "kind", "size_bytes", "pages", "created_at")
+        return {k: row[k] for k in keys} | {
+            "shared": row["workspace"] == SHARED,
+            "editable": scope.can_change(row["workspace"]),
+        }
+
+    def sandbox_room(conn, workspace: str) -> int:
+        """Demo: how many search chunks the sandbox's next document may have. 429 when
+        the sandbox already holds its maximum number of documents."""
+        docs, chunks = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM documents WHERE workspace = ?),"
+            " (SELECT COUNT(*) FROM chunks WHERE workspace = ?)",
+            (workspace, workspace),
+        ).fetchone()
+        if docs >= settings.demo_max_documents:
+            raise HTTPException(
+                429, f"Лимит песочницы: не больше {settings.demo_max_documents} документов"
+            )
+        return settings.demo_max_chunks - chunks
+
     @app.get("/api/documents")
-    def list_documents() -> dict[str, Any]:
+    def list_documents(request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        where, params = scope.where("workspace")
         with db() as conn:
             docs = conn.execute(
-                "SELECT d.id, d.name, d.kind, d.size_bytes, d.pages, d.created_at,"
-                " COUNT(c.id) AS chunks FROM documents d"
-                " LEFT JOIN chunks c ON c.document_id = d.id GROUP BY d.id ORDER BY d.id DESC"
+                "SELECT d.*, (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)"  # noqa: S608
+                f" AS chunks FROM documents d WHERE {where} ORDER BY d.id DESC",
+                params,
             ).fetchall()
             totals = conn.execute(
-                "SELECT (SELECT COUNT(*) FROM chunks),"
-                " (SELECT COUNT(DISTINCT meeting_id) FROM chunks WHERE meeting_id IS NOT NULL)"
+                f"SELECT COUNT(*), COUNT(DISTINCT meeting_id) FROM chunks WHERE {where}",  # noqa: S608
+                params,
             ).fetchone()
             model = stored_embedding_model(conn)
         return {
-            "documents": [dict(d) for d in docs],
+            "documents": [document_payload(d, scope) | {"chunks": d["chunks"]} for d in docs],
             "chunks": totals[0],
             "meetings_indexed": totals[1],
             "embedding_model": model[0] if model else None,
         }
 
     @app.get("/api/documents/{document_id}")
-    def get_document(document_id: int) -> dict[str, Any]:
+    def get_document(document_id: int, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
         with db() as conn:
-            doc = conn.execute(
-                "SELECT id, name, kind, size_bytes, pages, created_at FROM documents WHERE id = ?",
-                (document_id,),
-            ).fetchone()
-            if doc is None:
-                raise HTTPException(404, "Документ не найден")
+            doc = owned_row(conn, "documents", document_id, scope, "Документ")
             chunks = conn.execute(
                 "SELECT ordinal, page, section, text FROM chunks WHERE document_id = ?"
                 " ORDER BY ordinal",
                 (document_id,),
             ).fetchall()
-        return {"document": dict(doc), "chunks": [dict(c) for c in chunks]}
+        return {"document": document_payload(doc, scope), "chunks": [dict(c) for c in chunks]}
 
     @app.post("/api/documents")
-    def upload_document(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    def upload_document(request: Request, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        scope = scope_of(request)
         name = _upload_name(file.filename)
         if Path(name).suffix.lower() not in SUPPORTED_SUFFIXES:
             raise HTTPException(415, f"Поддерживаются {', '.join(sorted(SUPPORTED_SUFFIXES))}")
+        if demo:  # early answer for a full sandbox, before reading the body and waiting
+            with db() as conn:
+                sandbox_room(conn, scope.own)
         max_bytes = settings.max_document_mb * 2**20
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "upload"
             _save_limited(file, path, max_bytes)
+            # Demo: embeddings take the CPU, so documents are indexed one at a time. The
+            # lock also makes "check the sandbox limits, then add" one step: a visitor's
+            # parallel uploads cannot all pass the check before any of them is added.
+            if demo and not ingest_lock.acquire(timeout=INGEST_WAIT_S):
+                raise HTTPException(503, "Сервер занят индексацией, попробуйте через минуту")
             try:
                 with db() as conn:
                     result = ingest_document(
-                        conn, models.embedder(), path, max_bytes=max_bytes, name=name
+                        conn,
+                        models.embedder(),
+                        path,
+                        max_bytes=max_bytes,
+                        name=name,
+                        workspace=scope.own,
+                        max_chunks=sandbox_room(conn, scope.own) if demo else None,
                     )
+            except QuotaError:
+                raise HTTPException(
+                    413,
+                    f"Лимит песочницы: документ не помещается в {settings.demo_max_chunks}"
+                    " фрагментов поиска на посетителя. Возьмите файл поменьше.",
+                ) from None
             except KnowledgeBaseError as exc:
                 raise HTTPException(422, str(exc)) from None
+            finally:
+                if demo:
+                    ingest_lock.release()
         return {"document": asdict(result)}
 
     @app.delete("/api/documents/{document_id}")
-    def delete_document(document_id: int) -> dict[str, Any]:
-        with db() as conn, conn:
-            deleted = conn.execute("DELETE FROM documents WHERE id = ?", (document_id,)).rowcount
-        if not deleted:
-            raise HTTPException(404, "Документ не найден")
+    def delete_document(document_id: int, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            row = owned_row(conn, "documents", document_id, scope, "Документ")
+            require_change(scope, row["workspace"])
+            with conn:
+                conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
         return {"deleted": document_id}
 
     # ---------------------------------------------------------------------- answers
 
+    def own_session(request: Request, session_id: str) -> LiveSession:
+        session = hub.get(session_id)
+        if session is None or (demo and session.owner != scope_of(request).own):
+            raise HTTPException(404, "Live-сессия не найдена")
+        return session
+
     @app.post("/api/ask")
-    def api_ask(body: AskBody) -> StreamingResponse:
+    def api_ask(body: AskBody, request: Request) -> StreamingResponse:
+        scope = scope_of(request)
         context: list[SearchHit] = []
         if body.live_session_id:
-            session = hub.get(body.live_session_id)
-            if session is None:
-                raise HTTPException(404, "Live-сессия не найдена")
+            session = own_session(request, body.live_session_id)
             window = session.context_window()
             if window:
                 context.append(
@@ -447,10 +663,31 @@ def create_app(
                     )
                 )
 
+        ip = client_ip(request)
+        cached: list[AskEvent] | None = None
+        if demo and not context:  # example questions: the stored answer, free and instant
+            with db() as conn:
+                cached = cache.cached_answer(conn, body.question)
+        stream_key = open_stream(request)
+
         def events() -> Iterator[str]:
+            if cached is not None:
+                for event in cached:
+                    yield sse(event.type, event.data)
+                return
             try:
-                llm = models.llm()
                 with db() as conn:
+                    if demo and not take_question(
+                        conn,
+                        [
+                            (f"v:{scope.own}", settings.demo_questions_per_day),
+                            (f"ip:{ip}", settings.demo_questions_per_day * IP_QUESTION_FACTOR),
+                        ],
+                    ):
+                        event = refusal("visitor_limit")
+                        yield sse(event.type, event.data)
+                        return
+                    llm = models.llm()
                     for event in ask(
                         conn,
                         models.embedder(),
@@ -459,6 +696,7 @@ def create_app(
                         settings,
                         index=models.index,
                         context_hits=context,
+                        workspaces=scope.visible,
                     ):
                         yield sse(event.type, event.data)
             except LLMError as exc:
@@ -467,7 +705,7 @@ def create_app(
                 log.exception("ask failed")
                 yield sse("error", {"message": "internal error"})
 
-        return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
+        return stream_response(events(), stream_key)
 
     @app.get("/api/usage")
     def api_usage(days: int = 7) -> dict[str, object]:
@@ -479,12 +717,25 @@ def create_app(
     # ------------------------------------------------------------------------- live
 
     @app.get("/api/live")
-    def list_live() -> dict[str, Any]:
-        return {"sessions": [s.info() for s in hub.list()]}
+    def list_live(request: Request) -> dict[str, Any]:
+        owner = scope_of(request).own if demo else None
+        return {"sessions": [s.info() for s in hub.list(owner)]}
 
     @app.post("/api/live/replay")
-    def replay(body: ReplayBody) -> dict[str, Any]:
-        def summarizer(session):
+    def replay(body: ReplayBody, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            meeting = owned_row(conn, "meetings", body.meeting_id, scope, "Встреча")
+            # The demo archive replays with the summaries `mc seed-demo` stored: no model call.
+            checkpoints = (
+                cache.replay_summaries(conn, body.meeting_id)
+                if demo and meeting["workspace"] == SHARED
+                else None
+            )
+
+        def summarizer(session: LiveSession) -> Summarizer:
+            if checkpoints is not None:
+                return cache.CachedSummarizer(session, checkpoints)
             return RollingSummarizer(session, settings.db_path, models.llm, settings)
 
         try:
@@ -494,6 +745,7 @@ def create_app(
                 body.meeting_id,
                 speed=body.speed,
                 summarizer_factory=summarizer if body.summarize else None,
+                owner=scope.own,
                 **({"sleep": replay_sleep} if replay_sleep else {}),
             )
         except KeyError:
@@ -503,22 +755,19 @@ def create_app(
         return {"session": session.info()}
 
     @app.post("/api/live/{session_id}/stop")
-    def stop_live(session_id: str) -> dict[str, Any]:
-        session = hub.get(session_id)
-        if session is None:
-            raise HTTPException(404, "Live-сессия не найдена")
+    def stop_live(session_id: str, request: Request) -> dict[str, Any]:
+        session = own_session(request, session_id)
         session.stop()
         return {"session": session.info()}
 
     @app.get("/api/live/{session_id}/events")
     def live_events(session_id: str, request: Request, after: int = 0) -> Response:
-        session = hub.get(session_id)
-        if session is None:
-            raise HTTPException(404, "Live-сессия не найдена")
+        session = own_session(request, session_id)
         last = request.headers.get("last-event-id", "")
         cursor = int(last) if last.isdigit() else max(0, after)
         if session.state == "ended" and cursor >= len(session.events):
             return Response(status_code=204)  # tells EventSource not to reconnect
+        stream_key = open_stream(request)
 
         def events() -> Iterator[str]:
             nonlocal cursor
@@ -536,6 +785,6 @@ def create_app(
                 if session.state == "ended" and cursor >= len(session.events):
                     return
 
-        return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
+        return stream_response(events(), stream_key)
 
     return app

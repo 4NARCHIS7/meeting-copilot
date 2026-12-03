@@ -8,7 +8,7 @@ import { Empty, ErrorBox, Spinner, html } from "./ui.mjs";
 const DOC_TYPES = ".md,.markdown,.txt,.pdf";
 const AUDIO_TYPES = ".wav,.m4a,.mp3,.ogg,.opus,.flac,.aac,.webm";
 
-function DocumentUpload({ onDone }) {
+function DocumentUpload({ onDone, demo }) {
   const [results, setResults] = useState([]);
   const [busy, setBusy] = useState(false);
 
@@ -39,6 +39,8 @@ function DocumentUpload({ onDone }) {
           onChange=${(e) => { handle([...e.currentTarget.files]); e.currentTarget.value = ""; }} />
         ${busy ? "Загружаю…" : "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"}
       </label>
+      ${demo ? html`<p class="muted small">В демо: до ${demo.max_documents} файлов по ${demo.max_document_mb} МБ.
+        Файлы попадают в вашу песочницу, их видите только вы, через ${demo.sandbox_ttl_hours} ч они удаляются.</p>` : null}
       <ul class="results">${results.map((r) => html`
         <li class=${r.ok ? "ok" : "error"}>${r.name}: ${r.text}</li>`)}</ul>
     </div>`;
@@ -97,11 +99,12 @@ function AudioUpload() {
     </form>`;
 }
 
-export function KnowledgePage() {
+export function KnowledgePage({ demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const load = () => getJSON("/api/documents").then(setData).catch(setError);
   useEffect(() => { load(); }, []);
+  const showAudio = !demo || demo.audio_upload; // the demo has no speech-to-text by default
 
   async function remove(doc) {
     if (!confirm(`Удалить «${doc.name}» из базы знаний?`)) return;
@@ -117,33 +120,37 @@ export function KnowledgePage() {
     <div class="kb">
       <section class="panel">
         <h3>Спросить базу знаний</h3>
-        <${AskPanel} />
+        <${AskPanel} examples=${demo ? demo.examples : null} />
       </section>
-      <div class="kb-grid">
+      <div class=${showAudio ? "kb-grid" : ""}>
         <section class="panel">
           <h3>Документы</h3>
-          <${DocumentUpload} onDone=${load} />
+          <${DocumentUpload} onDone=${load} demo=${demo} />
           <${ErrorBox} error=${error} />
           ${!data ? html`<${Spinner} />` : data.documents.length ? html`
             <table class="table">
               <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th><th></th></tr></thead>
               <tbody>${data.documents.map((d) => html`
                 <tr>
-                  <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a></td>
+                  <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a>
+                    ${demo && !d.shared ? html`<span class="badge mine">ваш</span>` : null}</td>
                   <td>${d.kind}${d.pages ? `, ${d.pages} стр.` : ""}</td>
                   <td>${d.chunks}</td>
                   <td>${formatDate(d.created_at)}</td>
-                  <td><button type="button" class="danger small" onClick=${() => remove(d)}>Удалить</button></td>
+                  <td>${d.editable
+                    ? html`<button type="button" class="danger small" onClick=${() => remove(d)}>Удалить</button>`
+                    : html`<span class="muted small">архив</span>`}</td>
                 </tr>`)}</tbody>
             </table>` : html`<${Empty}>Документов пока нет.</${Empty}>`}
           ${data ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
             из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>` : null}
         </section>
+        ${showAudio ? html`
         <section class="panel">
           <h3>Встреча из аудиофайла</h3>
-          <p class="muted small">Распознавание идёт локально; аудио удаляется сразу после обработки, хранится только транскрипт.</p>
+          <p class="muted small">Аудио удаляется сразу после распознавания, хранится только транскрипт.</p>
           <${AudioUpload} />
-        </section>
+        </section>` : null}
       </div>
     </div>`;
 }

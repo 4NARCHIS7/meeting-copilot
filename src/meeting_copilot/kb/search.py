@@ -13,12 +13,16 @@ outranked by chunks that are merely similar in both lists.
 
 Vectors are searched by brute force in numpy: a year of meetings is tens of thousands of
 chunks, a matrix of a few dozen MB, one matrix-vector product per query.
+
+``workspaces`` limits both lists to some workspaces (the demo: the shared archive plus the
+visitor's own sandbox); chunks of other workspaces are never candidates, not merely hidden.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -80,9 +84,15 @@ class _Snapshot:
     version: str | None
     ids: np.ndarray  # chunk ids, row i of the matrix belongs to ids[i]
     matrix: np.ndarray
+    workspaces: np.ndarray  # workspace of each row
 
 
-_EMPTY = _Snapshot(None, np.zeros(0, dtype=np.int64), np.zeros((0, 0), dtype=np.float32))
+_EMPTY = _Snapshot(
+    None,
+    np.zeros(0, dtype=np.int64),
+    np.zeros((0, 0), dtype=np.float32),
+    np.zeros(0, dtype=object),
+)
 
 
 class VectorIndex:
@@ -110,41 +120,62 @@ class VectorIndex:
             # Version first, rows second: if a write lands in between, the snapshot is
             # labelled older than its rows and is simply reloaded on the next search.
             rows = conn.execute(
-                "SELECT chunk_id, vector FROM chunk_vectors ORDER BY chunk_id"
+                "SELECT v.chunk_id, v.vector, c.workspace FROM chunk_vectors v"
+                " JOIN chunks c ON c.id = v.chunk_id ORDER BY v.chunk_id"
             ).fetchall()
             if rows:
                 ids = np.array([r[0] for r in rows], dtype=np.int64)
                 matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
+                workspaces = np.array([r[2] for r in rows], dtype=object)
             else:
-                ids, matrix = _EMPTY.ids, _EMPTY.matrix
-            self._snapshot = _Snapshot(version, ids, matrix)
+                ids, matrix, workspaces = _EMPTY.ids, _EMPTY.matrix, _EMPTY.workspaces
+            self._snapshot = _Snapshot(version, ids, matrix, workspaces)
             return self._snapshot
 
     def refresh(self, conn: sqlite3.Connection) -> None:
         self.snapshot(conn)
 
     def top(
-        self, conn: sqlite3.Connection, query_vector: np.ndarray, n: int
+        self,
+        conn: sqlite3.Connection,
+        query_vector: np.ndarray,
+        n: int,
+        workspaces: Sequence[str] | None = None,
     ) -> list[tuple[int, float]]:
         snap = self.snapshot(conn)
-        if not len(snap.ids):
+        rows = np.arange(len(snap.ids))
+        if workspaces is not None:
+            rows = rows[np.isin(snap.workspaces, list(workspaces))]
+        if not len(rows):
             return []
-        scores = snap.matrix @ query_vector.astype(np.float32)
+        scores = snap.matrix[rows] @ query_vector.astype(np.float32)
         n = min(n, len(scores))
         best = np.argpartition(-scores, n - 1)[:n]
         best = best[np.argsort(-scores[best])]
-        return [(int(snap.ids[i]), float(scores[i])) for i in best]
+        return [(int(snap.ids[rows[i]]), float(scores[i])) for i in best]
 
 
-def _fts_top(conn: sqlite3.Connection, query: str, n: int) -> list[tuple[int, float]]:
+def _fts_top(
+    conn: sqlite3.Connection, query: str, n: int, workspaces: Sequence[str] | None = None
+) -> list[tuple[int, float]]:
     match = fts_query(query)
     if match is None:
         return []
-    rows = conn.execute(
-        "SELECT rowid, bm25(chunks_fts) FROM chunks_fts WHERE chunks_fts MATCH ?"
-        " ORDER BY bm25(chunks_fts) LIMIT ?",
-        (match, n),
-    ).fetchall()
+    if workspaces is None:
+        rows = conn.execute(
+            "SELECT rowid, bm25(chunks_fts) FROM chunks_fts WHERE chunks_fts MATCH ?"
+            " ORDER BY bm25(chunks_fts) LIMIT ?",
+            (match, n),
+        ).fetchall()
+    else:
+        placeholders = ",".join("?" * len(workspaces))  # only "?" characters reach the SQL
+        sql = (
+            "SELECT f.rowid, bm25(chunks_fts) FROM chunks_fts f"  # noqa: S608
+            " JOIN chunks c ON c.id = f.rowid"
+            f" WHERE chunks_fts MATCH ? AND c.workspace IN ({placeholders})"
+            " ORDER BY bm25(chunks_fts) LIMIT ?"
+        )
+        rows = conn.execute(sql, (match, *workspaces, n)).fetchall()
     return [(int(r[0]), -float(r[1])) for r in rows]  # bm25(): lower is better
 
 
@@ -209,9 +240,17 @@ def search(
     mode: Mode | str = Mode.HYBRID,
     index: VectorIndex | None = None,
     candidates: int = CANDIDATES,
+    workspaces: Sequence[str] | None = None,
 ) -> list[SearchHit]:
     return search_detailed(
-        conn, embedder, query, k=k, mode=mode, index=index, candidates=candidates
+        conn,
+        embedder,
+        query,
+        k=k,
+        mode=mode,
+        index=index,
+        candidates=candidates,
+        workspaces=workspaces,
     ).hits
 
 
@@ -224,17 +263,21 @@ def search_detailed(
     mode: Mode | str = Mode.HYBRID,
     index: VectorIndex | None = None,
     candidates: int = CANDIDATES,
+    workspaces: Sequence[str] | None = None,
 ) -> SearchResult:
-    """Like ``search`` plus the relevance evidence the answer pipeline needs for its gate."""
+    """Like ``search`` plus the relevance evidence the answer pipeline needs for its gate.
+    ``workspaces``: search only these (None: all)."""
     mode = Mode(mode)
     query = query.strip()[:MAX_QUERY_CHARS]
     if not query:
         return SearchResult([], None, 0.0, False)
-    fts = _fts_top(conn, query, candidates) if mode in (Mode.HYBRID, Mode.FTS) else []
+    fts = _fts_top(conn, query, candidates, workspaces) if mode in (Mode.HYBRID, Mode.FTS) else []
     vec: list[tuple[int, float]] = []
     if mode in (Mode.HYBRID, Mode.VECTOR):
         check_embedding_model(conn, embedder)
-        vec = (index or VectorIndex()).top(conn, embedder.embed_query(query), candidates)
+        vec = (index or VectorIndex()).top(
+            conn, embedder.embed_query(query), candidates, workspaces
+        )
 
     fts_rank = {cid: i for i, (cid, _) in enumerate(fts, start=1)}
     vec_rank = {cid: i for i, (cid, _) in enumerate(vec, start=1)}

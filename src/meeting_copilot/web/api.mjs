@@ -3,6 +3,12 @@
 
 const CLIENT = { "X-MC-Client": "web" };
 
+// Fired after anything that may change /api/config (a question spent quota or budget).
+export const CONFIG_STALE = "mc:config-stale";
+export function configChanged() {
+  dispatchEvent(new Event(CONFIG_STALE));
+}
+
 async function failure(response) {
   let detail = response.statusText || `HTTP ${response.status}`;
   try {

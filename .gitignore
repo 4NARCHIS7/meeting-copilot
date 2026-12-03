@@ -11,6 +11,8 @@ build/
 .env
 .env.*
 !.env.example
+# Demo server settings (deploy/app.env holds the API key and the cookie secret)
+deploy/*.env
 
 # Local data: SQLite databases, meeting audio, benchmark recordings and reports.
 # Real meetings and third-party recordings must not end up in the repository.

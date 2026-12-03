@@ -3,7 +3,7 @@
 // "answer" event replaces it with the server-verified text and structured citations.
 
 import { useRef, useState } from "./vendor/preact-hooks.mjs";
-import { postStream } from "./api.mjs";
+import { configChanged, postStream } from "./api.mjs";
 import { ErrorBox, html, sourceHref } from "./ui.mjs";
 
 // "[2]" markers become buttons that highlight the matching citation card.
@@ -31,7 +31,18 @@ function CitationCard({ citation, active, onJump }) {
     </li>`;
 }
 
-export function AskPanel({ liveSessionId, placeholder, onJump }) {
+// Clickable example questions (public demo): answered from the server's cache, free.
+function Examples({ examples, disabled, onPick }) {
+  if (!examples || !examples.length) return null;
+  return html`
+    <div class="examples">
+      <span class="muted small">Примеры (бесплатно):</span>
+      ${examples.map((q) => html`
+        <button type="button" class="example" disabled=${disabled} onClick=${() => onPick(q)}>${q}</button>`)}
+    </div>`;
+}
+
+export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -41,9 +52,17 @@ export function AskPanel({ liveSessionId, placeholder, onJump }) {
   const [active, setActive] = useState(null);
   const abort = useRef(null);
 
-  async function submit(event) {
+  function submit(event) {
     event.preventDefault();
-    const q = question.trim();
+    run(question.trim(), liveSessionId);
+  }
+
+  function pick(example) {
+    setQuestion(example);
+    run(example, null); // about the archive, not the live meeting: served from the cache
+  }
+
+  async function run(q, sessionId) {
     if (!q || busy) return;
     abort.current?.abort();
     abort.current = new AbortController();
@@ -54,17 +73,21 @@ export function AskPanel({ liveSessionId, placeholder, onJump }) {
     setError(null);
     setActive(null);
     try {
+      let cached = false;
       await postStream(
         "/api/ask",
-        { question: q, live_session_id: liveSessionId || null },
+        { question: q, live_session_id: sessionId || null },
         (type, data) => {
           if (type === "sources") setSources(data.sources);
           else if (type === "delta") setDraft((d) => d + data.text);
-          else if (type === "answer") setAnswer(data);
-          else if (type === "error") setError(new Error(data.message));
+          else if (type === "answer") {
+            setAnswer(data);
+            cached = !!data.cached;
+          } else if (type === "error") setError(new Error(data.message));
         },
         abort.current.signal,
       );
+      if (!cached) configChanged(); // quota and budget may have moved
     } catch (exc) {
       if (exc.name !== "AbortError") setError(exc);
     } finally {
@@ -85,12 +108,13 @@ export function AskPanel({ liveSessionId, placeholder, onJump }) {
           onKeyDown=${(e) => { if (e.key === "Enter" && !e.shiftKey) submit(e); }}></textarea>
         <button type="submit" disabled=${busy || !question.trim()}>${busy ? "Думаю…" : "Спросить"}</button>
       </form>
+      <${Examples} examples=${examples} disabled=${busy} onPick=${pick} />
       <${ErrorBox} error=${error} />
       ${busy && !answer && draft ? html`<p class="answer-text provisional">${draft}</p>` : null}
       ${busy && !answer && !draft ? html`<p class="muted">Ищу в базе…</p>` : null}
       ${answer && answer.refused ? html`
         <div class="refusal">${answer.text}</div>
-        ${answer.reason === "budget_exhausted" && sources.length ? html`
+        ${(answer.reason === "budget_exhausted" || answer.reason === "visitor_limit") && sources.length ? html`
           <ul class="cites">${sources.map((s) => html`
             <li class="cite"><span class="cite-num">[${s.number}]</span>
               ${sourceHref(s) ? html`<a href=${sourceHref(s)}>${s.citation}</a>` : s.citation}</li>`)}
@@ -101,7 +125,9 @@ export function AskPanel({ liveSessionId, placeholder, onJump }) {
           <${CitationCard} citation=${c} active=${active === c.number} onJump=${onJump} />`)}</ul>` : null}
       ${answer && answer.warnings && answer.warnings.length ? html`
         <ul class="warnings">${answer.warnings.map((w) => html`<li>${w}</li>`)}</ul>` : null}
-      ${answer && answer.usage ? html`
+      ${answer && answer.usage && answer.cached ? html`
+        <p class="muted small">Ответ из кэша демо (${answer.provider}/${answer.model}) · для вас $0</p>` : null}
+      ${answer && answer.usage && !answer.cached ? html`
         <p class="muted small">${answer.provider}/${answer.model} ·
           ${answer.usage.input_tokens}→${answer.usage.output_tokens} токенов ·
           ${answer.usage.cost_usd == null ? "цена неизвестна" : `$${answer.usage.cost_usd.toFixed(5)}`} ·

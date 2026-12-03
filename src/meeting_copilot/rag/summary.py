@@ -209,15 +209,24 @@ def summarize_segments(
         max_output_tokens=SUMMARY_MAX_OUTPUT_TOKENS,
     )
     price = ledger.price_for(llm.provider, llm.model, settings)
+    reservation = None
     if price is not None and price != ledger.FREE:
         worst = ledger.cost_usd(
             Usage(estimate_tokens(system + question + text), SUMMARY_MAX_OUTPUT_TOKENS),
             price,
             llm.model,
         )
-        if ledger.spent_today(conn) + (worst or 0) > settings.llm_daily_budget_usd:
+        reservation = ledger.reserve(conn, worst or 0.0, settings.llm_daily_budget_usd)
+        if reservation is None:
             raise SummaryBudgetError("Дневной лимит расходов на модель исчерпан")
+    try:
+        return _summarize(conn, llm, request, segments, price, reservation)
+    finally:
+        if reservation is not None:
+            ledger.release(conn, reservation)  # no-op when the call was logged
 
+
+def _summarize(conn, llm, request, segments, price, reservation) -> MeetingSummary:
     started = time.perf_counter()
     first: float | None = None
     parts: list[str] = []
@@ -240,6 +249,7 @@ def summarize_segments(
             latency_ms=(time.perf_counter() - started) * 1000,
             ttft_ms=None,
             outcome="error",
+            reservation=reservation,
         )
         raise
     latency = (time.perf_counter() - started) * 1000
@@ -264,6 +274,7 @@ def summarize_segments(
         latency_ms=latency,
         ttft_ms=(first - started) * 1000 if first else None,
         outcome="refused" if refused else "answered",
+        reservation=reservation,
     )
     return summary
 

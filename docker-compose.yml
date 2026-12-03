@@ -1,0 +1,60 @@
+# Public demo: the app behind Caddy, which gets the HTTPS certificate from Let's Encrypt.
+# Setup and update steps: docs/deploy.md. Secrets live in deploy/app.env (not in git).
+name: meeting-copilot
+
+services:
+  app:
+    build: .
+    image: meeting-copilot-demo:latest
+    env_file: deploy/app.env
+    environment:
+      # Port 8000 is not published: only Caddy on this network can reach it, so the
+      # client address it forwards (X-Forwarded-For) can be trusted for the rate limits.
+      MC_FORWARDED_ALLOW_IPS: "*"
+    expose:
+      - "8000"
+    volumes:
+      - mc-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    pids_limit: 256
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    env_file: deploy/caddy.env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mc-data:
+  caddy-data:
+  caddy-config:

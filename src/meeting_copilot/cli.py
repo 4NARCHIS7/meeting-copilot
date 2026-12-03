@@ -13,6 +13,7 @@ from meeting_copilot.audio import AudioDecodeError, load_tracks
 from meeting_copilot.config import (
     ConfigError,
     LLMProviderName,
+    Mode,
     Settings,
     STTEngineName,
     load_settings,
@@ -292,12 +293,59 @@ def cmd_rag_eval(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_seed_demo(settings: Settings, args: argparse.Namespace) -> int:
+    from meeting_copilot.demo.seed import import_corpus, load_examples, plan_seed, run_seed
+    from meeting_copilot.rag.llm import create_llm
+    from meeting_copilot.rag.usage import FREE, price_for
+
+    settings = _with_llm_overrides(settings, args)
+    questions = load_examples(args.corpus)
+    conn = _db(settings)
+    embedder = create_embedder(settings.embedding_model)
+    meetings, documents = import_corpus(conn, embedder, args.corpus, max_bytes=_max_bytes(settings))
+    print(f"archive: {meetings} meetings and {documents} documents added")
+    plan = plan_seed(conn, questions, refresh=args.refresh)
+    if not plan.calls:
+        print("demo cache is complete: nothing to compute")
+        return 0
+    llm = create_llm(settings)
+    price = price_for(llm.provider, llm.model, settings)
+    if not llm.local and price != FREE:
+        worst = plan.worst_case_usd(price, llm.model)
+        bound = "unknown (set MC_LLM_PRICE_*_PER_MTOK)" if worst is None else f"${worst:.4f}"
+        print(f"{llm.provider}/{llm.model} is a paid API: {plan.calls} calls, worst case {bound}.")
+        if not args.yes:
+            print("Nothing was sent. Re-run with --yes to spend it.")
+            return 2
+    report = run_seed(
+        conn, embedder, llm, settings, plan, questions, progress=lambda m: print(f"  {m}")
+    )
+    print(
+        f"cached: {report.summaries} summaries, {report.replay_summaries} replay summaries,"
+        f" {report.answers} example answers"
+    )
+    for error in report.errors:
+        print(f"  failed: {error}", file=sys.stderr)
+    return 1 if report.errors else 0
+
+
 def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
     import uvicorn
 
     from meeting_copilot.api import create_app
 
-    uvicorn.run(create_app(settings), host=settings.api_host, port=settings.api_port)
+    uvicorn.run(
+        create_app(settings),
+        host=settings.api_host,
+        port=settings.api_port,
+        # Client address and https from the reverse proxy, only when it is a trusted one.
+        proxy_headers=True,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
+        server_header=False,
+        # Beyond this many open connections new ones get 503 instead of exhausting threads.
+        limit_concurrency=200 if settings.mode is Mode.DEMO else None,
+        log_level=settings.log_level.lower(),
+    )
     return 0
 
 
@@ -400,7 +448,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_rag_eval)
 
-    p = sub.add_parser("serve", help="run the HTTP API on the configured loopback address")
+    p = sub.add_parser(
+        "seed-demo", help="load the demo archive and cache its summaries and example answers"
+    )
+    p.add_argument("--corpus", type=Path, default=Path("bench/kb"))
+    p.add_argument("--provider", choices=providers, help="override MC_LLM_PROVIDER")
+    p.add_argument("--model", help="override MC_LLM_MODEL")
+    p.add_argument("--refresh", action="store_true", help="recompute what is already cached")
+    p.add_argument("--yes", action="store_true", help="confirm spending on a paid API")
+    p.set_defaults(func=cmd_seed_demo)
+
+    p = sub.add_parser("serve", help="run the HTTP API (and the web UI)")
     p.set_defaults(func=cmd_serve)
     return parser
 

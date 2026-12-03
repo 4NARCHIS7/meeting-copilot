@@ -30,6 +30,7 @@ from meeting_copilot.kb.chunking import (
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.text import fts_document
 from meeting_copilot.transcripts import StoredSegment
+from meeting_copilot.workspace import SHARED
 
 SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pdf"}
 MAX_PDF_PAGES = 300
@@ -47,6 +48,10 @@ class EmbeddingMismatchError(KnowledgeBaseError):
 
 class DocumentError(KnowledgeBaseError):
     pass
+
+
+class QuotaError(DocumentError):
+    """The document would exceed the workspace's limit (demo sandboxes)."""
 
 
 # ------------------------------------------------------------------------ model guard
@@ -84,7 +89,7 @@ def _record_model(conn: sqlite3.Connection, embedder: Embedder) -> None:
 
 # ---------------------------------------------------------------------- chunk writing
 
-_OWNER_COLUMNS = ("meeting_id", "document_id")
+_OWNER_TABLES = {"meeting_id": "meetings", "document_id": "documents"}
 
 
 def _vector_blob(vector: np.ndarray) -> bytes:
@@ -99,17 +104,21 @@ def _replace_chunks(
     vectors: np.ndarray,
 ) -> None:
     """Swap the owner's chunks for new ones. The caller holds the transaction."""
-    if owner_column not in _OWNER_COLUMNS:  # never interpolate anything else into SQL
+    table = _OWNER_TABLES.get(owner_column)  # never interpolate anything else into SQL
+    if table is None:
         raise ValueError(owner_column)
     if len(chunks) != len(vectors):
         raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+    owner_sql = f"SELECT workspace FROM {table} WHERE id = ?"  # noqa: S608
+    workspace = conn.execute(owner_sql, (owner_id,)).fetchone()[0]
     conn.execute(f"DELETE FROM chunks WHERE {owner_column} = ?", (owner_id,))  # noqa: S608
     for chunk, vector in zip(chunks, vectors, strict=True):
         cur = conn.execute(
-            f"INSERT INTO chunks ({owner_column}, ordinal, text, search_text,"  # noqa: S608
-            " t_start, t_end, page, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO chunks ({owner_column}, workspace, ordinal, text,"  # noqa: S608
+            " search_text, t_start, t_end, page, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 owner_id,
+                workspace,
                 chunk.ordinal,
                 chunk.text,
                 chunk.search_text,
@@ -211,6 +220,7 @@ def import_transcript(
     *,
     glossary: Glossary | None = None,
     max_bytes: int,
+    workspace: str = SHARED,
 ) -> tuple[int, int]:
     """Store a plain-text transcript (format: ``transcripts.parse_transcript``) as a meeting
     and index it. Returns (meeting id, number of chunks)."""
@@ -240,6 +250,7 @@ def import_transcript(
         language="ru",
         segments=segments,
         started_at=parsed.date,
+        workspace=workspace,
     )
     return meeting_id, reindex_meeting(conn, embedder, meeting_id)
 
@@ -320,11 +331,14 @@ def ingest_document(
     *,
     max_bytes: int,
     name: str | None = None,
+    workspace: str = SHARED,
+    max_chunks: int | None = None,
 ) -> IngestResult:
-    """Add a .md / .txt / .pdf file. The same content twice is stored once.
+    """Add a .md / .txt / .pdf file. The same content twice in one workspace is stored once.
 
     ``name``: what to show and cite (an upload's original file name); default: path's name.
-    The file type is decided by that name's extension.
+    The file type is decided by that name's extension. ``max_chunks``: refuse a document
+    that would add more search chunks than this (checked before any embedding is computed).
     """
     name = _safe_name(Path(name) if name else path)
     kind = SUPPORTED_SUFFIXES.get(Path(name).suffix.lower())
@@ -341,8 +355,8 @@ def ingest_document(
     sha256 = hashlib.sha256(data).hexdigest()
     existing = conn.execute(
         "SELECT d.id, d.name, COUNT(c.id) FROM documents d LEFT JOIN chunks c"
-        " ON c.document_id = d.id WHERE d.sha256 = ? GROUP BY d.id",
-        (sha256,),
+        " ON c.document_id = d.id WHERE d.workspace = ? AND d.sha256 = ? GROUP BY d.id",
+        (workspace, sha256),
     ).fetchone()
     if existing:
         return IngestResult(existing[0], existing[1], existing[2], created=False)
@@ -350,12 +364,17 @@ def ingest_document(
     chunks, pages = chunk_document(data, name, kind)
     if not chunks:
         raise DocumentError(f"{name}: no text found (a scanned PDF needs OCR, not supported)")
+    if max_chunks is not None and len(chunks) > max_chunks:
+        raise QuotaError(
+            f"{name}: {len(chunks)} search fragments, only {max(0, max_chunks)} more allowed"
+        )
     check_embedding_model(conn, embedder)
     vectors = embedder.embed_passages([c.search_text for c in chunks])
     with conn:
         cur = conn.execute(
-            "INSERT INTO documents (name, kind, sha256, size_bytes, pages) VALUES (?, ?, ?, ?, ?)",
-            (name, kind, sha256, size, pages),
+            "INSERT INTO documents (workspace, name, kind, sha256, size_bytes, pages)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (workspace, name, kind, sha256, size, pages),
         )
         document_id = int(cur.lastrowid)
         _replace_chunks(conn, "document_id", document_id, chunks, vectors)

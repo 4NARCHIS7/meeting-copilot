@@ -9,7 +9,7 @@ import { Empty, ErrorBox, SegmentLine, SummaryView, html } from "./ui.mjs";
 
 const SPEEDS = [1, 5, 20];
 
-export function LivePage() {
+export function LivePage({ demo }) {
   const [meetings, setMeetings] = useState([]);
   const [meetingId, setMeetingId] = useState("");
   const [speed, setSpeed] = useState(5);
@@ -129,7 +129,8 @@ export function LivePage() {
           </select>
         </label>
         <label class="check"><input type="checkbox" checked=${summarize}
-          onChange=${(e) => setSummarize(e.currentTarget.checked)} /> скользящее саммари (LLM)</label>
+          onChange=${(e) => setSummarize(e.currentTarget.checked)} />
+          ${demo ? "скользящее саммари (для архива — заранее подготовленное)" : "скользящее саммари (LLM)"}</label>
         <button type="button" disabled=${!meetingId || state === "live"} onClick=${start}>Запустить</button>
         <button type="button" class="secondary" disabled=${state !== "live"} onClick=${stop}>Остановить</button>
         <span class=${`state state-${state}`}>${{ idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state}</span>
@@ -159,6 +160,7 @@ export function LivePage() {
           <section class="panel">
             <h3>Вопрос по встрече и базе</h3>
             <${AskPanel} liveSessionId=${state === "idle" ? null : session} onJump=${jump}
+              examples=${demo ? demo.examples : null}
               placeholder="Например: что сейчас решили по релизу?" />
           </section>
         </aside>

@@ -7,10 +7,10 @@ questions over past meetings and uploaded documents, always citing the source an
 The web part (backend + database + UI) also runs as a public demo on an ordinary Linux server
 without a GPU.
 
-> Status: **stage 4 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
+> Status: **stage 5 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
 > hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
-> summaries and action items (4). Next: the public demo deployment (5) and live audio
-> capture on the Mac (6).
+> summaries and action items (4), the public demo: sandboxes, hard budget, Docker + Caddy
+> (5). Next: live audio capture on the Mac (6).
 
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
@@ -46,6 +46,20 @@ uv run mc serve          # then open http://127.0.0.1:8765
 Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
 
+## Public demo
+
+`MC_MODE=demo` turns the same app into a public demo, deployed with Docker and Caddy
+([docs/deploy.md](docs/deploy.md)):
+- each anonymous visitor gets a sandbox. They see the fictional archive plus their own
+  uploads, nobody else sees those, and uploads are deleted after 24 hours;
+- the archive is read-only. Its replays, summaries and the example questions come from a
+  cache that `mc seed-demo` fills once, so they cost nothing and keep working when the
+  budget is spent;
+- the daily model budget is a hard cap, also under parallel requests;
+- questions per visitor and IP, requests per minute and open streams are limited.
+
+Design and trade-offs: [docs/decisions/0005-public-demo.md](docs/decisions/0005-public-demo.md).
+
 ## Quick start
 
 Requirements: macOS on Apple Silicon (for local speech-to-text), [uv](https://docs.astral.sh/uv/).
@@ -61,6 +75,7 @@ uv run mc kb-eval                              # retrieval quality and latency
 uv run mc ask "что решили по релизу?"          # streamed answer with verified citations
 uv run mc usage                                # tokens and cost of model calls
 uv run mc rag-eval                             # answer quality, refusals, injection, cost
+uv run mc seed-demo                            # demo archive + zero-cost cache (asks before paying)
 uv run mc serve              # API: GET /healthz, POST /api/ask (SSE), GET /api/usage
 ```
 
@@ -74,7 +89,8 @@ src/meeting_copilot/
   config.py        settings: strict MC_* whitelist, local mode binds loopback only
   db.py            SQLite connection + forward-only migrations (PRAGMA user_version)
   migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
-                   0004 meeting summaries
+                   0004 meeting summaries; 0005 workspaces, budget reservations, demo cache
+  workspace.py     who sees and changes what: the shared archive and visitor sandboxes
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface
     base.py          Segment, STTEngine, Whisper hallucination filter
@@ -95,7 +111,7 @@ src/meeting_copilot/
     prompt.py        rules, source delimiters, detection of instructions aimed at an AI
     citations.py     quote verification, marker cleanup, link removal, refusal rules
     answer.py        search -> gates -> model stream -> verified answer, as events
-    usage.py         prices, cost, ledger, daily budget
+    usage.py         prices, cost, ledger, daily budget as an atomic reservation
     eval.py          answer quality / refusals / injection / latency / cost on bench/kb
     summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag
@@ -103,14 +119,19 @@ src/meeting_copilot/
                    live sessions (SSE); loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
   jobs.py          background audio transcription, one job at a time
+  demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
+                   limits, cached answers and replay summaries, `mc seed-demo`
   web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)
   cli.py           `mc` command
 bench/
   texts/           reference texts to read aloud
   glossary.toml    project terms and their known misspellings
   kb/              fictional meetings and documents + 20 questions for the search evaluation
+  kb/demo_questions.toml  the demo's example questions, answered once by `mc seed-demo`
 tests/             pytest; real-model tests are marked `mlx` / `models`, skipped by default
 docs/decisions/    architecture decision records (why we chose what we chose)
+docs/deploy.md     server requirements and deployment steps of the public demo
+Dockerfile, docker-compose.yml, deploy/   the demo image, Caddy (HTTPS), settings templates
 ```
 
 Data flow of `mc transcribe`:

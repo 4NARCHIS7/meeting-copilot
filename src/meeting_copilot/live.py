@@ -21,13 +21,14 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from meeting_copilot.config import Settings
 from meeting_copilot.db import connect
 from meeting_copilot.rag.llm import LLMError, LLMProvider
 from meeting_copilot.rag.summary import MeetingSummary, SummaryBudgetError, summarize_segments
 from meeting_copilot.transcripts import CHANNEL_LABELS, StoredSegment, load_segments
+from meeting_copilot.workspace import SHARED
 
 log = logging.getLogger("meeting_copilot.live")
 
@@ -73,6 +74,7 @@ class LiveSession:
     title: str
     source: str  # "replay" now; "agent" for the Mac capture agent later
     meeting_id: int | None = None
+    owner: str = SHARED  # workspace that started it; demo visitors see only their own
     events: list[LiveEvent] = field(default_factory=list)
     segments: list[StoredSegment] = field(default_factory=list)
     summary: MeetingSummary | None = None
@@ -138,21 +140,31 @@ class LiveSession:
 
 
 class LiveHub:
-    """All live sessions of this process. Old ended sessions are evicted first."""
+    """All live sessions of this process. Old ended sessions are evicted first.
 
-    def __init__(self) -> None:
+    ``one_per_owner``: starting a session stops the owner's previous one (the public demo:
+    a visitor cannot keep many replays running at once)."""
+
+    def __init__(self, *, one_per_owner: bool = False) -> None:
         self._sessions: dict[str, LiveSession] = {}
         self._lock = threading.Lock()
+        self.one_per_owner = one_per_owner
 
-    def create(self, title: str, source: str, meeting_id: int | None = None) -> LiveSession:
+    def create(
+        self, title: str, source: str, meeting_id: int | None = None, owner: str = SHARED
+    ) -> LiveSession:
         with self._lock:
+            if self.one_per_owner:
+                for other in self._sessions.values():
+                    if other.owner == owner and other.state != "ended":
+                        other.stop()
             if len(self._sessions) >= MAX_SESSIONS:
                 ended = [s for s in self._sessions.values() if s.state == "ended"]
                 if not ended:
                     raise RuntimeError("Too many live sessions running")
                 oldest = min(ended, key=lambda s: s.created)
                 del self._sessions[oldest.id]
-            session = LiveSession(uuid.uuid4().hex[:12], title, source, meeting_id)
+            session = LiveSession(uuid.uuid4().hex[:12], title, source, meeting_id, owner)
             self._sessions[session.id] = session
             return session
 
@@ -160,9 +172,18 @@ class LiveHub:
         with self._lock:
             return self._sessions.get(session_id)
 
-    def list(self) -> list[LiveSession]:
+    def list(self, owner: str | None = None) -> list[LiveSession]:
         with self._lock:
-            return sorted(self._sessions.values(), key=lambda s: s.created, reverse=True)
+            sessions = [s for s in self._sessions.values() if owner is None or s.owner == owner]
+        return sorted(sessions, key=lambda s: s.created, reverse=True)
+
+
+class Summarizer(Protocol):
+    """What a replay calls: ``RollingSummarizer`` (the model) or the demo's cached one."""
+
+    def maybe_run(self, *, force: bool = False) -> object: ...
+
+    def finish(self, *, final: bool = True, timeout: float = 120.0) -> None: ...
 
 
 class RollingSummarizer:
@@ -251,8 +272,9 @@ def start_replay(
     meeting_id: int,
     *,
     speed: float,
-    summarizer_factory: Callable[[LiveSession], RollingSummarizer] | None,
+    summarizer_factory: Callable[[LiveSession], Summarizer] | None,
     sleep: Callable[[float], None] = time.sleep,
+    owner: str = SHARED,
 ) -> LiveSession:
     """Play a stored meeting into a new live session: same events as a real call."""
     conn = connect(db_path)
@@ -263,7 +285,7 @@ def start_replay(
         segments = load_segments(conn, meeting_id)
     finally:
         conn.close()
-    session = hub.create(row["title"], "replay", meeting_id)
+    session = hub.create(row["title"], "replay", meeting_id, owner)
     summarizer = summarizer_factory(session) if summarizer_factory else None
 
     def run() -> None:
