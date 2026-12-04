@@ -1,0 +1,122 @@
+# 0006. Live capture on the Mac: a ScreenCaptureKit agent, speech-to-text on the server
+
+- Status: accepted
+- Date: 2026-12-05
+
+## Context
+
+Stage 6 is the live transcript of a real call, split into **Я** (my microphone) and
+**Собеседник** (the call's audio). The call app can be anything: Zoom, Meet in a browser,
+Telegram. macOS has no API for "the other side of the call", so the agent has to take the
+system's audio output.
+
+What already existed: Whisper large-v3-turbo on MLX in the Python server (ADR 0001), the
+Live screen and its event protocol (ADR 0004, [docs/live-protocol.md](../live-protocol.md)),
+saving and indexing a meeting. The constraints set for this stage:
+- ScreenCaptureKit for both the call's audio and the microphone;
+- Silero VAD on onnxruntime, its weights pinned by SHA-256, neither in git nor in the demo
+  image;
+- text only: no audio is kept after recognition;
+- the audio endpoint is **switched off entirely** in `MC_MODE=demo`, and in local mode
+  accepts neither other machines nor web pages from other sites;
+- the Linux CI and the demo's Docker build stay green: the Swift part must not touch them.
+
+## Decision
+
+**A thin native agent, everything else on the server.**
+- `agent/` is a Swift command-line tool (SwiftPM, macOS 15+, builds with the Command Line
+  Tools alone). It captures, converts to 16 kHz mono 16-bit and sends 100 ms frames per
+  channel over a WebSocket. It recognises nothing and stores nothing.
+- The server does the rest in Python, where the models and the tests already are: speech
+  detection, phrases, Whisper, echo suppression, the rolling summary, saving and indexing.
+- Rejected: recognition in Swift (WhisperKit) would be a second engine to benchmark and keep
+  equal to the first; capture from Python (PyObjC) would put ScreenCaptureKit and its
+  permissions behind a Python interpreter, which is harder to grant and to debug.
+
+**ScreenCaptureKit gives both channels from one stream.**
+- `.audio` is the whole system's output except the agent's own process
+  (`excludesCurrentProcessAudio`), so it works with any call app: "them".
+- `.microphone` (new in macOS 15) is the default input device: "me".
+- Both buffers carry presentation timestamps of one clock, so the channels line up without
+  guessing. The price: the "Screen & System Audio Recording" permission, and a video stream
+  the API always produces (2×2 px once a second, dropped).
+- Rejected for now: Core Audio process taps (macOS 14.2+) need only "System Audio Recording",
+  but are a C API around aggregate devices, and the microphone would then come from a second
+  API on a second clock. Virtual devices (BlackHole) need a driver and rerouted output. The
+  agent's output would stay the same with taps, so they can replace ScreenCaptureKit later.
+
+**One timeline per channel.** The first buffer of the call is time zero. Each buffer is
+placed by its timestamp: a gap of more than 50 ms is filled with silence (at most 10 s, so a
+broken timestamp cannot add hours), smaller jitter is not, and no sample is dropped. A
+phrase said at 01:23 has that time in both channels, which the echo check relies on.
+
+**Wire protocol.** `ws://127.0.0.1:8765/api/live/agent`: a JSON `start` (channels, title),
+the server answers `started` once its models are loaded; binary frames of one channel byte
+plus up to 1 s of PCM; `stop`, answered by `saved` with the meeting id and the call's
+statistics. Details: [docs/live-protocol.md](../live-protocol.md).
+
+**The server's pipeline per channel.**
+- Silero VAD v6.3 scores every 32 ms window. The ONNX file (2 MB, MIT) is downloaded by the
+  first live session into `data/models`, pinned by commit, size and SHA-256 and checked on
+  every load. It is in neither git nor the demo image (`.dockerignore` excludes `*.onnx`).
+- A phrase ends after 0.6 s of silence. A monologue is cut before 15 s, at the quietest
+  window of its last 3 s (a breath), not in the middle of a word: on the test recording
+  this took WER from 20.5% to 11.3%.
+- While a phrase grows, a draft is transcribed every 2 s and shown in grey; the final text
+  replaces it when the phrase ends. Whisper runs on one thread for the whole server: MLX
+  binds a model's GPU stream to the thread that loaded it.
+- Echo: with loudspeakers the microphone also hears the other side. A "me" phrase that
+  overlaps a "them" phrase (within 1 s) and shares at least 60% of its characters is an
+  echo. It is never shown; a "me" line shown before the other side's words arrived is taken
+  back (an empty final for its id).
+
+**Text only.** A phrase's audio lives in memory until it is transcribed, then it is dropped.
+At the end the meeting is saved as text (source `live`), its summary stored, its search
+index built. Neither the agent nor the server writes audio.
+
+**The endpoint does not exist in the demo and is narrow in local mode.**
+- `MC_MODE=demo`: the route is not registered, and uvicorn runs with `ws="none"`, so an
+  upgrade request is an ordinary GET and gets **404**. Tested on a real uvicorn, and in CI
+  on the built demo image.
+- Local mode, before the handshake (refusals are HTTP 403):
+  - the `Host` header is a loopback name (no DNS rebinding);
+  - the client address is loopback (no other machine);
+  - **no `Origin` header**: a browser always sends one on a WebSocket, a native client does
+    not, so a page from another site cannot open the endpoint even on this Mac;
+  - `X-MC-Client: agent`.
+- One call at a time (409 to a second agent, also while the first one is loading models).
+  Messages are at most 1 MiB (uvicorn drops larger ones), a call at most 4 hours, the
+  `start` must come within 10 s.
+- This is not authentication against programs on the same Mac: any local process could
+  connect, just as it could read the database file. The threat model is web pages and the
+  network.
+
+**`mc live-feed`.** Plays a recording into the same endpoint at real time (or faster), as if
+it came from the agent. It tests the whole server path without a microphone and prints the
+word error rate against a reference text and the latency.
+
+**CI.** The Linux job is unchanged. A `macos-15` job builds the agent in release and runs
+`swift test` (wire format, timeline, options, level meter). A Docker job builds the demo
+image, checks that nothing of the agent or Silero is inside, starts it and expects 404 for
+a WebSocket upgrade on `/api/live/agent`.
+
+## Measurements
+
+On an M1 Pro, with Whisper large-v3-turbo (MLX) and Silero VAD, through `mc live-feed` (the
+server path without the agent):
+- a two-voice standup (synthesised speech) at 2× speed: WER 11.3%, text p50 2.3 s and p95
+  2.8 s after the end of a phrase;
+- a stereo file where the "me" channel is the other side 80 ms later at 40% volume (a
+  loudspeaker echo), real time: 3 echoes dropped, no «Я» line ever shown.
+
+## Consequences
+
+- A call is transcribed live and lands in the archive and the search index like any other
+  meeting; the Live tab opens it by itself.
+- The Mac needs two permissions, granted to the terminal that runs the agent (a command-line
+  tool has no bundle of its own). A signed `.app` would hold them itself: later.
+- System audio is the whole Mac: a video with speech playing during the call ends up in
+  «Собеседник». Everyone on the other side is one speaker.
+- Text appears 2–4 s after a phrase ends, because Whisper transcribes whole phrases. A
+  streaming engine (Nemotron, ADR 0001) could lower that; not needed for v1.
+- The demo stays as it was: no audio intake, no VAD model, no Swift in the image.

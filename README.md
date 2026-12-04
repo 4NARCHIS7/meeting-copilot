@@ -10,10 +10,11 @@ The web part (backend + database + UI) also runs as a public demo on an ordinary
 without a GPU: **[217-30-10-236.sslip.io](https://217-30-10-236.sslip.io/)** (a fictional
 archive; no sign-up).
 
-> Status: **stage 5 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
+> Status: **stage 6 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
 > hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
 > summaries and action items (4), the public demo: sandboxes, hard budget, Docker + Caddy
-> (5). Next: live audio capture on the Mac (6).
+> (5), live capture of a call on the Mac: a ScreenCaptureKit agent, live Whisper with
+> speech detection and echo suppression (6).
 
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
@@ -37,8 +38,8 @@ uv run mc serve          # then open http://127.0.0.1:8765
 ```
 
 - **Live** — a meeting as it happens: transcript split into Me / Them, a rolling summary
-  and questions that can cite the last minutes of the meeting. The source today is a
-  replay of a stored meeting; the Mac capture agent will feed the same events
+  and questions that can cite the last minutes of the meeting. The source is a call
+  recorded by the Mac agent (it opens here by itself) or a replay of a stored meeting
   ([docs/live-protocol.md](docs/live-protocol.md)).
 - **Архив встреч** — every meeting with its transcript, summary, decisions and action
   items. Each item links to its timestamp, and summaries are generated on demand.
@@ -48,6 +49,32 @@ uv run mc serve          # then open http://127.0.0.1:8765
 
 Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
+
+## Live from the Mac
+
+```bash
+uv run mc serve                                   # terminal 1
+cd agent && swift build -c release && cd ..       # once: Command Line Tools are enough
+agent/.build/release/mc-agent --title "Планёрка"  # terminal 2; Ctrl+C ends the call
+```
+
+`mc-agent` records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** and
+the microphone as **Я** through ScreenCaptureKit and streams them to the server. The server
+finds speech with Silero VAD, transcribes each phrase with Whisper (drafts while it is still
+spoken), drops loudspeaker echoes and, at the end, saves the meeting to the archive as text:
+no audio is kept. macOS asks once for Microphone and Screen & System Audio Recording for
+your terminal: [agent/README.md](agent/README.md).
+
+The audio endpoint exists only in local mode and only for this Mac's native agent (no web
+page can open it); the public demo has none. Without a microphone, a recording can be
+played into the same path as a live call:
+
+```bash
+uv run mc live-feed call.wav --split-stereo --speed 2 --reference call.txt   # WER, latency
+```
+
+Design, alternatives and measurements:
+[docs/decisions/0006-mac-agent.md](docs/decisions/0006-mac-agent.md).
 
 ## Public demo
 
@@ -126,6 +153,8 @@ src/meeting_copilot/
   api.py           FastAPI: UI, meetings, documents, audio jobs, summaries, ask (SSE),
                    live sessions (SSE); loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
+  capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live Whisper
+                   with drafts and echo suppression, the WebSocket protocol, `mc live-feed`
   jobs.py          background audio transcription, one job at a time
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
@@ -136,9 +165,11 @@ bench/
   glossary.toml    project terms and their known misspellings
   kb/              fictional meetings and documents + 20 questions for the search evaluation
   kb/demo_questions.toml  the demo's example questions, answered once by `mc seed-demo`
+agent/             mc-agent: the Mac capture agent (Swift, ScreenCaptureKit), `swift test`
 tests/             pytest; real-model tests are marked `mlx` / `models`, skipped by default
 docs/decisions/    architecture decision records (why we chose what we chose)
 docs/deploy.md     server requirements and deployment steps of the public demo
+docs/live-protocol.md  Live events (SSE) and the Mac agent's WebSocket
 Dockerfile, docker-compose.yml, deploy/   the demo image, Caddy (HTTPS), settings templates
 ```
 
@@ -149,6 +180,16 @@ audio file ──PyAV──▶ tracks (me / them / mixed, 16 kHz)
           ──STT engine──▶ segments (start, end, raw text)
           ──glossary──▶ canonical terms ("кубернетис" → "Kubernetes"), raw text kept
           ──sort by time──▶ one transcript ──▶ SQLite (meetings, segments)
+```
+
+Data flow of a live call:
+
+```
+mc-agent: ScreenCaptureKit ─▶ call audio (them) + microphone (me), one clock
+   ─▶ 16 kHz mono, 100 ms frames ─WebSocket (loopback, no Origin)─▶ server
+server, per channel: Silero VAD ─▶ phrases (pause, or a breath before 15 s)
+   ─▶ Whisper: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
+end of call ─▶ meeting saved as text ─▶ summary ─▶ search index (the audio is dropped)
 ```
 
 Data flow of search:
