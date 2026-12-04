@@ -3,8 +3,10 @@
 The VAD scores every 32 ms window. A phrase starts at the first speech window (plus
 ``pad_s`` of audio before it, so the first syllable is not clipped) and ends after
 ``min_silence_s`` of silence (keeping ``pad_s`` after the last speech) or, in a long
-monologue, at ``max_phrase_s``. While it lasts, a draft (``final=False``) is handed out
-every ``partial_every_s``, so the transcript moves while the person is still talking.
+monologue, at ``max_phrase_s``: then in the quietest moment of its last ``cut_search_s``
+(a breath between sentences), so no word is split in two. While a phrase lasts, a draft
+(``final=False``) is handed out every ``partial_every_s``, so the transcript moves while
+the person is still talking.
 
 Two thresholds make a hysteresis: a phrase starts at ``threshold`` but only windows below
 ``neg_threshold`` count as silence, so a soft syllable does not end it.
@@ -29,6 +31,7 @@ class CutterConfig:
     neg_threshold: float = 0.35
     min_silence_s: float = 0.6
     max_phrase_s: float = 15.0
+    cut_search_s: float = 3.0  # how far back a monologue's cut looks for a breath
     min_speech_s: float = 0.25  # shorter bursts (a click, a cough) are dropped
     pad_s: float = 0.2
     partial_every_s: float = 2.0
@@ -62,6 +65,7 @@ class PhraseCutter:
         self._pad = _windows(c.pad_s)
         self._min_silence = _windows(c.min_silence_s)
         self._max_phrase = _windows(c.max_phrase_s)
+        self._cut_search = _windows(c.cut_search_s)
         self._min_speech = _windows(c.min_speech_s)
         self._partial_every = _windows(c.partial_every_s)
         self._tail = np.zeros(0, dtype=np.float32)  # less than one window, waiting for more
@@ -69,6 +73,7 @@ class PhraseCutter:
         self._before: deque[np.ndarray] = deque(maxlen=self._pad)  # windows before a phrase
         self._key = 0
         self._phrase: list[np.ndarray] | None = None
+        self._probs: list[float] = []  # the VAD score of each window of the phrase
         self._start = 0
         self._speech_start = 0
         self._speech_end = 0
@@ -106,6 +111,7 @@ class PhraseCutter:
                 self._before.append(window)
                 return None
             self._phrase = [*self._before, window]
+            self._probs = [0.0] * len(self._before) + [prob]
             self._start = pos - len(self._before) * WINDOW
             self._before.clear()
             self._speech_start, self._speech_end = pos, pos + WINDOW
@@ -113,6 +119,7 @@ class PhraseCutter:
             return None
 
         self._phrase.append(window)
+        self._probs.append(prob)
         if prob >= c.threshold or (prob >= c.neg_threshold and not self._silence):
             self._silence = 0
             self._speech_end = pos + WINDOW
@@ -122,16 +129,38 @@ class PhraseCutter:
         if self._silence >= self._min_silence:
             return self._close(self._speech_end + self._pad * WINDOW)
         if length >= self._max_phrase:
-            # A monologue: cut here and go on with a new phrase from the next window.
-            phrase = self._close(self._pos)
-            self._phrase = []
-            self._start = self._speech_start = self._speech_end = self._pos
-            self._silence = self._last_draft = 0
-            return phrase
+            return self._cut_monologue()
         if length - self._last_draft >= self._partial_every:
             self._last_draft = length
             return self._emit(final=False, end=self._pos)
         return None
+
+    def _cut_monologue(self) -> PhraseAudio | None:
+        """A phrase reached the limit: cut it at its quietest window of the last few
+        seconds (the latest one, if several are as quiet), or right here when there was no
+        pause at all. What comes after the cut goes on as the next phrase."""
+        c = self.config
+        windows = self._phrase or []
+        n = len(windows)
+        quiet = min(range(max(1, n - self._cut_search), n), key=lambda i: (self._probs[i], -i))
+        at = quiet if self._probs[quiet] < c.threshold else n
+        rest, rest_probs = windows[at:], self._probs[at:]
+        spoken = [i for i in range(at) if self._probs[i] >= c.neg_threshold]
+        if spoken:
+            self._speech_end = self._start + (spoken[-1] + 1) * WINDOW
+        end = self._start + at * WINDOW
+        self._phrase, self._silence = windows[:at], 0
+        phrase = self._close(end)
+
+        speech = [i for i, p in enumerate(rest_probs) if p >= c.neg_threshold]
+        self._phrase, self._probs = rest, rest_probs
+        self._before.clear()
+        self._start = end
+        self._speech_start = end + (speech[0] * WINDOW if speech else 0)
+        self._speech_end = end + ((speech[-1] + 1) * WINDOW if speech else 0)
+        self._silence = len(rest) - (speech[-1] + 1 if speech else 0)
+        self._last_draft = 0
+        return phrase
 
     def _emit(self, *, final: bool, end: int) -> PhraseAudio:
         audio = np.concatenate(self._phrase) if self._phrase else np.zeros(0, np.float32)
@@ -154,5 +183,6 @@ class PhraseCutter:
         kept = self._phrase[-self._pad :] if self._phrase and self._silence else []
         self._before = deque(kept, maxlen=self._pad)
         self._phrase = None
+        self._probs = []
         self._silence = self._last_draft = 0
         return phrase

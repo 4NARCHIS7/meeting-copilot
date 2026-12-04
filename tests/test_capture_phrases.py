@@ -123,3 +123,14 @@ def test_the_result_does_not_depend_on_how_the_audio_was_split():
 
     assert [shape(p) for p in pieces] == [shape(p) for p in whole]
     assert all(np.array_equal(a.samples, b.samples) for a, b in zip(pieces, whole, strict=True))
+
+
+def test_a_monologue_is_cut_in_its_last_breath_not_in_a_word():
+    # 13 s of speech, a 0.3 s breath (too short to end the phrase), 5 s more: at the 15 s
+    # limit the cut goes back to the breath instead of splitting a word in two.
+    out = finals(cut(cat(wins(406, 0.9), wins(10, 0.1), wins(160, 0.9), wins(30))))
+    first, second = out
+    assert first.start + len(first.samples) == second.start == 415 * W  # in the breath
+    assert first.speech_end == 406 * W
+    assert second.speech_end == (416 + 160) * W
+    assert all(np.max(p.samples[-W:]) < 0.5 for p in [first])  # ends quiet
