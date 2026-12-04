@@ -75,6 +75,7 @@ from meeting_copilot.live import (
 from meeting_copilot.rag import usage as ledger
 from meeting_copilot.rag.answer import MAX_QUESTION_CHARS, AskEvent, ask, refusal
 from meeting_copilot.rag.llm import LLMError, LLMProvider, create_llm
+from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.rag.summary import SummaryBudgetError, stored_summary, summarize_meeting
 from meeting_copilot.rag.usage import summary as usage_summary
 from meeting_copilot.stt import STTEngine, create_engine
@@ -651,7 +652,7 @@ def create_app(
                         text="\n".join(transcript_line(s) for s in window),
                         kind="live",
                         source_id=session.meeting_id or 0,
-                        source_title=f"Текущая встреча «{session.title}»",
+                        source_title=f"{LIVE_SOURCE_TITLE} «{session.title}»",
                         source_date=None,
                         t_start=window[0].t_start,
                         t_end=window[-1].t_end,

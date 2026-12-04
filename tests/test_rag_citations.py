@@ -54,6 +54,18 @@ def test_valid_marker_answer():
     assert a.coverage == 1.0 and a.dropped == []
 
 
+def test_a_partial_answer_keeps_its_sentence_about_what_is_missing():
+    # The sourced part is cited; the sentence about the missing part has no marker and stays.
+    raw = (
+        "Релиз перенесли на 14 декабря [1]. Кто сообщит клиенту, в источниках не сказано.\n"
+        "ЦИТАТЫ:\n[1] «релиз переносим на 14 декабря»"
+    )
+    a = verify_marker_answer(raw, SOURCES)
+    assert not a.refused
+    assert a.text.endswith("Кто сообщит клиенту, в источниках не сказано.")
+    assert [c.number for c in a.citations] == [1] and a.coverage == 0.5
+
+
 def test_hallucinated_quote_turns_the_answer_into_a_refusal():
     raw = "Релиз отменён [1].\n\nЦИТАТЫ:\n[1] «релиз отменён»"
     a = verify_marker_answer(raw, SOURCES)

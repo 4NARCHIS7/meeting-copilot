@@ -12,6 +12,7 @@ from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.store import import_transcript
+from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.stt.fake import FakeSTT
 
@@ -245,6 +246,8 @@ def test_question_during_live_cites_the_current_meeting(app_env):
     assert not answer["refused"]
     assert answer["citations"][0]["kind"] == "live"
     assert answer["citations"][0]["citation"].startswith("Текущая встреча «Планёрка")
+    # The rules explain the live source to the model by this very name.
+    assert answer["citations"][0]["citation"].startswith(f"{LIVE_SOURCE_TITLE} «")
     assert (
         client.post(
             "/api/ask", headers=WEB, json={"question": "?", "live_session_id": "ffffff000000"}

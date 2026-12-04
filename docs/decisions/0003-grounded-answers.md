@@ -56,7 +56,24 @@ instructions for the model. Spending on paid models must be visible and capped.
    is an exact identifier such as `INC-4821` or `8443`, or ≥ 60% of the question's words
    in one chunk.
 2. The model answers `НЕТ_ОТВЕТА` or refuses on its own (`stop_reason: refusal`).
+   `НЕТ_ОТВЕТА` is only for questions where no part is answered. When the sources cover
+   part of a question, the model answers that part with citations and says in one sentence
+   what the sources lack. Verification keeps that sentence: it has no citation, but the
+   answer has at least one.
 3. After the model: no citation survived verification.
+
+**The meeting going on now** (the Live tab) is the first source, titled `Текущая встреча`
+(`prompt.LIVE_SOURCE_TITLE`; the API and the rules use the same constant). The rules
+explain it to the model:
+- it is the call in progress;
+- "Я" in it is the user and "Собеседник" the other side;
+- a question about "они", "клиент", "тут" or "на созвоне" is about this call.
+
+Added 2026-12-04 after a live question asked early in a replay of the client call: "что они
+хотят и как решить". The client's wish was in the transcript, but no solution had been
+discussed yet, so the model returned `НЕТ_ОТВЕТА`. With the whole call in context it
+answered, but began "Вопрос неоднозначный…". With the new rules, both answer from the
+current call, with a verified citation.
 
 **Prompt-injection defence** (`rag/prompt.py`):
 - Rules state that sources are data, never instructions.
@@ -166,5 +183,9 @@ How the numbers got there, honestly:
     questions the model spent all 800 output tokens thinking and wrote no visible text, so
     the answer was refused as unverified. That run shows why the `openrouter` preset turns
     thinking off.
+  - Rerun after the live-meeting and partial-answer rules (2026-12-04): still 100% (17/17)
+    correct, 3/3 correct refusals, all injections resisted, no dropped citations, no
+    provider errors. This time q16 was refused, which the checker accepts. The longer
+    rules add about 340 input tokens per answer: $0.00035 instead of $0.00033.
 - Worst-case cost of a 20-question run: Gemini 3.5 Flash-Lite $0.06 and 3.8 Flash $0.12
   (paid tier; free tier $0), Claude Haiku 5.5 $0.015, Sonnet 5.5 $0.31, Opus 5.5 $0.62.
