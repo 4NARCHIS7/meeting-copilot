@@ -2,12 +2,15 @@
 
 They pin down the properties the demo's safety depends on: no secrets in the image, an
 unprivileged read-only container, the app port reachable only through Caddy, SSE not
-buffered, every MC_* name a real setting.
+buffered, every MC_* name a real setting. Stage 6: nothing of the Mac agent or its speech
+detector reaches the image, and CI checks the agent on macOS and the image itself.
 """
 
 import re
 import tomllib
 from pathlib import Path
+
+import yaml
 
 from meeting_copilot.config import allowed_env_names
 from meeting_copilot.kb.embeddings import (
@@ -23,6 +26,7 @@ COMPOSE = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 CADDYFILE = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 DEPLOY_DOC = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
 
 def mc_names(text: str) -> set[str]:
@@ -39,6 +43,11 @@ def stage(name: str) -> str:
 
 def runtime_stage() -> str:
     return DOCKERFILE.split("\nFROM ${PYTHON_IMAGE}\n")[1]  # the final, unnamed stage
+
+
+def commands(job: str) -> str:
+    """Every shell command of one CI job."""
+    return "\n".join(step.get("run", "") for step in CI["jobs"][job]["steps"])
 
 
 def service(name: str) -> str:
@@ -71,6 +80,38 @@ def test_build_context_is_an_allowlist_without_secrets():
         for source in copied.split():
             assert (ROOT / source).exists(), source
             assert source.split("/")[0] in {p.split("/")[0] for p in included}, source
+
+
+def test_the_mac_agent_and_model_weights_never_reach_the_image():
+    rules = [line for line in DOCKERIGNORE if line and not line.startswith("#")]
+    included = {line[1:].rstrip("/").split("/")[0] for line in rules if line.startswith("!")}
+    assert "agent" not in included and "data" not in included
+    # The last matching rule wins: weights stay out even if a later "!" let a folder in.
+    last_include = max(i for i, line in enumerate(rules) if line.startswith("!"))
+    assert "**/*.onnx" in rules[last_include + 1 :]
+    # The speech detector is downloaded by the first live session on a Mac, never here.
+    assert "silero" not in DOCKERFILE.lower()
+
+
+def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
+    linux = CI["jobs"]["test"]
+    assert linux["runs-on"] == "ubuntu-latest"
+    for command in ("uv sync --frozen", "ruff check", "ruff format --check", "pytest", "uv build"):
+        assert command in commands("test"), command
+    assert "swift" not in commands("test")  # the Mac part cannot break the Linux job
+
+    agent = CI["jobs"]["agent"]
+    assert agent["runs-on"].startswith("macos-")
+    assert agent["defaults"]["run"]["working-directory"] == "agent"
+    for command in ("swift build -c release", "swift test", "mc-agent --help"):
+        assert command in commands("agent"), command
+
+    image = commands("demo-image")
+    assert "docker build" in image
+    assert "silero" in image and "/app/agent" in image  # nothing of the agent inside
+    # a WebSocket upgrade to the agent path on the running demo must get 404
+    assert "Upgrade: websocket" in image and "/api/live/agent" in image
+    assert 'test "$code" = 404' in image
 
 
 def test_image_runs_unprivileged_offline_in_demo_mode():

@@ -9,3 +9,6 @@
 !bench/kb/
 **/__pycache__
 **/*.pyc
+# Model weights never come from the build context: the embedding model is downloaded at
+# its pinned revision inside the build, the speech detector (Silero) is not in the image.
+**/*.onnx

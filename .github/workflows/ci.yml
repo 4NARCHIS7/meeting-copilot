@@ -1,6 +1,10 @@
-# Lint, tests and the package build on every push to main and every pull request.
-# pytest's addopts already deselect the mlx and models markers and block the network, so
-# nothing is downloaded beyond the locked dependencies (the mlx extra is not installed).
+# On every push to main and every pull request:
+# - test: lint, tests and the package build on Linux. pytest's addopts already deselect the
+#   mlx and models markers and block the network, so nothing is downloaded beyond the locked
+#   dependencies (the mlx extra is not installed);
+# - agent: the Mac capture agent (Swift, agent/) builds and its tests pass on macOS;
+# - demo-image: the public demo's Docker image builds, holds nothing of the agent or the
+#   VAD model, and the running demo has no audio intake.
 name: CI
 
 on:
@@ -51,3 +55,62 @@ jobs:
             echo "::error::uv build printed a warning"
             exit 1
           fi
+
+  agent:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Tests
+        run: swift test
+
+      - name: The binary runs
+        run: .build/release/mc-agent --help
+
+  demo-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the demo image
+        run: docker build --tag mc-demo:ci .
+
+      - name: Nothing of the Mac agent or the VAD model is inside
+        run: |
+          docker run --rm --entrypoint sh mc-demo:ci -c '
+            test ! -e /app/agent || { echo "/app/agent is in the image"; exit 1; }
+            found=$(find / -xdev \( -iname "*silero*" -o -name "*.swift" \) -print 2>/dev/null)
+            test -z "$found" || { echo "in the image: $found"; exit 1; }'
+
+      - name: The running demo has no agent endpoint (404)
+        run: |
+          docker run --detach --name demo --publish 127.0.0.1:8000:8000 \
+            --env MC_DEMO_SECRET="$(openssl rand -hex 32)" --env MC_LLM_PROVIDER=fake mc-demo:ci
+          for _ in $(seq 60); do
+            curl --silent --fail --output /dev/null http://127.0.0.1:8000/healthz && break
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:8000/healthz
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
+            --header 'Sec-WebSocket-Version: 13' \
+            --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            --header 'X-MC-Client: agent' \
+            http://127.0.0.1:8000/api/live/agent)
+          echo "WebSocket upgrade to /api/live/agent: HTTP $code"
+          test "$code" = 404
+
+      - name: Demo log
+        if: always()
+        run: docker logs demo 2>&1 | tail -50 || true
