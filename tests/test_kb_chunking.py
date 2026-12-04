@@ -1,5 +1,9 @@
+import time
+
 from meeting_copilot.audio import Channel
 from meeting_copilot.kb.chunking import (
+    MAX_CHUNK_CHARS,
+    MAX_SECTION_CHARS,
     MAX_WORDS,
     chunk_markdown,
     chunk_meeting,
@@ -82,3 +86,46 @@ def test_pdf_chunks_never_cross_pages():
     chunks = chunk_pages(["Страница один.", "", "Страница три."], context="doc.pdf")
     assert [(c.page, c.text) for c in chunks] == [(1, "Страница один."), (3, "Страница три.")]
     assert chunks[1].search_text.startswith("doc.pdf, стр. 3\n")
+
+
+# --------------------------------------------------------------------- audit F03/F04/F07
+
+
+def _within(seconds: float, fn, *args, **kwargs):
+    started = time.perf_counter()
+    result = fn(*args, **kwargs)
+    assert time.perf_counter() - started < seconds
+    return result
+
+
+def test_hostile_documents_are_chunked_in_linear_time():
+    """Audit F03: the old heading pattern backtracked cubically on a heading padded with
+    spaces (4 KB: 7 s, under the indexing lock), the old line joining quadratically on a
+    long run of spaces."""
+    heading = "#" + " " * 2000 + "a" + " " * 2000 + "!"
+    chunks = _within(0.5, chunk_markdown, heading + "\nтекст раздела", context="doc.md")
+    assert chunks[0].section.startswith("a") and len(chunks[0].section) <= MAX_SECTION_CHARS
+    _within(0.5, chunk_plain_text, "a" + " " * 60_000 + "b", context="doc.txt")
+
+
+def test_closing_hashes_are_not_part_of_a_heading():
+    chunks = chunk_markdown("## Деплой ##\n\nтекст\n\n### C#\n\nещё", context="doc.md")
+    assert [c.section for c in chunks] == ["Деплой", "Деплой › C"]
+
+
+def test_a_huge_heading_is_cut_in_the_section_path():
+    """Audit F04: the section is quoted in every citation and every prompt."""
+    text = "# " + "Очень длинный заголовок " * 500 + "\n\nТекст.\n\n## Подраздел\n\nЕщё текст."
+    chunks = chunk_markdown(text, context="doc.md")
+    assert all(len(c.section) <= MAX_SECTION_CHARS for c in chunks)
+    assert chunks[-1].section.endswith("… › Подраздел")
+
+
+def test_text_without_spaces_is_cut_into_bounded_chunks():
+    """Audit F07: 2 MB without a single space used to become one chunk of 2M characters."""
+    text = "я" * 50_000 + " конец"
+    chunks = chunk_plain_text(text, context="doc.txt")
+    assert len(chunks) > 1 and all(len(c.text) <= MAX_CHUNK_CHARS for c in chunks)
+    assert "".join(c.text for c in chunks).replace(" ", "") == text.replace(" ", "")
+    long_words = " ".join(["ж" * 1999] * 5)
+    assert all(len(c.text) <= MAX_CHUNK_CHARS for c in chunk_plain_text(long_words, context="x"))

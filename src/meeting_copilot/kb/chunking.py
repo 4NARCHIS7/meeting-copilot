@@ -5,6 +5,12 @@ a meeting time range, a PDF page or a Markdown heading path.
 
 Sizes are counted in words. ~150 words of Russian is ~250 XLM-R tokens, well inside the
 512-token window of the e5 embedding model, and short enough for a precise citation.
+Characters are capped too: a file with no spaces is one "word", and must still not become
+one chunk of two million characters.
+
+Every pattern here runs in linear time: documents come from visitors, and a regex that
+backtracks (the old heading pattern did, on a heading padded with spaces) would hold the
+CPU and the indexing lock for minutes.
 """
 
 from __future__ import annotations
@@ -16,9 +22,17 @@ from meeting_copilot.transcripts import StoredSegment, format_timestamp
 
 TARGET_WORDS = 150
 MAX_WORDS = 220
+MAX_CHUNK_CHARS = 2000  # normal text reaches MAX_WORDS long before this
+MAX_HEADING_CHARS = 100  # one heading in a section path
+MAX_SECTION_CHARS = 200  # the whole path: it is shown, and quoted in every prompt
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
-_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")  # closing #'s are stripped in code, not here
+
+
+def clip(text: str, limit: int) -> str:
+    """``text`` cut to at most ``limit`` characters, with "…" when cut."""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 @dataclass(frozen=True)
@@ -36,36 +50,52 @@ def _word_count(text: str) -> int:
     return len(text.split())
 
 
-def _split_long(text: str, max_words: int = MAX_WORDS) -> list[str]:
-    """Split text longer than ``max_words`` by sentences, then by words as a last resort."""
-    if _word_count(text) <= max_words:
+def _split_long(
+    text: str, max_words: int = MAX_WORDS, max_chars: int = MAX_CHUNK_CHARS
+) -> list[str]:
+    """Split text above ``max_words`` or ``max_chars`` by sentences, then by words, and a
+    "word" longer than ``max_chars`` (no spaces at all) into slices."""
+    if _word_count(text) <= max_words and len(text) <= max_chars:
         return [text]
     pieces: list[str] = []
     for sentence in _SENTENCE_END.split(text):
-        words = sentence.split()
-        while len(words) > max_words:
-            pieces.append(" ".join(words[:max_words]))
-            words = words[max_words:]
-        if words:
-            pieces.append(" ".join(words))
+        current: list[str] = []
+        chars = 0
+        for word in sentence.split():
+            while len(word) > max_chars:
+                pieces.append(word[:max_chars])
+                word = word[max_chars:]
+            if current and (len(current) >= max_words or chars + 1 + len(word) > max_chars):
+                pieces.append(" ".join(current))
+                current, chars = [], 0
+            chars += len(word) + (1 if current else 0)
+            current.append(word)
+        if current:
+            pieces.append(" ".join(current))
     return pieces
 
 
 def pack(
-    paragraphs: list[str], target: int = TARGET_WORDS, max_words: int = MAX_WORDS
+    paragraphs: list[str],
+    target: int = TARGET_WORDS,
+    max_words: int = MAX_WORDS,
+    max_chars: int = MAX_CHUNK_CHARS,
 ) -> list[str]:
-    """Greedily join paragraphs into blocks of about ``target`` words, never above ``max_words``."""
+    """Greedily join paragraphs into blocks of about ``target`` words, never above
+    ``max_words`` or ``max_chars``."""
     blocks: list[str] = []
     current: list[str] = []
-    size = 0
+    size = chars = 0
     for para in paragraphs:
-        for piece in _split_long(para.strip(), max_words):
+        for piece in _split_long(para.strip(), max_words, max_chars):
             n = _word_count(piece)
             if not n:
                 continue
-            if current and (size + n > max_words or size >= target):
+            too_long = chars + 2 + len(piece) > max_chars  # 2: the "\n\n" between pieces
+            if current and (size + n > max_words or size >= target or too_long):
                 blocks.append("\n\n".join(current))
-                current, size = [], 0
+                current, size, chars = [], 0, 0
+            chars += len(piece) + (2 if current else 0)
             current.append(piece)
             size += n
     if current:
@@ -131,7 +161,12 @@ def chunk_meeting(
 def _paragraphs(text: str) -> list[str]:
     """Blank-line separated blocks; single line breaks inside a block become spaces."""
     blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n"))
-    return [re.sub(r"\s*\n\s*", " ", b).strip() for b in blocks if b.strip()]
+    # Not re.sub(r"\s*\n\s*", ...): on a long run of spaces it backtracks quadratically.
+    return [joined for b in blocks if (joined := _join_lines(b))]
+
+
+def _join_lines(block: str) -> str:
+    return " ".join(stripped for line in block.split("\n") if (stripped := line.strip()))
 
 
 def chunk_plain_text(text: str, *, context: str) -> list[Chunk]:
@@ -150,7 +185,7 @@ def chunk_markdown(text: str, *, context: str) -> list[Chunk]:
 
     def flush() -> None:
         if any(line.strip() for line in body):
-            path = " › ".join(title for _, title in stack) or None
+            path = clip(" › ".join(title for _, title in stack), MAX_SECTION_CHARS) or None
             sections.append((path, list(body)))
         body.clear()
 
@@ -163,7 +198,8 @@ def chunk_markdown(text: str, *, context: str) -> list[Chunk]:
             level = len(match.group(1))
             while stack and stack[-1][0] >= level:
                 stack.pop()
-            stack.append((level, match.group(2).strip()))
+            title = match.group(2).rstrip().rstrip("#").strip()  # "## Title ##" -> "Title"
+            stack.append((level, clip(title, MAX_HEADING_CHARS)))
         else:
             body.append(line)
     flush()
