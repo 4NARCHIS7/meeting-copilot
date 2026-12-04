@@ -29,6 +29,8 @@ data/
 *.opus
 *.flac
 *.aiff
+# Downloaded model weights (Silero VAD goes to data/models, pinned by SHA-256)
+*.onnx
 
 # macOS
 .DS_Store

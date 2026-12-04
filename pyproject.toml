@@ -57,7 +57,7 @@ testpaths = ["tests"]
 addopts = "--disable-socket --allow-unix-socket -m 'not mlx and not models'"
 markers = [
     "mlx: needs Apple Silicon, the mlx extra and downloaded models (run with: -m mlx)",
-    "models: needs the e5 embedding model in the local cache (run with: -m models)",
+    "models: needs downloaded models (e5 in the HF cache, Silero VAD in data/models; run with: -m models)",
 ]
 
 [tool.ruff]
