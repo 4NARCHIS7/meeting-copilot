@@ -8,6 +8,7 @@ stemmer, Latin words through the English one ("deployments" -> "deploy").
 from __future__ import annotations
 
 import re
+import threading
 from functools import lru_cache
 
 import snowballstemmer
@@ -15,8 +16,23 @@ import snowballstemmer
 _WORD = re.compile(r"\w+", re.UNICODE)
 _CYRILLIC = re.compile(r"[а-я]")
 
-_RU = snowballstemmer.stemmer("russian")
-_EN = snowballstemmer.stemmer("english")
+# A Snowball stemmer keeps the word it is working on in its own fields (current, cursor,
+# limit), so one instance used by two threads at once mixes their words up: wrong stems,
+# IndexError, garbage in the full-text index, and a wrong stem cached forever by
+# ``lru_cache`` (which does not hold a lock while the function runs). Every thread gets
+# its own pair; the cache stays shared, since the stem of a word never depends on a thread.
+_local = threading.local()
+
+
+def _stemmers() -> tuple[snowballstemmer.stemmer, snowballstemmer.stemmer]:
+    pair = getattr(_local, "stemmers", None)
+    if pair is None:
+        pair = _local.stemmers = (
+            snowballstemmer.stemmer("russian"),
+            snowballstemmer.stemmer("english"),
+        )
+    return pair
+
 
 # Function words that match almost every chunk and only add noise to an OR query.
 _STOP_WORDS_TEXT = """
@@ -39,8 +55,8 @@ def words(text: str) -> list[str]:
 
 @lru_cache(maxsize=50_000)
 def stem(word: str) -> str:
-    stemmer = _RU if _CYRILLIC.search(word) else _EN
-    return stemmer.stemWord(word)
+    russian, english = _stemmers()
+    return (russian if _CYRILLIC.search(word) else english).stemWord(word)
 
 
 def stems(text: str, *, drop_stop_words: bool = True) -> list[str]:

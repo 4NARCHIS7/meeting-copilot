@@ -43,3 +43,41 @@ def test_fts_query_of_nothing_searchable_is_none():
 def test_fts_query_limits_terms_and_deduplicates():
     query = fts_query(" ".join(f"слово{i}" for i in range(100)) + " слово1 слово1")
     assert query.count(" OR ") == MAX_QUERY_TERMS - 1
+
+
+def test_stemming_from_many_threads_at_once_gives_the_right_stems():
+    """Audit F02: one shared Snowball stemmer mixed up the words of parallel requests
+    (wrong stems, IndexError) and lru_cache kept the wrong stems."""
+    import sys
+    import threading
+
+    import snowballstemmer
+
+    from meeting_copilot.kb.text import stem
+
+    words_ = [f"встречами{i}" for i in range(1500)] + [f"deployments{i}" for i in range(1500)]
+    ru, en = snowballstemmer.stemmer("russian"), snowballstemmer.stemmer("english")
+    expected = {w: (ru if w[0] == "в" else en).stemWord(w) for w in words_}
+    stem.cache_clear()
+    errors, wrong = [], []
+
+    def work(part):
+        for w in part:
+            try:
+                if stem(w) != expected[w]:
+                    wrong.append(w)
+            except Exception as exc:  # any failure counts
+                errors.append(exc)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads as often as possible
+    try:
+        threads = [threading.Thread(target=work, args=(words_[i::8],)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+        stem.cache_clear()
+    assert errors == [] and wrong == []
