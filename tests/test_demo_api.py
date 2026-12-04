@@ -674,3 +674,10 @@ def test_health_check_answers_while_uploads_hold_every_worker_thread(demo):
             release.set()
 
     assert anyio.run(main) == 200
+
+
+def test_an_aes_encrypted_pdf_upload_is_refused_as_unreadable(demo, aes256_pdf):
+    """F11: a bad file, not a server error."""
+    app, _, _ = demo
+    r = visitor(app).post("/api/documents", headers=WEB, files={"file": ("aes.pdf", aes256_pdf)})
+    assert r.status_code == 422 and "cannot read PDF" in r.json()["detail"]

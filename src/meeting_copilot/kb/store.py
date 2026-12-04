@@ -314,7 +314,7 @@ def _decode_text(data: bytes, name: str) -> str:
 
 def _pdf_pages(data: bytes, name: str) -> list[str]:
     from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
+    from pypdf.errors import DependencyError, PyPdfError
 
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -331,7 +331,23 @@ def _pdf_pages(data: bytes, name: str) -> list[str]:
             pages.append(text)
     except DocumentError:
         raise
-    except (PyPdfError, ValueError, KeyError, TypeError, OSError) as exc:
+    # A malformed or unusual file can make pypdf fail in many ways: its own errors, the
+    # built-in ones a broken structure leads to, DependencyError for AES encryption
+    # (opening an AES-encrypted file needs the optional `cryptography` package, which is
+    # not installed), NotImplementedError for filters and encryption it does not support,
+    # RecursionError for deeply nested objects. Each is a bad upload, not a server error.
+    except (
+        PyPdfError,
+        DependencyError,
+        NotImplementedError,
+        RecursionError,
+        ValueError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        TypeError,
+        OSError,
+    ) as exc:
         raise DocumentError(f"{name}: cannot read PDF ({exc.__class__.__name__})") from exc
     return pages
 

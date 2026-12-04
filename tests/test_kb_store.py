@@ -233,6 +233,38 @@ def test_broken_and_encrypted_pdfs_are_rejected(conn, embedder, tmp_path):
         ingest_document(conn, embedder, locked, max_bytes=MB)
 
 
+def test_aes_encrypted_pdf_is_a_bad_document(conn, embedder, tmp_path, aes256_pdf):
+    """Security audit F11: opening an AES file needs `cryptography`, which is not installed;
+    pypdf's DependencyError used to escape as a server error (500 for the upload)."""
+    path = tmp_path / "aes.pdf"
+    path.write_bytes(aes256_pdf)
+    with pytest.raises(DocumentError, match="cannot read PDF"):
+        ingest_document(conn, embedder, path, max_bytes=MB)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        NotImplementedError("unsupported filter"),
+        RecursionError("maximum recursion depth exceeded"),
+        IndexError("list index out of range"),
+        AttributeError("'NullObject' object has no attribute 'get'"),
+    ],
+)
+def test_any_pdf_parser_failure_is_a_bad_document(conn, embedder, tmp_path, monkeypatch, error):
+    """Security audit F11: built-in errors a malformed file can lead pypdf into."""
+    import pypdf
+
+    def failing_reader(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(pypdf, "PdfReader", failing_reader)
+    path = tmp_path / "odd.pdf"
+    path.write_bytes(b"%PDF-1.7\n")
+    with pytest.raises(DocumentError, match=type(error).__name__):
+        ingest_document(conn, embedder, path, max_bytes=MB)
+
+
 def test_control_characters_are_stripped_from_names(conn, embedder, tmp_path):
     path = tmp_path / "evil\x1b[31mname.md"
     path.write_text("# Заголовок\n\nтекст", encoding="utf-8")
