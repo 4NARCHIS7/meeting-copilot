@@ -163,3 +163,20 @@ def test_caddy_streams_events_and_limits_uploads():
 def test_secret_env_files_are_ignored_by_git():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "deploy/*.env" in gitignore.splitlines()
+
+
+def test_tmp_holds_uploads_in_progress_and_runs_nothing():
+    """Security audit F08: /tmp is where uploads land; it must neither fill up from a few
+    parallel uploads nor let anything written there be executed."""
+    options = re.search(r"^\s+- /tmp:(\S+)$", service("app"), re.M).group(1).split(",")
+    assert {"noexec", "nosuid", "nodev", "mode=1777"} <= set(options)
+    size_mb = int(next(o for o in options if o.startswith("size=")).removeprefix("size=")[:-1])
+    assert size_mb >= 256
+
+
+def test_caddy_refuses_bodies_just_above_the_largest_document():
+    """Security audit F08: the proxy turns away a body that the app would refuse anyway."""
+    example = (ROOT / "deploy" / "app.env.example").read_text(encoding="utf-8")
+    document_mb = int(re.search(r"^MC_MAX_DOCUMENT_MB=(\d+)$", example, re.M).group(1))
+    body_mb = int(re.search(r"max_size (\d+)MB", CADDYFILE).group(1))
+    assert document_mb < body_mb <= document_mb + 1  # room for the multipart form only

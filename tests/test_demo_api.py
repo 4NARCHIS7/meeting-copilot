@@ -247,6 +247,25 @@ def test_a_new_replay_stops_the_visitors_previous_one(isolated_env):
     gate.set()
 
 
+def test_replays_are_capped_per_address(isolated_env):
+    """F09: a visitor id is free to make up, so the cap on running replays is per address;
+    16 made-up visitors used to fill the hub and lock everybody else out."""
+    settings = demo_settings(isolated_env)
+    mid = seed(settings)
+    gate = threading.Event()
+    app = create_app(
+        settings, embedder=FakeEmbedder(), llm=CountingLLM(), replay_sleep=lambda s: gate.wait(5)
+    )
+    try:
+        codes = [
+            visitor(app).post("/api/live/replay", headers=WEB, json={"meeting_id": mid}).status_code
+            for _ in range(3)
+        ]
+        assert codes == [200, 200, 429]
+    finally:
+        gate.set()
+
+
 def wait_ended(session):
     for _ in range(500):
         if session.state == "ended":
@@ -367,6 +386,7 @@ def test_parallel_uploads_cannot_pass_the_document_limit(isolated_env, monkeypat
     check together; the check under the indexing lock lets exactly two in."""
     from meeting_copilot import api
 
+    monkeypatch.setattr(api, "UPLOAD_SLOTS", 4)  # all four in progress at once
     settings = demo_settings(isolated_env, demo_max_documents=2)
     app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
     client = visitor(app)
@@ -542,3 +562,115 @@ def test_deleting_never_removes_a_reused_ids_new_owner(demo, monkeypatch, isolat
     with closing(connect(db_path)) as conn:
         owner = conn.execute(f"SELECT workspace FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
     assert owner[0] == BOB  # Bob's object is still there
+
+
+# ---------------------------------------------------------- security audit F07, F08
+
+
+def test_daily_uploads_are_limited_per_address(isolated_env):
+    """F07: each made-up visitor id is a fresh sandbox, so the daily cap is per address."""
+    settings = demo_settings(isolated_env, demo_uploads_per_day=2)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    replies = [upload(visitor(app), f"{i}.txt", f"Документ номер {i}.") for i in range(3)]
+    assert [r.status_code for r in replies] == [200, 200, 429]
+    assert "загрузок" in replies[2].json()["detail"]
+
+
+def test_visitors_together_cannot_fill_the_database(isolated_env):
+    """F07: a ceiling on the chunks of all sandboxes together; the archive does not count."""
+    settings = demo_settings(isolated_env, demo_max_total_chunks=2)
+    seed(settings)  # the archive alone holds more chunks than the ceiling
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    alice, bob, carol = visitor(app), visitor(app), visitor(app)
+    big = "\n\n".join(f"Абзац номер {i}. " + "слово " * 160 for i in range(10))
+    assert upload(alice, "a.txt", "Документ Алисы.").status_code == 200
+    r = upload(bob, "big.txt", big)  # fits Bob's sandbox, not what is left of the demo
+    assert r.status_code == 503 and "заполнено" in r.json()["detail"]
+    assert upload(bob, "b.txt", "Документ Боба.").status_code == 200
+    r = upload(carol, "c.txt", "Документ Кэрол.")
+    assert r.status_code == 503 and "заполнено" in r.json()["detail"]
+
+
+def test_uploads_wait_briefly_for_a_slot_then_get_503(isolated_env, monkeypatch):
+    """F08: only a few uploads at once; the next one is refused before it is written to disk."""
+    from meeting_copilot import api
+
+    monkeypatch.setattr(api, "UPLOAD_WAIT_S", 0.1)
+    app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    saved = []
+    save = api._save_limited
+    monkeypatch.setattr(api, "_save_limited", lambda *args: saved.append(args) or save(*args))
+    slots = app.state.upload_slots
+    taken = [slots.acquire(timeout=0) for _ in range(api.UPLOAD_SLOTS)]
+    assert all(taken)
+    r = upload(client, "a.txt", "Документ.")
+    assert r.status_code == 503 and r.headers["retry-after"]
+    assert saved == []
+    for _ in taken:
+        slots.release()
+    assert upload(client, "a.txt", "Документ.").status_code == 200
+    assert len(saved) == 1
+
+
+def test_documents_are_parsed_before_waiting_for_the_indexing_lock(isolated_env, monkeypatch):
+    """F08: parsing and chunking need no lock, and the request's copy of the file is freed
+    before the parsing starts. Only storing the document waits for the lock."""
+    from meeting_copilot import api
+
+    app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    client.get("/api/config")
+    received, closed_when_parsed = [], []
+    parsed = threading.Event()
+    save, prepare = api._save_limited, api.prepare_document
+
+    def save_spy(upload_file, *args):
+        received.append(upload_file)
+        return save(upload_file, *args)
+
+    def prepare_spy(*args, **kwargs):
+        closed_when_parsed.append(all(f.file.closed for f in received))
+        parsed.set()
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(api, "_save_limited", save_spy)
+    monkeypatch.setattr(api, "prepare_document", prepare_spy)
+    replies = []
+    with app.state.ingest_lock:  # somebody else's document is being stored
+        sender = threading.Thread(
+            target=lambda: replies.append(upload(client, "a.txt", "Документ про релиз."))
+        )
+        sender.start()
+        assert parsed.wait(10)  # parsed while the lock is still taken
+    sender.join(timeout=30)
+    assert closed_when_parsed == [True]
+    assert replies[0].status_code == 200, replies[0].text
+
+
+def test_health_check_answers_while_uploads_hold_every_worker_thread(demo):
+    """F08: blocked uploads take the thread pool; the health check must not need it, or
+    Docker would see a stuck server where there is only a busy one."""
+    import anyio
+    import httpx
+
+    app, _, _ = demo
+    release = threading.Event()
+
+    async def main() -> int:
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        limiter.total_tokens = 1
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(anyio.to_thread.run_sync, release.wait, 10)  # the only worker
+                await anyio.sleep(0.05)
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="https://d.test") as c:
+                    with anyio.fail_after(2):
+                        status = (await c.get("/healthz")).status_code
+                release.set()
+                return status
+        finally:
+            release.set()
+
+    assert anyio.run(main) == 200

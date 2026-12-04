@@ -61,7 +61,8 @@ meeting on the Live tab or upload your own text file. Please do not upload priva
   cache that `mc seed-demo` fills once, so they cost nothing and keep working when the
   budget is spent;
 - the daily model budget is a hard cap, also under parallel requests;
-- questions per visitor and IP, requests per minute and open streams are limited.
+- questions per visitor and IP, uploads and running replays per IP, requests per minute,
+  open streams, uploads in progress and the visitors' share of the database are limited.
 
 Design and trade-offs: [docs/decisions/0005-public-demo.md](docs/decisions/0005-public-demo.md).
 

@@ -9,7 +9,7 @@ import pytest
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import connect, open_db
 from meeting_copilot.demo import cache
-from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_question
+from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_quota
 from meeting_copilot.demo.sandbox import new_visitor_id, sign_visitor, verify_visitor
 from meeting_copilot.demo.seed import (
     import_corpus,
@@ -110,7 +110,7 @@ def test_question_quota_is_all_or_nothing_and_atomic(tmp_path):
     def worker():
         conn = connect(path, check_same_thread=False)
         barrier.wait()
-        if take_question(conn, [("v:x", 3), ("ip:1", 100)]):
+        if take_quota(conn, [("v:x", 3), ("ip:1", 100)]):
             granted.append(1)
         conn.close()
 
@@ -123,7 +123,7 @@ def test_question_quota_is_all_or_nothing_and_atomic(tmp_path):
     conn = connect(path)
     assert questions_left(conn, "v:x", 3) == 0
     # A refused question counts nowhere, not even on the quota that still had room.
-    assert not take_question(conn, [("ip:1", 100), ("v:x", 3)])
+    assert not take_quota(conn, [("ip:1", 100), ("v:x", 3)])
     assert questions_left(conn, "ip:1", 100) == 97
 
 

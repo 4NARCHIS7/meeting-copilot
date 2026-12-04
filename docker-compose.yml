@@ -17,7 +17,9 @@ services:
       - mc-data:/data
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      # Uploads pass through /tmp (the request body past 1 MB, then the copy being parsed).
+      # In memory, counted in mem_limit; nothing in it may be run.
+      - /tmp:size=256m,mode=1777,noexec,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:

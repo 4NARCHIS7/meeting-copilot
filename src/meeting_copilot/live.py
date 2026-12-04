@@ -32,7 +32,7 @@ from meeting_copilot.workspace import SHARED
 
 log = logging.getLogger("meeting_copilot.live")
 
-MAX_SESSIONS = 16
+MAX_SESSIONS = 16  # live sessions kept in memory, ended ones included
 ROLLING_MIN_WORDS = 120  # new words before the rolling summary is refreshed
 ROLLING_MIN_INTERVAL_S = 20.0  # and at least this much wall time between refreshes
 MAX_REPLAY_GAP_S = 3.0  # silences in a replay are shortened to at most this
@@ -75,6 +75,7 @@ class LiveSession:
     source: str  # "replay" now; "agent" for the Mac capture agent later
     meeting_id: int | None = None
     owner: str = SHARED  # workspace that started it; demo visitors see only their own
+    address: str | None = None  # the client's IP, for the demo's per-address limit
     events: list[LiveEvent] = field(default_factory=list)
     segments: list[StoredSegment] = field(default_factory=list)
     summary: MeetingSummary | None = None
@@ -109,6 +110,15 @@ class LiveSession:
     def stopped(self) -> bool:
         return self._stop.is_set()
 
+    def pause(self, seconds: float) -> None:
+        """Wait between two replayed segments; returns at once when the session is stopped."""
+        self._stop.wait(seconds)
+
+    @property
+    def running(self) -> bool:
+        """Not ended and not asked to stop: a stopped session only finishes its cleanup."""
+        return self.state != "ended" and not self.stopped
+
     def events_after(self, after: int, timeout: float) -> list[LiveEvent]:
         """Events with id > after; waits up to ``timeout`` for new ones."""
         with self._cond:
@@ -139,32 +149,64 @@ class LiveSession:
         }
 
 
+class LiveError(RuntimeError):
+    """No room for another live session. ``per_address``: the client's own limit (try
+    later) rather than the server's."""
+
+    def __init__(self, message: str, *, per_address: bool = False) -> None:
+        super().__init__(message)
+        self.per_address = per_address
+
+
 class LiveHub:
-    """All live sessions of this process. Old ended sessions are evicted first.
+    """All live sessions of this process, at most MAX_SESSIONS. To make room, ended (then
+    stopped) sessions are evicted, oldest first; running ones never are.
 
     ``one_per_owner``: starting a session stops the owner's previous one (the public demo:
-    a visitor cannot keep many replays running at once)."""
+    a visitor cannot keep many replays running at once). ``per_address``: at most this many
+    running sessions per client address - a visitor id is free to make up, an address is not.
+    """
 
-    def __init__(self, *, one_per_owner: bool = False) -> None:
+    def __init__(self, *, one_per_owner: bool = False, per_address: int | None = None) -> None:
         self._sessions: dict[str, LiveSession] = {}
         self._lock = threading.Lock()
         self.one_per_owner = one_per_owner
+        self.per_address = per_address
 
     def create(
-        self, title: str, source: str, meeting_id: int | None = None, owner: str = SHARED
+        self,
+        title: str,
+        source: str,
+        meeting_id: int | None = None,
+        owner: str = SHARED,
+        address: str | None = None,
     ) -> LiveSession:
         with self._lock:
-            if self.one_per_owner:
-                for other in self._sessions.values():
-                    if other.owner == owner and other.state != "ended":
-                        other.stop()
+            # Everything is checked before anything is stopped: a refused start leaves the
+            # owner's running session alone.
+            replaced = [
+                s
+                for s in self._sessions.values()
+                if self.one_per_owner and s.owner == owner and s.running
+            ]
+            running = [s for s in self._sessions.values() if s.running and s not in replaced]
+            if (
+                self.per_address is not None
+                and address is not None
+                and sum(s.address == address for s in running) >= self.per_address
+            ):
+                raise LiveError("Too many live sessions from this address", per_address=True)
             if len(self._sessions) >= MAX_SESSIONS:
-                ended = [s for s in self._sessions.values() if s.state == "ended"]
-                if not ended:
-                    raise RuntimeError("Too many live sessions running")
-                oldest = min(ended, key=lambda s: s.created)
+                done = [s for s in self._sessions.values() if not s.running or s in replaced]
+                if not done:
+                    raise LiveError("Too many live sessions running")
+                oldest = min(done, key=lambda s: (s.state != "ended", s.created))
                 del self._sessions[oldest.id]
-            session = LiveSession(uuid.uuid4().hex[:12], title, source, meeting_id, owner)
+            for other in replaced:
+                other.stop()
+            session = LiveSession(
+                uuid.uuid4().hex[:12], title, source, meeting_id, owner, address=address
+            )
             self._sessions[session.id] = session
             return session
 
@@ -273,12 +315,14 @@ def start_replay(
     *,
     speed: float,
     summarizer_factory: Callable[[LiveSession], Summarizer] | None,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] | None = None,
     owner: str = SHARED,
     workspace: str | None = None,
+    address: str | None = None,
 ) -> LiveSession:
     """Play a stored meeting into a new live session: same events as a real call.
-    ``workspace``: the meeting must be in it (KeyError otherwise)."""
+    ``workspace``: the meeting must be in it (KeyError otherwise). ``sleep``: the pause
+    between segments; by default one that a stop cuts short. LiveError: no room."""
     conn = connect(db_path)
     try:
         with read_snapshot(conn):
@@ -290,8 +334,9 @@ def start_replay(
             segments = load_segments(conn, meeting_id)
     finally:
         conn.close()
-    session = hub.create(row["title"], "replay", meeting_id, owner)
+    session = hub.create(row["title"], "replay", meeting_id, owner, address)
     summarizer = summarizer_factory(session) if summarizer_factory else None
+    pause = sleep or session.pause
 
     def run() -> None:
         session.publish("status", {"state": "live", "title": session.title, "source": "replay"})
@@ -299,7 +344,9 @@ def start_replay(
         for seg in segments:
             if session.stopped:
                 break
-            sleep(min(max(0.0, seg.t_start - previous) / speed, MAX_REPLAY_GAP_S))
+            pause(min(max(0.0, seg.t_start - previous) / speed, MAX_REPLAY_GAP_S))
+            if session.stopped:
+                break
             previous = seg.t_start
             session.add_segment(seg)
             if summarizer:

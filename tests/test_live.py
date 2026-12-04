@@ -221,3 +221,61 @@ def test_failed_refresh_does_not_swallow_the_final_summary(db):
         "notice",
         "summary",
     ]
+
+
+# ------------------------------------------------------------- security audit F09
+
+
+def test_stopping_a_replay_ends_it_without_waiting_out_the_pause(db):
+    """A stopped replay used to sleep out its pause (up to MAX_REPLAY_GAP_S per segment)
+    and keep its thread and hub slot meanwhile."""
+    import time
+
+    path, mid = db
+    session = start_replay(LiveHub(), path, mid, speed=0.5, summarizer_factory=None)
+    session.events_after(1, timeout=5)  # the first segment is out, a long pause follows
+    started = time.monotonic()
+    session.stop()
+    wait_ended(session)
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_full_hub_replaces_the_owners_session_instead_of_failing():
+    """Starting a replay stops the visitor's previous one; that must not happen before the
+    hub is known to have room, or the visitor loses the old session and gets no new one."""
+    from meeting_copilot import live
+
+    hub = LiveHub(one_per_owner=True)
+    others = [hub.create(str(i), "replay", owner=f"o{i}") for i in range(live.MAX_SESSIONS - 1)]
+    mine = hub.create("mine", "replay", owner="alice")
+    new = hub.create("new", "replay", owner="alice")
+    assert mine.stopped and new.running
+    assert not any(s.stopped for s in others)
+
+
+def test_running_sessions_are_capped_per_address():
+    from meeting_copilot.live import LiveError
+
+    hub = LiveHub(one_per_owner=True, per_address=2)
+    mine = hub.create("mine", "replay", owner="alice", address="10.0.0.2")
+    for visitor_id in ("v1", "v2"):  # made-up visitor ids, one address
+        hub.create(visitor_id, "replay", owner=visitor_id, address="10.0.0.1")
+    with pytest.raises(LiveError) as refused:
+        hub.create("third", "replay", owner="alice", address="10.0.0.1")
+    assert refused.value.per_address
+    assert mine.running  # a refused start leaves the visitor's own session alone
+    hub.create("v1 again", "replay", owner="v1", address="10.0.0.1")  # replaces v1's own
+    other = hub.create("elsewhere", "replay", owner="bob", address="10.0.0.3")
+    assert other.running
+
+
+def test_a_hub_full_of_running_sessions_refuses_as_busy():
+    from meeting_copilot import live
+    from meeting_copilot.live import LiveError
+
+    hub = LiveHub(one_per_owner=True, per_address=2)
+    for i in range(live.MAX_SESSIONS):
+        hub.create(str(i), "replay", owner=f"o{i}", address=f"10.0.0.{i}")
+    with pytest.raises(LiveError) as refused:
+        hub.create("extra", "replay", owner="x", address="10.0.1.1")
+    assert not refused.value.per_address

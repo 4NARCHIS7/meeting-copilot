@@ -112,6 +112,11 @@ class Settings(BaseSettings):
     demo_max_streams: int = Field(default=20, ge=1, le=200)  # open SSE streams, all visitors
     demo_max_documents: int = Field(default=5, ge=0, le=100)  # per visitor
     demo_max_chunks: int = Field(default=300, ge=1, le=10_000)  # per visitor: CPU for embeddings
+    # Documents per IP address and day: without a cookie every request is a new visitor,
+    # so per-visitor limits alone would let one address fill the disk sandbox by sandbox.
+    demo_uploads_per_day: int = Field(default=20, ge=0, le=1000)
+    # Search fragments of all visitors together: bounds the database and the vectors in RAM.
+    demo_max_total_chunks: int = Field(default=10_000, ge=1, le=1_000_000)
     # Audio upload in the demo: off, speech-to-text on the server would cost money / CPU.
     demo_audio_upload: bool = False
 

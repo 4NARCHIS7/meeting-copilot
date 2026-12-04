@@ -4,9 +4,10 @@
 # real client address for its rate limits.
 
 {$SITE_ADDRESS} {
-	# Documents in the demo are at most a few MB (MC_MAX_DOCUMENT_MB): refuse more at the door.
+	# Documents in the demo are at most 2 MB (MC_MAX_DOCUMENT_MB) plus the form around them:
+	# refuse more at the door, before the app spends /tmp or a thread on it.
 	request_body {
-		max_size 5MB
+		max_size 3MB
 	}
 
 	header {

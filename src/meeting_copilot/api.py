@@ -28,7 +28,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -43,7 +43,7 @@ from meeting_copilot import __version__
 from meeting_copilot.config import Mode, Settings
 from meeting_copilot.db import connect, open_db, read_snapshot, schema_version
 from meeting_copilot.demo import cache
-from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_question
+from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_quota
 from meeting_copilot.demo.sandbox import (
     COOKIE,
     Sweeper,
@@ -59,12 +59,15 @@ from meeting_copilot.kb.search import SearchHit, VectorIndex
 from meeting_copilot.kb.store import (
     SUPPORTED_SUFFIXES,
     KnowledgeBaseError,
+    PreparedDocument,
     QuotaError,
-    ingest_document,
+    prepare_document,
     reindex_meeting,
+    store_document,
     stored_embedding_model,
 )
 from meeting_copilot.live import (
+    LiveError,
     LiveHub,
     LiveSession,
     RollingSummarizer,
@@ -112,8 +115,17 @@ SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 VISITOR_COOKIE_DAYS = 7  # the id lives longer than the data; each upload expires on its own
 IP_QUESTION_FACTOR = 3  # one address may ask for several visitors (an office behind NAT)
 INGEST_WAIT_S = 60.0  # demo: one document is embedded at a time, the others wait this long
+# Demo: uploads saved, parsed and indexed at once. Each holds a worker thread, space in /tmp
+# and CPU; the next ones wait UPLOAD_WAIT_S for a slot and then get 503, so a flood of
+# uploads can neither fill the disk nor take every thread (health checks included).
+UPLOAD_SLOTS = 2
+UPLOAD_WAIT_S = 3.0
+LIVE_PER_IP = 2  # demo: running replays per address (an office behind NAT: two visitors)
 READ_ONLY = "Это демо-архив, он только для чтения. Свои файлы можно загрузить в «Базе знаний»."
 MEETINGS_FULL = "Лимит песочницы: встреч загружено максимум"
+DEMO_FULL = "Демо сейчас заполнено чужими файлами, попробуйте через несколько часов"
+UPLOADS_USED = "Лимит загрузок с вашего адреса на сегодня исчерпан"
+UPLOADS_BUSY = "Сервер занят другими загрузками, попробуйте через минуту"
 
 
 class AskBody(BaseModel):
@@ -197,13 +209,15 @@ def create_app(
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
     demo = settings.mode is Mode.DEMO
     models = _Models(settings, embedder, llm, stt)
-    hub = LiveHub(one_per_owner=demo)
+    hub = LiveHub(one_per_owner=demo, per_address=LIVE_PER_IP if demo else None)
     jobs = JobQueue()
     rate = RateLimiter(settings.demo_requests_per_minute)
     streams = StreamLimiter(settings.demo_max_streams)
     ingest_lock = threading.Lock()
+    upload_slots = threading.BoundedSemaphore(UPLOAD_SLOTS)
     secret = settings.demo_secret.get_secret_value() if demo and settings.demo_secret else ""
     app.state.hub, app.state.jobs, app.state.streams = hub, jobs, streams  # for tests
+    app.state.ingest_lock, app.state.upload_slots = ingest_lock, upload_slots
     open_db(settings.db_path).close()  # create / migrate once at start-up, not per request
     if demo:
         app.state.sweeper = Sweeper(settings.db_path, settings.demo_sandbox_ttl_hours).start()
@@ -266,6 +280,29 @@ def create_app(
         # generator to the garbage collector): see ``streaming``.
         return ClosingStreamingResponse(body, media_type="text/event-stream", headers=SSE_HEADERS)
 
+    @contextmanager
+    def upload_slot(request: Request) -> Iterator[None]:
+        """Demo: one of UPLOAD_SLOTS uploads in progress (503 when none frees up soon), and
+        one more of the address's daily uploads (429 when they are used up)."""
+        if not demo:
+            yield
+            return
+        if not upload_slots.acquire(timeout=UPLOAD_WAIT_S):
+            raise HTTPException(503, UPLOADS_BUSY, headers={"Retry-After": "30"})
+        try:
+            with db() as conn:
+                quota = (f"up:{client_ip(request)}", settings.demo_uploads_per_day)
+                if not take_quota(conn, [quota]):
+                    raise HTTPException(429, UPLOADS_USED)
+            yield
+        finally:
+            upload_slots.release()
+
+    def visitors_chunks(conn) -> int:
+        """Search chunks in all visitors' sandboxes together (the archive not counted)."""
+        query = "SELECT COUNT(*) FROM chunks WHERE workspace != ?"
+        return conn.execute(query, (SHARED,)).fetchone()[0]
+
     # ------------------------------------------------------------------ protection
 
     @app.middleware("http")
@@ -317,7 +354,10 @@ def create_app(
         return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/healthz")
-    def healthz() -> dict[str, object]:
+    async def healthz() -> dict[str, object]:
+        # On the event loop, not in the thread pool: when uploads or streams hold every
+        # worker thread the container must still look alive (one quick read, WAL never
+        # makes a reader wait for a writer).
         with db() as conn:
             version = schema_version(conn)
         return {
@@ -479,11 +519,14 @@ def create_app(
         uploads = settings.data_dir / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         stored = uploads / f"{uuid.uuid4().hex}{suffix}"
-        try:
-            _save_limited(file, stored, settings.max_audio_mb * 2**20)
-        except HTTPException:
-            stored.unlink(missing_ok=True)
-            raise
+        with upload_slot(request):
+            try:
+                _save_limited(file, stored, settings.max_audio_mb * 2**20)
+            except HTTPException:
+                stored.unlink(missing_ok=True)
+                raise
+            finally:
+                file.file.close()  # the request's own copy: free its space in /tmp now
         meeting_title = title.strip() or Path(name).stem
 
         def work(job: Job) -> dict[str, Any]:
@@ -502,6 +545,8 @@ def create_app(
                 with ingest_lock if demo else nullcontext(), db() as conn:
                     if demo and meetings_full(conn, scope.own):
                         raise ValueError(MEETINGS_FULL)  # the job's message
+                    if demo and visitors_chunks(conn) >= settings.demo_max_total_chunks:
+                        raise ValueError(DEMO_FULL)
                     meeting_id = save_meeting(
                         conn,
                         title=meeting_title,
@@ -541,10 +586,15 @@ def create_app(
             "editable": scope.can_change(row["workspace"]),
         }
 
-    def sandbox_room(conn, workspace: str) -> int:
-        """Demo: how many search chunks the sandbox's next document may have. 429 when
-        the sandbox already holds its maximum number of documents."""
-        docs, chunks = conn.execute(
+    def sandbox_room(conn, workspace: str) -> tuple[int, bool]:
+        """Demo: how many search chunks the sandbox's next document may have, and whether
+        that is the demo's limit (all visitors together) rather than the sandbox's.
+
+        429 when the sandbox already holds its maximum number of documents, 503 when the
+        visitors' sandboxes together hold the demo's maximum of chunks: the database (and
+        each chunk is capped in length) cannot grow without bound however many visitor
+        ids one client makes up."""
+        docs, own = conn.execute(
             "SELECT (SELECT COUNT(*) FROM documents WHERE workspace = ?),"
             " (SELECT COUNT(*) FROM chunks WHERE workspace = ?)",
             (workspace, workspace),
@@ -553,7 +603,12 @@ def create_app(
             raise HTTPException(
                 429, f"Лимит песочницы: не больше {settings.demo_max_documents} документов"
             )
-        return settings.demo_max_chunks - chunks
+        everybody = visitors_chunks(conn)
+        if everybody >= settings.demo_max_total_chunks:
+            raise HTTPException(503, DEMO_FULL)
+        own_room = settings.demo_max_chunks - own
+        demo_room = settings.demo_max_total_chunks - everybody
+        return min(own_room, demo_room), demo_room < own_room
 
     @app.get("/api/documents")
     def list_documents(request: Request) -> dict[str, Any]:
@@ -589,6 +644,20 @@ def create_app(
             ).fetchall()
         return {"document": document_payload(doc, scope), "chunks": [dict(c) for c in chunks]}
 
+    def read_document(file: UploadFile, name: str, max_bytes: int) -> PreparedDocument:
+        """Save, parse and chunk an uploaded document. Needs no lock: several uploads may
+        do this at once, only storing them takes turns."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "upload"
+            try:
+                _save_limited(file, path, max_bytes)
+            finally:
+                file.file.close()  # the request's own copy: free its space in /tmp now
+            try:
+                return prepare_document(path, max_bytes=max_bytes, name=name)
+            except KnowledgeBaseError as exc:
+                raise HTTPException(422, str(exc)) from None
+
     @app.post("/api/documents")
     def upload_document(request: Request, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         scope = scope_of(request)
@@ -598,27 +667,25 @@ def create_app(
         if demo:  # early answer for a full sandbox, before reading the body and waiting
             with db() as conn:
                 sandbox_room(conn, scope.own)
-        max_bytes = settings.max_document_mb * 2**20
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "upload"
-            _save_limited(file, path, max_bytes)
-            # Demo: embeddings take the CPU, so documents are indexed one at a time. The
+        with upload_slot(request):
+            doc = read_document(file, name, settings.max_document_mb * 2**20)
+            # Demo: embeddings take the CPU, so documents are stored one at a time. The
             # lock also makes "check the sandbox limits, then add" one step: a visitor's
             # parallel uploads cannot all pass the check before any of them is added.
             if demo and not ingest_lock.acquire(timeout=INGEST_WAIT_S):
                 raise HTTPException(503, "Сервер занят индексацией, попробуйте через минуту")
+            demo_limit = False
             try:
                 with db() as conn:
-                    result = ingest_document(
-                        conn,
-                        models.embedder(),
-                        path,
-                        max_bytes=max_bytes,
-                        name=name,
-                        workspace=scope.own,
-                        max_chunks=sandbox_room(conn, scope.own) if demo else None,
+                    room = None
+                    if demo:
+                        room, demo_limit = sandbox_room(conn, scope.own)
+                    result = store_document(
+                        conn, models.embedder(), doc, workspace=scope.own, max_chunks=room
                     )
             except QuotaError:
+                if demo_limit:
+                    raise HTTPException(503, DEMO_FULL) from None
                 raise HTTPException(
                     413,
                     f"Лимит песочницы: документ не помещается в {settings.demo_max_chunks}"
@@ -685,7 +752,7 @@ def create_app(
                 return
             try:
                 with db() as conn:
-                    if demo and not take_question(
+                    if demo and not take_quota(
                         conn,
                         [
                             (f"v:{scope.own}", settings.demo_questions_per_day),
@@ -755,12 +822,21 @@ def create_app(
                 summarizer_factory=summarizer if body.summarize else None,
                 owner=scope.own,
                 workspace=meeting["workspace"],
-                **({"sleep": replay_sleep} if replay_sleep else {}),
+                address=client_ip(request) if demo else None,
+                sleep=replay_sleep,
             )
         except KeyError:
             raise HTTPException(404, "Встреча не найдена") from None
-        except RuntimeError as exc:
-            raise HTTPException(429, str(exc)) from None
+        except LiveError as exc:
+            if exc.per_address:
+                raise HTTPException(
+                    429,
+                    f"С вашего адреса уже идут {LIVE_PER_IP} воспроизведения:"
+                    " остановите одно из них",
+                ) from None
+            raise HTTPException(
+                503, "Сервер занят другими live-сессиями, попробуйте через минуту"
+            ) from None
         return {"session": session.info()}
 
     @app.post("/api/live/{session_id}/stop")

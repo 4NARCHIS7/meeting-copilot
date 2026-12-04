@@ -3,7 +3,8 @@
 * ``RateLimiter``   - changing requests per IP and minute (sliding window, in memory);
 * ``StreamLimiter`` - open Server-Sent-Event streams, in total and per IP. Every open stream
   holds a worker thread, so the cap keeps a few slow readers from starving everybody else;
-* ``take_question`` - daily question quotas per visitor and per IP, in SQLite, atomic.
+* ``take_quota``    - daily quotas (questions per visitor and IP, uploads per IP), in SQLite,
+  atomic.
 
 In-memory limits assume one server process (the demo runs a single uvicorn worker).
 """
@@ -114,8 +115,8 @@ def _today() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
-def take_question(conn: sqlite3.Connection, quotas: list[tuple[str, int]]) -> bool:
-    """Count one question against every ``(key, daily limit)``; all or nothing.
+def take_quota(conn: sqlite3.Connection, quotas: list[tuple[str, int]]) -> bool:
+    """Count one use against every ``(key, daily limit)``; all or nothing.
 
     False (and nothing counted) when any of the quotas is used up. Atomic under parallel
     requests: the check and the increment run in one BEGIN IMMEDIATE transaction.
