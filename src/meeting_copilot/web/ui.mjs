@@ -34,7 +34,7 @@ export function Speaker({ segment }) {
 
 export function SegmentLine({ segment, highlight, onRef }) {
   return html`
-    <li class=${`segment ${highlight ? "highlight" : ""}`} ref=${onRef}>
+    <li class=${`segment ${highlight ? "highlight" : ""} ${segment.final === false ? "draft" : ""}`} ref=${onRef}>
       <span class="ts">${formatTime(segment.t_start)}</span>
       <${Speaker} segment=${segment} />
       <span class="text">${segment.text}</span>

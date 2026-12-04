@@ -136,6 +136,8 @@ def test_a_call_from_the_agent_is_saved_as_a_live_meeting(isolated_env):
     assert session.state == "ended" and session.meeting_id == saved["meeting_id"]
     kinds = [(e.type, e.data.get("source") or e.data.get("state")) for e in session.events]
     assert kinds[0] == ("status", "agent") and kinds[-1] == ("status", "ended")
+    # The Live screen links the finished call to its meeting.
+    assert session.events[-1].data == {"state": "ended", "meeting_id": saved["meeting_id"]}
     # Only text was kept: no audio file anywhere in the data folder.
     assert not [p for p in settings.data_dir.rglob("*") if p.suffix in {".wav", ".pcm", ".raw"}]
     assert app.state.agent_call is not None and not app.state.agent_call.session.running

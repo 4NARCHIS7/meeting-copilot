@@ -87,11 +87,11 @@ class AgentCall:
         """The last phrases, the final summary, then the meeting is saved and the session
         ends. Returns the agent's "saved" message. Nothing here may be skipped: it also
         runs when the agent vanished mid-call."""
+        meeting_id = None
         try:
             segments = self.capture.finish()
             if self.summarizer is not None:
                 self.summarizer.finish(final=True)
-            meeting_id = None
             if segments:
                 conn = connect(db_path, check_same_thread=False)
                 try:
@@ -133,4 +133,5 @@ class AgentCall:
                 "stats": self.capture.stats.summary(),
             }
         finally:
-            self.session.end()
+            # The Live screen links to the saved meeting.
+            self.session.end(**({"meeting_id": meeting_id} if meeting_id else {}))

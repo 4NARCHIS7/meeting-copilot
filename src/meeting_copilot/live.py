@@ -133,9 +133,10 @@ class LiveSession:
             index = next(i for i, s in enumerate(self.segments) if s is old)
             del self.segments[index]
 
-    def end(self) -> None:
+    def end(self, **extra: Any) -> None:
+        """The last event. ``extra``: e.g. the meeting a recorded call was saved as."""
         if self.state != "ended":
-            self.publish("status", {"state": "ended"})
+            self.publish("status", {"state": "ended", **extra})
 
     def stop(self) -> None:
         self._stop.set()

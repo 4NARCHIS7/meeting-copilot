@@ -1,6 +1,6 @@
 // Live screen: transcript as it is spoken, rolling summary and questions about the meeting.
-// Fed by a live session over Server-Sent Events (docs/live-protocol.md). Today the source is
-// a replay of a stored meeting; the Mac capture agent will feed the very same events.
+// Fed by a live session over Server-Sent Events (docs/live-protocol.md): a replay of a
+// stored meeting, or a call recorded by the Mac agent. A call opens here by itself.
 
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { getJSON, send } from "./api.mjs";
@@ -8,6 +8,17 @@ import { AskPanel } from "./ask.mjs";
 import { Empty, ErrorBox, SegmentLine, SummaryView, html } from "./ui.mjs";
 
 const SPEEDS = [1, 5, 20];
+const AGENT_POLL_MS = 3000; // how often the screen looks for a call from the Mac agent
+
+// A segment event: the same id replaces the earlier version (draft -> final); a final with
+// no text takes the line back (an echo, or a draft that came out empty). Two channels may
+// finish out of order, so lines are kept in the order they were spoken.
+export function applySegment(all, seg) {
+  const rest = all.filter((s) => s.id !== seg.id);
+  if (seg.final && !seg.text) return rest;
+  const at = rest.findIndex((s) => s.t_start > seg.t_start);
+  return at < 0 ? [...rest, seg] : [...rest.slice(0, at), seg, ...rest.slice(at)];
+}
 
 export function LivePage({ demo }) {
   const [meetings, setMeetings] = useState([]);
@@ -17,6 +28,8 @@ export function LivePage({ demo }) {
   const [session, setSession] = useState(() => sessionStorage.getItem("liveSession"));
   const [title, setTitle] = useState("");
   const [state, setState] = useState("idle");
+  const [source, setSource] = useState(null);
+  const [savedId, setSavedId] = useState(null);
   const [segments, setSegments] = useState([]);
   const [summary, setSummary] = useState(null);
   const [notices, setNotices] = useState([]);
@@ -24,6 +37,8 @@ export function LivePage({ demo }) {
   const refs = useRef(new Map());
   const list = useRef(null);
   const follow = useRef(true);
+  const current = useRef(session);
+  current.current = session;
 
   useEffect(() => {
     getJSON("/api/meetings")
@@ -34,28 +49,54 @@ export function LivePage({ demo }) {
       .catch(setError);
   }, []);
 
+  function attach(info) {
+    sessionStorage.setItem("liveSession", info.id);
+    setTitle(info.title);
+    setState("live");
+    setSession(info.id);
+  }
+
+  // Local mode: a call the Mac agent is recording opens here without a click.
+  useEffect(() => {
+    if (demo) return undefined;
+    let gone = false;
+    async function look() {
+      try {
+        const { sessions } = await getJSON("/api/live");
+        const call = sessions.find((s) => s.source === "agent" && s.state === "live");
+        if (!gone && call && call.id !== current.current) attach(call);
+      } catch {
+        // the server may be restarting: the next look tries again
+      }
+    }
+    look();
+    const timer = setInterval(look, AGENT_POLL_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [demo]);
+
   // One EventSource per session; it reconnects by itself and resumes after the last id.
   useEffect(() => {
     if (!session) return undefined;
     setSegments([]);
     setSummary(null);
     setNotices([]);
+    setSource(null);
+    setSavedId(null);
     const source = new EventSource(`/api/live/${session}/events`);
     source.addEventListener("status", (e) => {
       const data = JSON.parse(e.data);
       setState(data.state);
       if (data.title) setTitle(data.title);
+      if (data.source) setSource(data.source);
+      if (data.meeting_id) setSavedId(data.meeting_id);
       if (data.state === "ended") source.close();
     });
     source.addEventListener("segment", (e) => {
       const seg = JSON.parse(e.data);
-      setSegments((all) => {
-        const i = all.findIndex((s) => s.id === seg.id); // same id replaces (partial -> final)
-        if (i < 0) return [...all, seg];
-        const copy = all.slice();
-        copy[i] = seg;
-        return copy;
-      });
+      setSegments((all) => applySegment(all, seg));
     });
     source.addEventListener("summary", (e) => setSummary(JSON.parse(e.data)));
     source.addEventListener("notice", (e) => setNotices((n) => [...n.slice(-4), JSON.parse(e.data)]));
@@ -89,10 +130,7 @@ export function LivePage({ demo }) {
         speed,
         summarize,
       });
-      sessionStorage.setItem("liveSession", info.id);
-      setTitle(info.title);
-      setState("live");
-      setSession(info.id);
+      attach(info);
     } catch (exc) {
       setError(exc);
     }
@@ -134,12 +172,17 @@ export function LivePage({ demo }) {
         <button type="button" disabled=${!meetingId || state === "live"} onClick=${start}>Запустить</button>
         <button type="button" class="secondary" disabled=${state !== "live"} onClick=${stop}>Остановить</button>
         <span class=${`state state-${state}`}>${{ idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state}</span>
+        ${source === "agent" ? html`<span class="badge">звонок с Mac</span>` : null}
+        ${!demo ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится агент
+          (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>` : null}
       </section>
       <${ErrorBox} error=${error} />
       ${!meetings.length ? html`<${Empty}>В архиве нет встреч: загрузите аудио или импортируйте транскрипт на вкладке «База знаний».</${Empty}>` : null}
       <div class="live-grid">
         <section class="panel transcript">
           <h3>${title || "Транскрипт"}</h3>
+          ${savedId ? html`<p class="muted">Звонок сохранён в архив: <a
+            href=${`#/archive/${savedId}`}>открыть встречу</a></p>` : null}
           <ol class="segments" ref=${list}
             onScroll=${(e) => {
               const box = e.currentTarget;
