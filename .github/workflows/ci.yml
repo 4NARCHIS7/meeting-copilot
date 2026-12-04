@@ -1,0 +1,53 @@
+# Lint, tests and the package build on every push to main and every pull request.
+# pytest's addopts already deselect the mlx and models markers and block the network, so
+# nothing is downloaded beyond the locked dependencies (the mlx extra is not installed).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash  # -eo pipefail
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install the locked dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run --frozen ruff check .
+
+      - name: Format
+        run: uv run --frozen ruff format --check .
+
+      - name: Tests
+        run: uv run --frozen pytest
+
+      - name: Build the package (no warnings allowed)
+        run: |
+          uv build 2>&1 | tee build.log
+          if grep -qi "warning" build.log; then
+            echo "::error::uv build printed a warning"
+            exit 1
+          fi

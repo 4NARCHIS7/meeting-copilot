@@ -1,5 +1,7 @@
 # Meeting Copilot
 
+[![CI](https://github.com/4NARCHIS7/meeting-copilot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/4NARCHIS7/meeting-copilot/actions/workflows/ci.yml)
+
 A meeting assistant for work calls: captures your microphone and the call's system audio on
 a Mac, shows a live transcript split into **Me / Them**, keeps a rolling summary and answers
 questions over past meetings and uploaded documents, always citing the source and timestamp.
@@ -171,3 +173,7 @@ question ─▶ hybrid search (top 6) ─▶ gate: nothing relevant? budget? ─
 
 - Speech-to-text: [bench/README.md](bench/README.md)
 - Search: [bench/kb/README.md](bench/kb/README.md)
+
+## License
+
+[MIT](LICENSE)
