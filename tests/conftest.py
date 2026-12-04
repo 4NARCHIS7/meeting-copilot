@@ -60,3 +60,15 @@ def glossary_file(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+@pytest.fixture
+def no_anthropic_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Nothing the Anthropic SDK could find: no key or token in the environment, no
+    profile on disk (an empty home directory)."""
+    for key in list(os.environ):
+        if key.startswith("ANTHROPIC_") and key != "ANTHROPIC_BASE_URL":
+            monkeypatch.delenv(key)
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))

@@ -94,7 +94,8 @@ def test_worst_case_cost_is_an_upper_bound():
     assert worst_case_cost(20, None, top_k=6, max_output=800) is None
 
 
-def test_cli_paid_eval_needs_explicit_consent(capsys):
+def test_cli_paid_eval_needs_explicit_consent(capsys, monkeypatch):
+    monkeypatch.setenv("MC_CLAUDE_API_KEY", "test-key")  # a key is there, consent is not
     assert main(["rag-eval", "--provider", "claude", "--corpus", str(CORPUS)]) == 2
     out = capsys.readouterr().out
     assert "paid API" in out and "Nothing was sent" in out

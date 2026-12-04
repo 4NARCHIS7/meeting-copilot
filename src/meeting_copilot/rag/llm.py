@@ -138,12 +138,18 @@ def create_llm(settings: Settings) -> LLMProvider:
     if name is LLMProviderName.CLAUDE:
         from meeting_copilot.rag.providers.claude import ClaudeLLM
 
-        return ClaudeLLM(
+        claude = ClaudeLLM(
             model=settings.llm_model or CLAUDE_DEFAULT_MODEL,
             api_key=key,
             timeout_s=settings.llm_timeout_s,
             max_retries=settings.llm_max_retries,
         )
+        if not claude.has_credentials:  # like the other providers: fail here, not mid-answer
+            raise LLMError(
+                "No Claude key: put MC_CLAUDE_API_KEY=... into .env"
+                " (or set ANTHROPIC_API_KEY, or log in with `ant auth login`)"
+            )
+        return claude
     from meeting_copilot.rag.providers.openai_compat import OpenAICompatibleLLM
 
     if name is LLMProviderName.GEMINI:

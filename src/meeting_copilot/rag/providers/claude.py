@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import anthropic
+import httpx2
 
 from meeting_copilot.rag.llm import (
     CitationDelta,
@@ -80,6 +81,13 @@ class ClaudeLLM:
             max_retries=max_retries,  # SDK backs off itself
         )
 
+    @property
+    def has_credentials(self) -> bool:
+        """A key, a token or a profile was found. Without one the SDK fails only when a
+        request is sent, with a TypeError rather than an API error."""
+        c = self._client
+        return bool(c.api_key or c.auth_token or c.credentials is not None)
+
     def stream(self, request: LLMRequest) -> Iterator[LLMEvent]:
         options = dict(_MODEL_OPTIONS.get(self.model, {}))
         fallbacks = options.pop("fallbacks", None)
@@ -127,6 +135,21 @@ class ClaudeLLM:
             raise LLMError(f"Claude API error {exc.status_code}: {exc.message}") from exc
         except anthropic.APIConnectionError as exc:
             raise LLMError("Claude: cannot reach the API") from exc
+        except anthropic.APIError as exc:  # e.g. a response that does not parse
+            raise LLMError(f"Claude: {type(exc).__name__}") from exc
+        # Failures the SDK does not turn into its own errors. Everything else that leaves
+        # stream() is an LLMError, so the answer ends with an error event and the budget
+        # reservation is settled, instead of the response breaking off mid-stream.
+        except httpx2.HTTPError as exc:  # the connection broke while the answer streamed
+            raise LLMError("Claude: the connection broke off mid-answer") from exc
+        except AssertionError as exc:  # get_final_message(): the stream had no message
+            raise LLMError("Claude: the answer stream ended before the message") from exc
+        except TypeError as exc:
+            if "authentication method" not in str(exc):
+                raise  # a bug, not a provider failure
+            raise LLMError(
+                "Claude: no API key (set MC_CLAUDE_API_KEY or ANTHROPIC_API_KEY)"
+            ) from exc
         u = final.usage
         yield Finished(
             Usage(

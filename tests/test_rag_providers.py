@@ -185,6 +185,56 @@ def test_claude_http_errors_become_llm_errors(status, message):
         list(claude_with(handler).stream(REQUEST))
 
 
+# Security audit F10: whatever goes wrong, stream() raises LLMError, so the answer ends
+# with an error event and settles its budget reservation instead of breaking off.
+
+
+def test_claude_connection_broken_mid_answer_is_an_llm_error():
+    def handler(request):
+        def body():
+            yield _sse(CLAUDE_STREAM[:3])  # message_start, a block, "Релиз "
+            raise httpx2.ReadError("connection reset by peer")
+
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+    received = []
+    with pytest.raises(LLMError, match="broke off"):
+        for event in claude_with(handler).stream(REQUEST):
+            received.append(event)
+    assert received == [TextDelta("Релиз ", block=0)]
+
+
+def test_claude_stream_without_a_message_is_an_llm_error():
+    def handler(request):
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=b"")
+
+    with pytest.raises(LLMError, match="ended before"):
+        list(claude_with(handler).stream(REQUEST))
+
+
+def test_claude_without_any_credentials_is_an_llm_error(no_anthropic_credentials):
+    sent = []
+    client = anthropic.Anthropic(
+        max_retries=0,
+        http_client=anthropic.DefaultHttpxClient(
+            transport=httpx2.MockTransport(lambda request: sent.append(request))
+        ),
+    )
+    llm = ClaudeLLM(model="claude-haiku-5-5", api_key=None, timeout_s=5, client=client)
+    assert not llm.has_credentials
+    with pytest.raises(LLMError, match="no API key"):
+        list(llm.stream(REQUEST))
+    assert sent == []
+
+
+def test_create_llm_refuses_claude_without_credentials(monkeypatch, no_anthropic_credentials):
+    monkeypatch.setenv("MC_LLM_PROVIDER", "claude")
+    with pytest.raises(LLMError, match="MC_CLAUDE_API_KEY"):
+        create_llm(load_settings())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")  # the SDK's own variable counts
+    assert create_llm(load_settings()).has_credentials
+
+
 # -------------------------------------------------------------- OpenAI-compatible
 
 
@@ -283,6 +333,7 @@ def test_think_filter_handles_split_tags():
 
 def test_create_llm_defaults_and_requirements(monkeypatch):
     monkeypatch.setenv("MC_LLM_PROVIDER", "claude")
+    monkeypatch.setenv("MC_CLAUDE_API_KEY", "test-key")
     llm = create_llm(load_settings())
     assert (llm.provider, llm.model, llm.native_citations) == ("claude", "claude-haiku-5-5", True)
 

@@ -135,3 +135,14 @@ def test_demo_without_a_key_stops_before_serving(monkeypatch, no_server, capsys)
     monkeypatch.delenv("MC_OPENROUTER_API_KEY")
     assert main(["serve"]) == 1
     assert "MC_OPENROUTER_API_KEY" in capsys.readouterr().err and no_server == []
+
+
+def test_demo_with_claude_and_no_key_stops_before_serving(
+    monkeypatch, no_server, capsys, no_anthropic_credentials
+):
+    """Security audit F10: Claude used to start without a key and fail on every question."""
+    for key, value in DEMO_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MC_LLM_PROVIDER", "claude")
+    assert main(["serve"]) == 1
+    assert "MC_CLAUDE_API_KEY" in capsys.readouterr().err and no_server == []
