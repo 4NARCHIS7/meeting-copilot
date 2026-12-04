@@ -76,10 +76,15 @@ curl -fsS "https://$(grep SITE_ADDRESS deploy/caddy.env | cut -d= -f2)/healthz"
 ```bash
 docker compose logs -f app                       # logs (no question or answer text)
 docker compose exec app mc usage                 # model calls and spending today
-git pull && docker compose up -d --build         # update to the latest main
+git pull && docker compose up -d --build --wait  # update to the latest main...
+docker image prune -f && docker builder prune -f --max-used-space 2GB  # ...then free the disk
 docker compose run --rm app mc seed-demo --yes   # after changing the corpus or examples
 ```
 
+- **Disk:** every update leaves the previous image and some build cache behind, and on a
+  small disk they add up. The prune line removes the old image and trims the build cache
+  to 2 GB. The cache keeps the most recently used layers (the dependencies and the e5
+  model), so the next update again rebuilds only the code.
 - **Budget:** `MC_LLM_DAILY_BUDGET_USD` in `deploy/app.env` is a hard cap per UTC day.
   After changing it, run `docker compose up -d` to restart the app.
 - **Visitors' data:** deleted automatically 24 hours after upload. The archive is rebuilt

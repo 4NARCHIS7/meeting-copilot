@@ -34,6 +34,9 @@ class Embedder(Protocol):
 E5_SMALL_REPO = "intfloat/multilingual-e5-small"
 # Pinned: a silently updated model would change every vector without anyone noticing.
 E5_SMALL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+# The two files the ONNX embedder reads; the Docker image bakes in exactly these.
+E5_MODEL_FILE = "onnx/model.onnx"
+E5_TOKENIZER_FILE = "onnx/tokenizer.json"
 
 
 class E5OnnxEmbedder:
@@ -69,8 +72,8 @@ class E5OnnxEmbedder:
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        model_path = hf_hub_download(self.repo, "onnx/model.onnx", revision=self.revision)
-        tokenizer_path = hf_hub_download(self.repo, "onnx/tokenizer.json", revision=self.revision)
+        model_path = hf_hub_download(self.repo, E5_MODEL_FILE, revision=self.revision)
+        tokenizer_path = hf_hub_download(self.repo, E5_TOKENIZER_FILE, revision=self.revision)
         tokenizer = Tokenizer.from_file(tokenizer_path)
         tokenizer.enable_truncation(max_length=self.max_tokens)
         pad_id = tokenizer.token_to_id("<pad>")

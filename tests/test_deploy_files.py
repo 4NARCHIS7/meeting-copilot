@@ -6,19 +6,39 @@ buffered, every MC_* name a real setting.
 """
 
 import re
+import tomllib
 from pathlib import Path
 
 from meeting_copilot.config import allowed_env_names
+from meeting_copilot.kb.embeddings import (
+    E5_MODEL_FILE,
+    E5_SMALL_REPO,
+    E5_SMALL_REVISION,
+    E5_TOKENIZER_FILE,
+)
 
 ROOT = Path(__file__).parents[1]
 DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 COMPOSE = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 CADDYFILE = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+DEPLOY_DOC = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
 
 
 def mc_names(text: str) -> set[str]:
     return set(re.findall(r"\b(MC_[A-Z0-9_]+)\b", text))
+
+
+def stage(name: str) -> str:
+    """One named build stage of the Dockerfile, up to the next FROM, with every instruction
+    on one line (backslash continuations joined)."""
+    match = re.search(rf"^FROM \S+ AS {name}\n(.*?)(?=^FROM )", DOCKERFILE, re.M | re.S)
+    assert match, name
+    return re.sub(r"\\\n\s*", " ", match.group(1))
+
+
+def runtime_stage() -> str:
+    return DOCKERFILE.split("\nFROM ${PYTHON_IMAGE}\n")[1]  # the final, unnamed stage
 
 
 def service(name: str) -> str:
@@ -54,7 +74,7 @@ def test_build_context_is_an_allowlist_without_secrets():
 
 
 def test_image_runs_unprivileged_offline_in_demo_mode():
-    runtime = DOCKERFILE.split("\nFROM ${PYTHON_IMAGE}\n")[1]  # the final stage
+    runtime = runtime_stage()
     assert re.search(r"^USER mc$", runtime, re.M)
     assert "HF_HUB_OFFLINE=1" in runtime  # the model is baked in, nothing is downloaded
     assert "MC_MODE=demo" in runtime
@@ -66,7 +86,54 @@ def test_image_runs_unprivileged_offline_in_demo_mode():
 
 def test_build_uses_the_lock_file_and_the_pinned_model():
     assert DOCKERFILE.count("uv sync --frozen --no-dev") == 2
-    assert "E5OnnxEmbedder().load()" in DOCKERFILE  # revision pinned in kb/embeddings.py
+    # the code loads the baked-in model with downloads off, or the build fails
+    assert re.search(r"^RUN HF_HUB_OFFLINE=1 .*E5OnnxEmbedder\(\)\.load\(\)", stage("build"), re.M)
+
+
+def test_baked_in_model_is_the_one_the_code_pins():
+    deps = stage("deps")
+    assert re.search(r"^ARG E5_REPO=(\S+)$", deps, re.M).group(1) == E5_SMALL_REPO
+    assert re.search(r"^ARG E5_REVISION=(\S+)$", deps, re.M).group(1) == E5_SMALL_REVISION
+    for name in (E5_MODEL_FILE, E5_TOKENIZER_FILE):
+        assert f'"{name}"' in deps, name
+
+
+def test_code_changes_rebuild_neither_dependencies_nor_the_model():
+    deps, build = stage("deps"), stage("build")
+    # deps sees only the lock files, so README.md or src/ changes leave its layers cached
+    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", deps, re.M) == ["pyproject.toml uv.lock"]
+    assert "--no-install-project" in deps and "hf_hub_download" in deps
+    assert re.search(r"^FROM deps AS build$", DOCKERFILE, re.M)
+    assert re.findall(r"^COPY (?!--from)(\S+)", build, re.M) == ["README.md", "src"]
+    # the runtime takes the dependencies and the model from deps and only the project's own
+    # files from build: a code update adds one small layer, not a new copy of the venv
+    assert re.findall(r"^COPY --from=(\S+) (\S+)", runtime_stage(), re.M) == [
+        ("deps", "/app/.venv"),
+        ("deps", "/opt/hf"),
+        ("build", "/project/"),
+    ]
+
+
+def test_runtime_gets_the_package_and_every_command():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    package = project["name"].replace("-", "_")
+    site = "app/.venv/lib/python3.*/site-packages"  # relative to /
+    copy = re.search(
+        r"^RUN mkdir /project && cd / && cp -a --parents (.+) /project$", stage("build"), re.M
+    )
+    assert set(copy.group(1).split()) == {
+        f"{site}/{package}",
+        f"{site}/{package}-*.dist-info",
+        *(f"app/.venv/bin/{script}" for script in project["scripts"]),
+    }
+    # the image checks itself: the package imports and the command runs
+    assert re.search(r"^RUN .*import meeting_copilot\.api.*mc --help", runtime_stage(), re.M)
+
+
+def test_update_instructions_free_the_disk():
+    update = re.search(r"^git pull && docker compose up -d --build.*\n(.*)$", DEPLOY_DOC, re.M)
+    assert "docker image prune -f" in update.group(1)  # the previous image
+    assert re.search(r"docker builder prune -f --max-used-space \d+GB", update.group(1))
 
 
 def test_app_container_is_locked_down_and_not_published():
