@@ -78,6 +78,7 @@ from meeting_copilot.rag.llm import LLMError, LLMProvider, create_llm
 from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.rag.summary import SummaryBudgetError, stored_summary, summarize_meeting
 from meeting_copilot.rag.usage import summary as usage_summary
+from meeting_copilot.streaming import ClosingStreamingResponse
 from meeting_copilot.stt import STTEngine, create_engine
 from meeting_copilot.transcripts import (
     CHANNEL_LABELS,
@@ -261,7 +262,9 @@ def create_app(
     def stream_response(body: Iterator[str], key: str | None) -> StreamingResponse:
         if key is not None:
             body = streams.guard(key, body)
-        return StreamingResponse(body, media_type="text/event-stream", headers=SSE_HEADERS)
+        # Closed as soon as the client goes away (Starlette's own iteration leaves a
+        # generator to the garbage collector): see ``streaming``.
+        return ClosingStreamingResponse(body, media_type="text/event-stream", headers=SSE_HEADERS)
 
     # ------------------------------------------------------------------ protection
 
