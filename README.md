@@ -5,7 +5,8 @@ a Mac, shows a live transcript split into **Me / Them**, keeps a rolling summary
 questions over past meetings and uploaded documents, always citing the source and timestamp.
 
 The web part (backend + database + UI) also runs as a public demo on an ordinary Linux server
-without a GPU.
+without a GPU: **[217-30-10-236.sslip.io](https://217-30-10-236.sslip.io/)** (a fictional
+archive; no sign-up).
 
 > Status: **stage 5 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
 > hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
@@ -47,6 +48,10 @@ Preact + htm without a build step, strict CSP, no HTML from the server is ever r
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
 
 ## Public demo
+
+**Live: [https://217-30-10-236.sslip.io/](https://217-30-10-236.sslip.io/)**. Open the
+fictional archive, click an example question (answered from the cache, free), replay a
+meeting on the Live tab or upload your own text file. Please do not upload private files.
 
 `MC_MODE=demo` turns the same app into a public demo, deployed with Docker and Caddy
 ([docs/deploy.md](docs/deploy.md)):
