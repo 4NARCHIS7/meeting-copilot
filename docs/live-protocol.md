@@ -1,15 +1,15 @@
 # Live protocol
 
 How the Live screen receives a meeting while it happens. One protocol for every source:
-the replay of a stored meeting (today) and the Mac capture agent (next stage). The UI
-cannot tell them apart.
+the replay of a stored meeting and a call recorded by the Mac capture agent (`agent/`).
+The UI cannot tell them apart.
 
 ## Sessions
 
 | Request | Purpose |
 |---|---|
 | `POST /api/live/replay` `{"meeting_id": 2, "speed": 5, "summarize": true}` | Start a replay; returns `{"session": {"id", "title", "state", ...}}` |
-| `GET /api/live` | Sessions of this server process, newest first |
+| `GET /api/live` | Sessions of this server process, newest first (`source`: `replay` / `agent`) |
 | `POST /api/live/{id}/stop` | Stop a session (it then ends) |
 | `GET /api/live/{id}/events` | The event stream (Server-Sent Events) |
 | `POST /api/ask` `{"question": "...", "live_session_id": "<id>"}` | A question that may cite the last minutes of this meeting |
@@ -33,18 +33,50 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 
 | Event | Data | Meaning |
 |---|---|---|
-| `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session |
-| `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`) |
+| `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session. An agent call's `ended` carries `meeting_id`, the meeting it was saved as |
+| `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
 | `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items) |
 | `notice` | `{"level": "warning", "message"}` | Something the user should know (summary failed, budget reached) |
 
 `channel` is `me` (microphone), `them` (system audio) or `mixed` (one-track recording).
 `speaker` is a name inside the channel when known (diarization, later), else `null`.
 
-## For the Mac agent (next stage)
+## The Mac agent's WebSocket
 
-The agent will create a session with `source: "agent"` and send 16 kHz mono PCM per channel
-over a WebSocket. The server cuts phrases with VAD, transcribes them with Whisper and
-publishes `segment` events: `final: false` while a phrase is being recognised and
-`final: true` with the same `id` when it is done. Nothing in this document or in the UI
-changes for that.
+`ws://127.0.0.1:8765/api/live/agent`, local mode only (ADR 0006). The agent (`agent/`) and
+`mc live-feed` speak it; it is not for browsers.
+
+**Who may connect.** In demo mode the route does not exist and the server speaks no
+WebSocket at all (an upgrade is answered `404`). In local mode the handshake is refused
+with `403` unless all of these hold, and with `409` while another call is recorded:
+- the `Host` header is a loopback name (DNS rebinding);
+- the client address is loopback;
+- there is **no `Origin` header**: every browser sends one on a WebSocket, a native
+  client does not, so no web page can open this socket, not even one served by us;
+- `X-MC-Client: agent`, a header a browser cannot set on a WebSocket.
+
+**Messages.** Text messages are JSON with a `type`; binary messages are audio.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| agent -> | `{"type": "start", "protocol": 1, "title": "", "channels": ["me", "them"], "summarize": true}` | First message, within 10 s. `channels`: `me`, `them`, `mixed`, each at most once. An empty title becomes "Звонок <date time>" |
+| -> agent | `{"type": "started", "session": "<id>", "vad": "silero-v6.3", "stt": "whisper-mlx"}` | The models are loaded and the live session exists (the Live screen opens it by itself) |
+| agent -> | binary frame | One byte of channel code (`0` me, `1` them, `2` mixed), then 16 kHz mono PCM, signed 16-bit little-endian: 1 to 16000 samples. The agent sends 100 ms frames, each channel in time order |
+| agent -> | `{"type": "stop"}` | End of the call |
+| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` |
+| -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first |
+
+The call also ends, and is saved, when the agent disconnects, when someone presses Stop on
+the Live screen (the next frame finds out) and after 4 hours.
+
+**On the server.** Each channel is cut into phrases by Silero VAD (32 ms windows): a phrase
+ends after 0.6 s of silence, or at 15 s in the quietest moment of its last 3 s. Every 2 s
+of a phrase a draft is transcribed (`final: false`), then the whole phrase (`final: true`,
+same `id`). Whisper runs without word timestamps for live phrases, finals before drafts,
+and a waiting draft is replaced by a newer one. A `me` phrase that overlaps a `them`
+phrase and says nearly the same words is an echo of the loudspeakers and is dropped (or
+taken back). Only text is kept: the audio of a phrase is gone once it is transcribed.
+
+**Without the agent.** `mc live-feed call.m4a --split-stereo` plays a recording into the
+running server exactly like the agent would (100 ms frames at the recording's pace,
+`--speed`, `--fast`) and prints the latency and, with `--reference`, the word error rate.
