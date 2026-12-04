@@ -73,11 +73,22 @@ def _forms(text: str) -> tuple[str, str]:
     return normalize(without_time), normalize(_SPEAKER.sub(" ", without_time))
 
 
-def _parts_in_order(quote: str, source: str) -> bool:
+_GAP = re.compile(r"\.\.\.|…")  # "..." or "…" may skip text inside a quote
+MIN_PART_CHARS = 2  # with gaps, every part must say something: "а…б…в" proves nothing
+
+
+def _quote_parts(quote: str) -> list[str]:
+    """The non-empty pieces between gaps, trimmed of spaces, dots and quote marks."""
+    return [part for p in _GAP.split(quote) if (part := p.strip(' ."…'))]
+
+
+def _significant(part: str) -> int:
+    return sum(ch.isalnum() for ch in part)
+
+
+def _parts_in_order(parts: list[str], source: str) -> bool:
     pos = 0
-    for part in (p.strip(" .") for p in re.split(r"\.\.\.|…", quote)):
-        if not part:
-            continue
+    for part in parts:
         idx = source.find(part, pos)
         if idx < 0:
             return False
@@ -88,12 +99,18 @@ def _parts_in_order(quote: str, source: str) -> bool:
 def quote_in_source(quote: str, source_text: str) -> bool:
     """True if every "..."-separated part of the quote occurs in the source, in order.
 
-    Timestamps never matter. A speaker label in the quote must match the source (so a
-    quote cannot move words into someone else's mouth); a quote without labels is matched
-    against the source with its labels removed (quotes spanning two utterances).
+    The parts must carry text: at least MIN_QUOTE_CHARS letters or digits in all, and with
+    gaps at least MIN_PART_CHARS in each part. Gaps alone ("………") or one-letter islands
+    ("…а…") would otherwise match any source. Timestamps never matter. A speaker label in
+    the quote must match the source (so a quote cannot move words into someone else's
+    mouth); a quote without labels is matched against the source with its labels removed
+    (quotes spanning two utterances).
     """
-    with_labels, without_labels = (q.strip(' ."') for q in _forms(quote))
-    if len(without_labels.replace(" ", "")) < MIN_QUOTE_CHARS:
+    with_labels, without_labels = (_quote_parts(q) for q in _forms(quote))
+    content = [_significant(p) for p in without_labels]
+    if not content or sum(content) < MIN_QUOTE_CHARS:
+        return False
+    if len(content) > 1 and min(content) < MIN_PART_CHARS:
         return False
     source_with_labels, source_without_labels = _forms(source_text)
     if _SPEAKER.search(_TIMESTAMP.sub(" ", quote)):

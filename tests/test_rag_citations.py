@@ -211,3 +211,21 @@ def test_dangerous_links_are_removed(dangerous):
 def test_link_rules_keep_ordinary_text():
     text, count = strip_links("Порт 8443, лимит 50/сек, путь a/b, время 16:00, data: 5 строк [1].")
     assert count == 0 and text.endswith("[1].")
+
+
+@pytest.mark.parametrize(
+    "quote",
+    ["………", "...", "… …", "…а…", "а…б…в", "«…» ... «…»", ". . . …", "и … и"],
+)
+def test_gaps_and_one_letter_islands_are_not_a_quote(quote):
+    """Audit F05: a quote of nothing but "…" (or one letter between gaps) matched any
+    source, so a model could "cite" a source that says nothing of the kind."""
+    assert not quote_in_source(quote, "Вася была в офисе, и обед был вкусным.")
+    assert not quote_in_source(quote, "")
+
+
+def test_a_quote_with_real_parts_around_a_gap_still_counts():
+    source = "Релиз мобильного приложения переносим на 14 декабря из-за бага оплаты."
+    assert quote_in_source("Релиз … переносим на 14 декабря", source)
+    assert quote_in_source("…переносим на 14 декабря…", source)
+    assert not quote_in_source("переносим … на 15 декабря", source)
