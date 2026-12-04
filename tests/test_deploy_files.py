@@ -136,6 +136,12 @@ def test_update_instructions_free_the_disk():
     assert re.search(r"docker builder prune -f --max-used-space \d+GB", update.group(1))
 
 
+def test_update_instructions_reload_a_changed_caddyfile():
+    # The Caddyfile is mounted as a single file: Caddy does not see what git pull wrote.
+    assert "./deploy/Caddyfile:/etc/caddy/Caddyfile:ro" in service("caddy")
+    assert "docker compose restart caddy" in DEPLOY_DOC
+
+
 def test_app_container_is_locked_down_and_not_published():
     app = service("app")
     assert "read_only: true" in app

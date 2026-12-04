@@ -85,6 +85,9 @@ docker compose run --rm app mc seed-demo --yes   # after changing the corpus or 
   small disk they add up. The prune line removes the old image and trims the build cache
   to 2 GB. The cache keeps the most recently used layers (the dependencies and the e5
   model), so the next update again rebuilds only the code.
+- **Caddyfile:** `git pull` writes a changed `deploy/Caddyfile` as a new file, and the
+  running Caddy keeps the old one (a single mounted file stays the file it was at start).
+  When an update changes it, run `docker compose restart caddy` as well.
 - **Budget:** `MC_LLM_DAILY_BUDGET_USD` in `deploy/app.env` is a hard cap per UTC day.
   After changing it, run `docker compose up -d` to restart the app.
 - **Visitors' data:** deleted automatically 24 hours after upload. The archive is rebuilt
