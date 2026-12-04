@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from meeting_copilot.config import Settings
-from meeting_copilot.db import connect
+from meeting_copilot.db import connect, read_snapshot
 from meeting_copilot.rag.llm import LLMError, LLMProvider
 from meeting_copilot.rag.summary import MeetingSummary, SummaryBudgetError, summarize_segments
 from meeting_copilot.transcripts import CHANNEL_LABELS, StoredSegment, load_segments
@@ -275,14 +275,19 @@ def start_replay(
     summarizer_factory: Callable[[LiveSession], Summarizer] | None,
     sleep: Callable[[float], None] = time.sleep,
     owner: str = SHARED,
+    workspace: str | None = None,
 ) -> LiveSession:
-    """Play a stored meeting into a new live session: same events as a real call."""
+    """Play a stored meeting into a new live session: same events as a real call.
+    ``workspace``: the meeting must be in it (KeyError otherwise)."""
     conn = connect(db_path)
     try:
-        row = conn.execute("SELECT title FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
-        if row is None:
-            raise KeyError(meeting_id)
-        segments = load_segments(conn, meeting_id)
+        with read_snapshot(conn):
+            row = conn.execute(
+                "SELECT title, workspace FROM meetings WHERE id = ?", (meeting_id,)
+            ).fetchone()
+            if row is None or (workspace is not None and row["workspace"] != workspace):
+                raise KeyError(meeting_id)
+            segments = load_segments(conn, meeting_id)
     finally:
         conn.close()
     session = hub.create(row["title"], "replay", meeting_id, owner)

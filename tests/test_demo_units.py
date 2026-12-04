@@ -240,3 +240,90 @@ def test_search_never_returns_other_workspaces(tmp_path):
         assert "7443" not in texts and "8443" in texts, mode
     everything = search(conn, embedder, "порт шлюза", k=10)
     assert len(everything) == 3  # no filter in local mode / the CLI
+
+
+# ------------------------------------------------- audit F01: an id that changes hands
+
+
+ALICE, BOB = "a" * 32, "b" * 32
+
+
+def _alices_meeting(tmp_path):
+    from meeting_copilot.kb.store import import_transcript
+
+    db_path = tmp_path / "kb.sqlite3"
+    conn = open_db(db_path)
+    mid, _ = import_transcript(
+        conn,
+        FakeEmbedder(),
+        CORPUS / "meetings" / "2026-11-10_mobile_planning.md",
+        max_bytes=2**20,
+        workspace=ALICE,
+    )
+    return db_path, conn, mid
+
+
+def _give_to_bob(db_path, mid) -> None:
+    """Another connection moves the meeting to Bob's sandbox: what a reused id looks like."""
+    from contextlib import closing
+
+    with closing(connect(db_path)) as other, other:
+        other.execute("UPDATE meetings SET workspace = ? WHERE id = ?", (BOB, mid))
+
+
+def test_summary_is_not_written_to_a_meeting_that_changed_hands(tmp_path):
+    from meeting_copilot.rag.summary import summarize_meeting
+
+    db_path, conn, mid = _alices_meeting(tmp_path)
+    settings = load_settings(llm_provider="fake")
+    with pytest.raises(KeyError):
+        summarize_meeting(conn, FakeLLM(script=[SUMMARY]), mid, settings, workspace=BOB)
+
+    class HandsOverWhileWriting(FakeLLM):
+        def stream(self, request):
+            _give_to_bob(db_path, mid)
+            yield from super().stream(request)
+
+    with pytest.raises(KeyError):
+        summarize_meeting(
+            conn, HandsOverWhileWriting(script=[SUMMARY]), mid, settings, workspace=ALICE
+        )
+    assert conn.execute("SELECT COUNT(*) FROM meeting_summaries").fetchone()[0] == 0
+
+
+def test_reindex_never_writes_chunks_into_a_meeting_that_changed_hands(tmp_path):
+    from meeting_copilot.kb.store import KnowledgeBaseError, reindex_meeting
+
+    db_path, conn, mid = _alices_meeting(tmp_path)
+    with pytest.raises(KnowledgeBaseError, match="does not exist"):
+        reindex_meeting(conn, FakeEmbedder(), mid, workspace=BOB)
+
+    class HandsOverWhileEmbedding(FakeEmbedder):
+        def embed_passages(self, texts):
+            _give_to_bob(db_path, mid)
+            return super().embed_passages(texts)
+
+    with pytest.raises(KnowledgeBaseError, match="does not exist"):
+        reindex_meeting(conn, HandsOverWhileEmbedding(), mid, workspace=ALICE)
+    # Alice's text never landed in Bob's sandbox.
+    assert (
+        conn.execute("SELECT COUNT(*) FROM chunks WHERE workspace = ?", (BOB,)).fetchone()[0] == 0
+    )
+
+
+def test_replay_checks_the_workspace_of_the_meeting(tmp_path):
+    from meeting_copilot.live import start_replay
+
+    db_path, _conn, mid = _alices_meeting(tmp_path)
+    with pytest.raises(KeyError):
+        start_replay(LiveHub(), db_path, mid, speed=60, summarizer_factory=None, workspace=BOB)
+    session = start_replay(
+        LiveHub(),
+        db_path,
+        mid,
+        speed=60,
+        summarizer_factory=None,
+        workspace=ALICE,
+        sleep=lambda s: None,
+    )
+    assert session.title

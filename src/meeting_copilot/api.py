@@ -41,7 +41,7 @@ from pydantic import BaseModel, Field
 
 from meeting_copilot import __version__
 from meeting_copilot.config import Mode, Settings
-from meeting_copilot.db import connect, open_db, schema_version
+from meeting_copilot.db import connect, open_db, read_snapshot, schema_version
 from meeting_copilot.demo import cache
 from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_question
 from meeting_copilot.demo.sandbox import (
@@ -224,7 +224,10 @@ def create_app(
         return request.client.host if request.client else "unknown"
 
     def owned_row(conn, table: str, row_id: int, scope: Scope, what: str):
-        """The row if this client may see it, else 404: other sandboxes do not exist."""
+        """The row if this client may see it, else 404: other sandboxes do not exist.
+
+        A check alone proves nothing about the next statement: whatever follows reads in
+        the same snapshot (``read_snapshot``) or repeats the workspace in its own WHERE."""
         row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
         if row is None or not scope.sees(row["workspace"]):
             raise HTTPException(404, f"{what} не найден" + ("а" if table == "meetings" else ""))
@@ -233,6 +236,18 @@ def create_app(
     def require_change(scope: Scope, workspace: str) -> None:
         if not scope.can_change(workspace):
             raise HTTPException(403, READ_ONLY)
+
+    def delete_owned(table: str, row_id: int, scope: Scope, what: str) -> None:
+        with db() as conn:
+            workspace = owned_row(conn, table, row_id, scope, what)["workspace"]
+            require_change(scope, workspace)
+            with conn:  # the workspace again: the id may have changed hands since the check
+                deleted = conn.execute(
+                    f"DELETE FROM {table} WHERE id = ? AND workspace = ?",  # noqa: S608
+                    (row_id, workspace),
+                ).rowcount
+        if not deleted:
+            raise HTTPException(404, f"{what} не найден" + ("а" if table == "meetings" else ""))
 
     def open_stream(request: Request) -> str | None:
         """Demo: take a slot for one more open stream (429 when full); the key to release."""
@@ -370,7 +385,7 @@ def create_app(
     @app.get("/api/meetings/{meeting_id}")
     def get_meeting(meeting_id: int, request: Request) -> dict[str, Any]:
         scope = scope_of(request)
-        with db() as conn:
+        with db() as conn, read_snapshot(conn):
             row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
             segments = load_segments(conn, meeting_id)
             summary = stored_summary(conn, meeting_id)
@@ -394,25 +409,19 @@ def create_app(
 
     @app.delete("/api/meetings/{meeting_id}")
     def delete_meeting(meeting_id: int, request: Request) -> dict[str, Any]:
-        scope = scope_of(request)
-        with db() as conn:
-            row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
-            require_change(scope, row["workspace"])
-            with conn:
-                conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
+        delete_owned("meetings", meeting_id, scope_of(request), "Встреча")
         return {"deleted": meeting_id}
 
     @app.post("/api/meetings/{meeting_id}/summary")
     def make_summary(meeting_id: int, request: Request) -> dict[str, Any]:
         scope = scope_of(request)
         with db() as conn:
-            require_change(
-                scope, owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
-            )
+            workspace = owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
+            require_change(scope, workspace)
         try:
             llm = models.llm()
             with db() as conn:
-                summary = summarize_meeting(conn, llm, meeting_id, settings)
+                summary = summarize_meeting(conn, llm, meeting_id, settings, workspace=workspace)
         except KeyError:
             raise HTTPException(404, "Встреча не найдена") from None
         except SummaryBudgetError as exc:
@@ -425,9 +434,8 @@ def create_app(
     def reindex(meeting_id: int, request: Request, apply_glossary: bool = False) -> dict[str, Any]:
         scope = scope_of(request)
         with db() as conn:
-            require_change(
-                scope, owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
-            )
+            workspace = owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
+            require_change(scope, workspace)
         try:
             with db() as conn:
                 chunks = reindex_meeting(
@@ -435,6 +443,7 @@ def create_app(
                     models.embedder(),
                     meeting_id,
                     glossary=glossary() if apply_glossary else None,
+                    workspace=workspace,
                 )
         except KnowledgeBaseError as exc:
             raise HTTPException(404 if "does not exist" in str(exc) else 409, str(exc)) from None
@@ -568,12 +577,12 @@ def create_app(
     @app.get("/api/documents/{document_id}")
     def get_document(document_id: int, request: Request) -> dict[str, Any]:
         scope = scope_of(request)
-        with db() as conn:
+        with db() as conn, read_snapshot(conn):
             doc = owned_row(conn, "documents", document_id, scope, "Документ")
             chunks = conn.execute(
-                "SELECT ordinal, page, section, text FROM chunks WHERE document_id = ?"
-                " ORDER BY ordinal",
-                (document_id,),
+                "SELECT ordinal, page, section, text FROM chunks"
+                " WHERE document_id = ? AND workspace = ? ORDER BY ordinal",
+                (document_id, doc["workspace"]),
             ).fetchall()
         return {"document": document_payload(doc, scope), "chunks": [dict(c) for c in chunks]}
 
@@ -621,12 +630,7 @@ def create_app(
 
     @app.delete("/api/documents/{document_id}")
     def delete_document(document_id: int, request: Request) -> dict[str, Any]:
-        scope = scope_of(request)
-        with db() as conn:
-            row = owned_row(conn, "documents", document_id, scope, "Документ")
-            require_change(scope, row["workspace"])
-            with conn:
-                conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+        delete_owned("documents", document_id, scope_of(request), "Документ")
         return {"deleted": document_id}
 
     # ---------------------------------------------------------------------- answers
@@ -747,6 +751,7 @@ def create_app(
                 speed=body.speed,
                 summarizer_factory=summarizer if body.summarize else None,
                 owner=scope.own,
+                workspace=meeting["workspace"],
                 **({"sleep": replay_sleep} if replay_sleep else {}),
             )
         except KeyError:

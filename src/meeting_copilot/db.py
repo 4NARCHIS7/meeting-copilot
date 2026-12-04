@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
@@ -26,6 +28,18 @@ def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Conn
     conn.execute("PRAGMA journal_mode = WAL")  # readers do not block the writer
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
+
+
+@contextmanager
+def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Several SELECTs that see one consistent state of the database (a deferred read
+    transaction; with WAL, writes by other connections stay invisible until it ends).
+    For reads only: it ends with a rollback."""
+    conn.execute("BEGIN DEFERRED")
+    try:
+        yield conn
+    finally:
+        conn.rollback()
 
 
 def available_migrations() -> list[tuple[int, str, str]]:

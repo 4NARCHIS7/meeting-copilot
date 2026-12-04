@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from meeting_copilot.config import Settings
+from meeting_copilot.db import read_snapshot
 from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.rag import usage as ledger
 from meeting_copilot.rag.citations import quote_in_source, strip_links
@@ -280,22 +281,42 @@ def _summarize(conn, llm, request, segments, price, reservation) -> MeetingSumma
 
 
 def summarize_meeting(
-    conn: sqlite3.Connection, llm: LLMProvider, meeting_id: int, settings: Settings
+    conn: sqlite3.Connection,
+    llm: LLMProvider,
+    meeting_id: int,
+    settings: Settings,
+    *,
+    workspace: str | None = None,
 ) -> MeetingSummary:
-    row = conn.execute("SELECT title FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
-    if row is None:
-        raise KeyError(meeting_id)
-    summary = summarize_segments(
-        conn, llm, load_segments(conn, meeting_id), settings, title=row["title"]
-    )
+    """Summarize a stored meeting and keep the summary. ``workspace``: the meeting must be
+    in it, both when it is read and when the summary is written (KeyError otherwise)."""
+    with read_snapshot(conn):
+        row = conn.execute(
+            "SELECT title, workspace FROM meetings WHERE id = ?", (meeting_id,)
+        ).fetchone()
+        if row is None or (workspace is not None and row["workspace"] != workspace):
+            raise KeyError(meeting_id)
+        segments = load_segments(conn, meeting_id)
+    summary = summarize_segments(conn, llm, segments, settings, title=row["title"])
     with conn:
-        conn.execute(
+        written = conn.execute(
             "INSERT INTO meeting_summaries (meeting_id, provider, model, content)"
-            " VALUES (?, ?, ?, ?) ON CONFLICT (meeting_id) DO UPDATE SET"
+            " SELECT ?, ?, ?, ? WHERE EXISTS"
+            " (SELECT 1 FROM meetings WHERE id = ? AND workspace = ?)"
+            " ON CONFLICT (meeting_id) DO UPDATE SET"
             " created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), provider = excluded.provider,"
             " model = excluded.model, content = excluded.content",
-            (meeting_id, summary.provider, summary.model, summary.to_json()),
-        )
+            (
+                meeting_id,
+                summary.provider,
+                summary.model,
+                summary.to_json(),
+                meeting_id,
+                row["workspace"],
+            ),
+        ).rowcount
+    if not written:  # deleted while the model was writing
+        raise KeyError(meeting_id)
     return summary
 
 

@@ -2,6 +2,7 @@
 
 import json
 import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -446,3 +447,98 @@ def test_sweeper_deletes_old_sandboxes_only(demo, isolated_env):
     assert (
         conn.execute("SELECT COUNT(*) FROM chunks WHERE workspace != 'shared'").fetchone()[0] == 0
     )
+
+
+# ------------------------------------------- audit F01: an id that changes hands mid-request
+
+
+class HandsOverAfterCheck:
+    """A request's connection: right after its ownership check (``owned_row``) another
+    connection runs ``hook``, e.g. gives the checked id to another sandbox, as a deleted and
+    reused id would."""
+
+    def __init__(self, conn, table: str, hook):
+        self._conn, self._table, self._hook = conn, table, hook
+
+    def execute(self, sql, params=()):
+        cursor = self._conn.execute(sql, params)
+        if self._hook and sql.startswith(f"SELECT * FROM {self._table} WHERE id = ?"):  # noqa: S608
+            hook, self._hook = self._hook, None
+            hook()
+        return cursor
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __enter__(self):
+        return self._conn.__enter__()
+
+    def __exit__(self, *exc):
+        return self._conn.__exit__(*exc)
+
+
+def _race(monkeypatch, table: str, hook) -> None:
+    import meeting_copilot.api as api_module
+
+    real = api_module.connect
+    pending = [hook]
+
+    def connect_racing(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        return HandsOverAfterCheck(conn, table, pending.pop()) if pending else conn
+
+    monkeypatch.setattr(api_module, "connect", connect_racing)
+
+
+BOB = "b" * 32
+
+
+def test_reading_a_document_never_shows_a_reused_ids_new_owner(demo, monkeypatch, isolated_env):
+    app, _, _ = demo
+    alice = visitor(app)
+    doc_id = upload(alice, "mine.txt", "Мой документ про релиз.").json()["document"]["document_id"]
+    db_path = demo_settings(isolated_env).db_path
+
+    def reuse_the_id_for_bob():
+        with closing(connect(db_path)) as other, other:
+            other.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+            other.execute(
+                "INSERT INTO documents (id, workspace, name, kind, sha256, size_bytes)"
+                " VALUES (?, ?, 'bob.txt', 'txt', 'h', 1)",
+                (doc_id, BOB),
+            )
+            other.execute(
+                "INSERT INTO chunks (document_id, workspace, ordinal, text, search_text)"
+                " VALUES (?, ?, 0, ?, ?)",
+                (doc_id, BOB, SAFE, SAFE),
+            )
+
+    _race(monkeypatch, "documents", reuse_the_id_for_bob)
+    r = alice.get(f"/api/documents/{doc_id}")
+    assert SAFE not in r.text
+
+
+@pytest.mark.parametrize("table", ["documents", "meetings"])
+def test_deleting_never_removes_a_reused_ids_new_owner(demo, monkeypatch, isolated_env, table):
+    app, _, _ = demo
+    alice = visitor(app)
+    db_path = demo_settings(isolated_env).db_path
+    doc_id = upload(alice, "mine.txt", "Мой документ.").json()["document"]["document_id"]
+    with closing(connect(db_path)) as conn, conn:
+        mine = conn.execute("SELECT workspace FROM documents WHERE id = ?", (doc_id,)).fetchone()[0]
+        meeting_id = conn.execute(
+            "INSERT INTO meetings (title, source, started_at, stt_engine, language, workspace)"
+            " VALUES ('Моя встреча', 'file', '2026-01-01', 'fake', 'ru', ?)",
+            (mine,),
+        ).lastrowid
+    row_id = doc_id if table == "documents" else meeting_id
+
+    def give_to_bob():
+        with closing(connect(db_path)) as other, other:
+            other.execute(f"UPDATE {table} SET workspace = ? WHERE id = ?", (BOB, row_id))  # noqa: S608
+
+    _race(monkeypatch, table, give_to_bob)
+    assert alice.delete(f"/api/{table}/{row_id}", headers=WEB).status_code == 404
+    with closing(connect(db_path)) as conn:
+        owner = conn.execute(f"SELECT workspace FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+    assert owner[0] == BOB  # Bob's object is still there

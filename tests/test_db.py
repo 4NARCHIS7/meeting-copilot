@@ -152,3 +152,101 @@ def test_migration_with_a_broken_foreign_key_is_rolled_back(tmp_path, monkeypatc
         migrate(conn)
     assert schema_version(conn) == len(real)
     assert conn.execute("SELECT COUNT(*) FROM segments").fetchone()[0] == 0
+
+
+# --------------------------------------------------------------- audit F01: no id reuse
+
+
+@pytest.mark.parametrize(
+    "table, insert",
+    [
+        (
+            "meetings",
+            "INSERT INTO meetings (title, source, started_at, stt_engine, language)"
+            " VALUES ('m', 'file', '2026-01-01', 'fake', 'ru')",
+        ),
+        (
+            "documents",
+            "INSERT INTO documents (name, kind, sha256, size_bytes)"
+            " VALUES ('d.md', 'md', hex(randomblob(8)), 1)",
+        ),
+        ("llm_reservations", "INSERT INTO llm_reservations (amount_usd) VALUES (0.01)"),
+    ],
+)
+def test_a_deleted_id_is_never_handed_out_again(table, insert):
+    """Without AUTOINCREMENT SQLite gives the next row max(id) + 1: after the newest row is
+    deleted, a new row (maybe in another visitor's sandbox) would get the same id."""
+    conn = open_db(":memory:")
+    conn.execute(insert)
+    newest = conn.execute(insert).lastrowid
+    conn.execute(f"DELETE FROM {table} WHERE id = ?", (newest,))  # noqa: S608
+    assert conn.execute(insert).lastrowid > newest
+
+
+def test_a_deleted_chunk_id_is_never_handed_out_again():
+    conn = open_db(":memory:")
+    doc = conn.execute(
+        "INSERT INTO documents (name, kind, sha256, size_bytes) VALUES ('d.md', 'md', 'h', 1)"
+    ).lastrowid
+    insert = "INSERT INTO chunks (document_id, ordinal, text, search_text) VALUES (?, ?, 't', 't')"
+    conn.execute(insert, (doc, 0))
+    newest = conn.execute(insert, (doc, 1)).lastrowid
+    conn.execute("DELETE FROM chunks WHERE id = ?", (newest,))
+    assert conn.execute(insert, (doc, 2)).lastrowid > newest
+
+
+def test_migration_6_keeps_rows_search_rows_and_triggers(tmp_path):
+    conn = connect(tmp_path / "v5.sqlite3")
+    for version, _name, sql in available_migrations()[:5]:
+        conn.executescript(sql)
+        conn.execute(f"PRAGMA user_version = {version}")
+    conn.executescript(
+        """
+        INSERT INTO meetings (id, title, source, started_at, stt_engine, language, workspace)
+            VALUES (4, 'Планёрка', 'file', '2026-01-01', 'fake', 'ru', 'shared');
+        INSERT INTO segments (meeting_id, channel, t_start, t_end, text, text_raw)
+            VALUES (4, 'me', 0, 1, 'релиз', 'релиз');
+        INSERT INTO meeting_summaries (meeting_id, provider, model, content)
+            VALUES (4, 'fake', 'fake', '{}');
+        INSERT INTO documents (id, workspace, name, kind, sha256, size_bytes)
+            VALUES (9, 'ab', 'a.md', 'md', 'h', 1);
+        INSERT INTO chunks (id, document_id, workspace, ordinal, text, search_text)
+            VALUES (12, 9, 'ab', 0, 'деплой', 'деплой');
+        INSERT INTO chunks_fts (rowid, stems) VALUES (12, 'деплой');
+        INSERT INTO chunk_vectors (chunk_id, vector) VALUES (12, x'00000000');
+        INSERT INTO llm_reservations (id, amount_usd) VALUES (5, 0.5);
+        """
+    )
+    conn.commit()
+
+    assert migrate(conn) == len(available_migrations())
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("SELECT title, workspace FROM meetings WHERE id = 4").fetchone()[:] == (
+        "Планёрка",
+        "shared",
+    )
+    assert conn.execute("SELECT COUNT(*) FROM segments WHERE meeting_id = 4").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM meeting_summaries").fetchone()[0] == 1
+    assert conn.execute("SELECT id, workspace FROM chunks").fetchall()[0][:] == (12, "ab")
+    assert (
+        conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'деплой'").fetchall()[0][
+            0
+        ]
+        == 12
+    )
+    assert conn.execute("SELECT amount_usd FROM llm_reservations WHERE id = 5").fetchone()[0] == 0.5
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_sequence")}
+    assert {"meetings", "documents", "chunks", "llm_reservations"} <= tables
+    # The rebuilt chunks table has its triggers again, and foreign keys still cascade.
+    version = conn.execute("SELECT value FROM kb_meta WHERE key = 'index_version'").fetchone()[0]
+    with conn:
+        conn.execute("DELETE FROM documents WHERE id = 9")
+    assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chunk_vectors").fetchone()[0] == 0
+    new = conn.execute("SELECT value FROM kb_meta WHERE key = 'index_version'").fetchone()[0]
+    assert int(new) > int(version)
+    with conn:
+        conn.execute("DELETE FROM meetings WHERE id = 4")
+    assert conn.execute("SELECT COUNT(*) FROM segments").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM meeting_summaries").fetchone()[0] == 0

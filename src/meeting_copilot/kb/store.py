@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from meeting_copilot.audio import Channel
+from meeting_copilot.db import read_snapshot
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.chunking import (
     Chunk,
@@ -102,15 +103,21 @@ def _replace_chunks(
     owner_id: int,
     chunks: list[Chunk],
     vectors: np.ndarray,
+    *,
+    expected_workspace: str | None = None,
 ) -> None:
-    """Swap the owner's chunks for new ones. The caller holds the transaction."""
+    """Swap the owner's chunks for new ones. The caller holds the transaction.
+    ``expected_workspace``: the owner must (still) be in it, else KnowledgeBaseError."""
     table = _OWNER_TABLES.get(owner_column)  # never interpolate anything else into SQL
     if table is None:
         raise ValueError(owner_column)
     if len(chunks) != len(vectors):
         raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
     owner_sql = f"SELECT workspace FROM {table} WHERE id = ?"  # noqa: S608
-    workspace = conn.execute(owner_sql, (owner_id,)).fetchone()[0]
+    row = conn.execute(owner_sql, (owner_id,)).fetchone()
+    if row is None or (expected_workspace is not None and row[0] != expected_workspace):
+        raise KnowledgeBaseError(f"{table[:-1].capitalize()} #{owner_id} does not exist")
+    workspace = row[0]
     conn.execute(f"DELETE FROM chunks WHERE {owner_column} = ?", (owner_id,))  # noqa: S608
     for chunk, vector in zip(chunks, vectors, strict=True):
         cur = conn.execute(
@@ -149,24 +156,30 @@ def meeting_context(title: str, started_at: str | None) -> str:
 @dataclass(frozen=True)
 class _MeetingPlan:
     meeting_id: int
+    workspace: str  # where the meeting was when its segments were read
     text_updates: list[tuple[str, int]]  # (new segment text, segment id)
     chunks: list[Chunk]
     vectors: np.ndarray
 
 
 def _plan_meeting(
-    conn: sqlite3.Connection, embedder: Embedder, meeting_id: int, glossary: Glossary | None
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    meeting_id: int,
+    glossary: Glossary | None,
+    workspace: str | None = None,
 ) -> _MeetingPlan:
-    meeting = conn.execute(
-        "SELECT title, started_at FROM meetings WHERE id = ?", (meeting_id,)
-    ).fetchone()
-    if meeting is None:
-        raise KnowledgeBaseError(f"Meeting #{meeting_id} does not exist")
-    rows = conn.execute(
-        "SELECT id, channel, speaker, t_start, t_end, text, text_raw FROM segments"
-        " WHERE meeting_id = ? ORDER BY t_start, channel, id",
-        (meeting_id,),
-    ).fetchall()
+    with read_snapshot(conn):  # the meeting and its segments as one consistent state
+        meeting = conn.execute(
+            "SELECT title, started_at, workspace FROM meetings WHERE id = ?", (meeting_id,)
+        ).fetchone()
+        if meeting is None or (workspace is not None and meeting["workspace"] != workspace):
+            raise KnowledgeBaseError(f"Meeting #{meeting_id} does not exist")
+        rows = conn.execute(
+            "SELECT id, channel, speaker, t_start, t_end, text, text_raw FROM segments"
+            " WHERE meeting_id = ? ORDER BY t_start, channel, id",
+            (meeting_id,),
+        ).fetchall()
     updates: list[tuple[str, int]] = []
     segments: list[StoredSegment] = []
     for r in rows:
@@ -182,12 +195,20 @@ def _plan_meeting(
         segments, context=meeting_context(meeting["title"], meeting["started_at"])
     )
     vectors = embedder.embed_passages([c.search_text for c in chunks])
-    return _MeetingPlan(meeting_id, updates, chunks, vectors)
+    return _MeetingPlan(meeting_id, meeting["workspace"], updates, chunks, vectors)
 
 
 def _apply_meeting_plan(conn: sqlite3.Connection, plan: _MeetingPlan) -> None:
     conn.executemany("UPDATE segments SET text = ? WHERE id = ?", plan.text_updates)
-    _replace_chunks(conn, "meeting_id", plan.meeting_id, plan.chunks, plan.vectors)
+    # The meeting may have been deleted while its chunks were embedded.
+    _replace_chunks(
+        conn,
+        "meeting_id",
+        plan.meeting_id,
+        plan.chunks,
+        plan.vectors,
+        expected_workspace=plan.workspace,
+    )
 
 
 def reindex_meeting(
@@ -196,6 +217,7 @@ def reindex_meeting(
     meeting_id: int,
     *,
     glossary: Glossary | None = None,
+    workspace: str | None = None,
 ) -> int:
     """Rebuild one meeting's chunks, full-text rows and vectors from its segments.
 
@@ -204,9 +226,10 @@ def reindex_meeting(
     * a glossary update: pass ``glossary`` and every segment's ``text`` is recomputed from
       the untouched ``text_raw`` first, so new term fixes apply to old meetings too.
     Returns the number of chunks. Segments and chunks change in one transaction.
+    ``workspace``: the meeting must be in it (KnowledgeBaseError "does not exist" otherwise).
     """
     check_embedding_model(conn, embedder)
-    plan = _plan_meeting(conn, embedder, meeting_id, glossary)
+    plan = _plan_meeting(conn, embedder, meeting_id, glossary, workspace)
     with conn:
         _apply_meeting_plan(conn, plan)
         _record_model(conn, embedder)

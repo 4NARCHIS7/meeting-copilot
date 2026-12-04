@@ -188,12 +188,25 @@ _HYDRATE_SQL = (
 )
 
 
-def _hydrate(conn: sqlite3.Connection, ids: list[int]) -> dict[int, sqlite3.Row]:
+def _in_workspaces(column: str, workspaces: Sequence[str] | None) -> tuple[str, list[str]]:
+    """SQL condition limiting ``column`` to ``workspaces`` (None: no limit)."""
+    if workspaces is None:
+        return "", []
+    placeholders = ",".join("?" * len(workspaces))  # only "?" characters reach the SQL text
+    return f" AND {column} IN ({placeholders})", list(workspaces)
+
+
+def _hydrate(
+    conn: sqlite3.Connection, ids: list[int], workspaces: Sequence[str] | None = None
+) -> dict[int, sqlite3.Row]:
+    """The chunks behind ``ids``, re-checked against ``workspaces`` in the same statement:
+    an id from an older index snapshot may by now belong to another workspace."""
     if not ids:
         return {}
     placeholders = ",".join("?" * len(ids))  # only "?" characters reach the SQL text
-    sql = f"{_HYDRATE_SQL} WHERE c.id IN ({placeholders})"
-    rows = conn.execute(sql, ids).fetchall()
+    scope_sql, scope_params = _in_workspaces("c.workspace", workspaces)
+    sql = f"{_HYDRATE_SQL} WHERE c.id IN ({placeholders}){scope_sql}"
+    rows = conn.execute(sql, [*ids, *scope_params]).fetchall()
     return {r["id"]: r for r in rows}
 
 
@@ -220,13 +233,17 @@ def _identifiers(query_stems: set[str]) -> set[str]:
     return {s for s in query_stems if any(c.isdigit() for c in s) and len(s) >= 3}
 
 
-def _candidate_stems(conn: sqlite3.Connection, ids: list[int]) -> dict[int, set[str]]:
+def _candidate_stems(
+    conn: sqlite3.Connection, ids: list[int], workspaces: Sequence[str] | None = None
+) -> dict[int, set[str]]:
     if not ids:
         return {}
     placeholders = ",".join("?" * len(ids))  # only "?" characters reach the SQL text
+    scope_sql, scope_params = _in_workspaces("c.workspace", workspaces)
     rows = conn.execute(
-        f"SELECT rowid, stems FROM chunks_fts WHERE rowid IN ({placeholders})",  # noqa: S608
-        ids,
+        "SELECT f.rowid, f.stems FROM chunks_fts f JOIN chunks c ON c.id = f.rowid"  # noqa: S608
+        f" WHERE f.rowid IN ({placeholders}){scope_sql}",
+        [*ids, *scope_params],
     ).fetchall()
     return {int(r[0]): set(r[1].split()) for r in rows}
 
@@ -285,7 +302,7 @@ def search_detailed(
 
     wanted = set(stems(query))
     identifiers = _identifiers(wanted)
-    candidate_stems = _candidate_stems(conn, [cid for cid, _ in fts])
+    candidate_stems = _candidate_stems(conn, [cid for cid, _ in fts], workspaces)
     exact = [
         cid for cid, _ in fts if identifiers and identifiers <= candidate_stems.get(cid, set())
     ]
@@ -313,11 +330,11 @@ def search_detailed(
         scored = sorted(fused.items(), key=lambda item: (-item[1], item[0]))
     top = scored[:k]
 
-    rows = _hydrate(conn, [cid for cid, _ in top])
+    rows = _hydrate(conn, [cid for cid, _ in top], workspaces)
     hits = []
     for cid, score in top:
         r = rows.get(cid)
-        if r is None:  # deleted between the index read and now
+        if r is None:  # deleted (or now in another workspace) since the index was read
             continue
         is_meeting = r["meeting_id"] is not None
         hits.append(
