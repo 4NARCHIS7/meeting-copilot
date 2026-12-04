@@ -37,9 +37,9 @@ EOF
 
 # ------------------------------------------------------------ build: the project
 FROM deps AS build
-# Installed as a regular package (web UI and migrations included). README.md belongs here:
-# the package metadata needs it, the dependencies do not.
-COPY README.md ./
+# Installed as a regular package (web UI and migrations included). README.md and LICENSE
+# belong here: the package metadata needs them, the dependencies do not.
+COPY README.md LICENSE ./
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 # The code finds the model it expects, with downloads switched off.

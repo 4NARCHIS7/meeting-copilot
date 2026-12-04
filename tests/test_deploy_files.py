@@ -66,7 +66,7 @@ def test_build_context_is_an_allowlist_without_secrets():
     rules = [line for line in DOCKERIGNORE if line and not line.startswith("#")]
     assert rules[0] == "*"  # exclude everything first, then name what may go in
     included = {line[1:].rstrip("/") for line in DOCKERIGNORE if line.startswith("!")}
-    assert included == {"pyproject.toml", "uv.lock", "README.md", "src", "bench/kb"}
+    assert included == {"pyproject.toml", "uv.lock", "README.md", "LICENSE", "src", "bench/kb"}
     for copied in re.findall(r"^COPY (?!--from)(.+?) \S+$", DOCKERFILE, re.M):
         for source in copied.split():
             assert (ROOT / source).exists(), source
@@ -104,7 +104,7 @@ def test_code_changes_rebuild_neither_dependencies_nor_the_model():
     assert re.findall(r"^COPY (?!--from)(.+?) \S+$", deps, re.M) == ["pyproject.toml uv.lock"]
     assert "--no-install-project" in deps and "hf_hub_download" in deps
     assert re.search(r"^FROM deps AS build$", DOCKERFILE, re.M)
-    assert re.findall(r"^COPY (?!--from)(\S+)", build, re.M) == ["README.md", "src"]
+    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", build, re.M) == ["README.md LICENSE", "src"]
     # the runtime takes the dependencies and the model from deps and only the project's own
     # files from build: a code update adds one small layer, not a new copy of the venv
     assert re.findall(r"^COPY --from=(\S+) (\S+)", runtime_stage(), re.M) == [
@@ -112,6 +112,14 @@ def test_code_changes_rebuild_neither_dependencies_nor_the_model():
         ("deps", "/opt/hf"),
         ("build", "/project/"),
     ]
+
+
+def test_build_stage_has_every_file_the_package_metadata_names():
+    """uv build fails when the readme or a license file is missing from the context."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    copied = " ".join(re.findall(r"^COPY (?!--from)(.+?) \S+$", stage("build"), re.M)).split()
+    for name in [project["readme"], *project["license-files"]]:
+        assert name in copied, name
 
 
 def test_runtime_gets_the_package_and_every_command():
