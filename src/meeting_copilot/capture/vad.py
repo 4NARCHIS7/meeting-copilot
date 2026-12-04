@@ -82,7 +82,7 @@ def _download(url: str, target: Path) -> None:
                 out.write(chunk)
 
 
-def ensure_silero(models_dir: Path, *, download: Downloader = _download) -> Path:
+def ensure_silero(models_dir: Path, *, download: Downloader | None = None) -> Path:
     """The model file, downloaded (and checked) first if it is not there yet."""
     path = silero_path(models_dir)
     if path.exists():
@@ -91,7 +91,7 @@ def ensure_silero(models_dir: Path, *, download: Downloader = _download) -> Path
     part = path.with_suffix(".part")
     log.info("downloading Silero VAD %s from %s", SILERO_VERSION, SILERO_URL)
     try:
-        download(SILERO_URL, part)
+        (download or _download)(SILERO_URL, part)
         _check(part.read_bytes(), "the download")
         part.replace(path)
     except VADError:
@@ -120,7 +120,7 @@ class SileroVAD:
         )
 
     @classmethod
-    def load(cls, models_dir: Path, *, download: Downloader = _download) -> SileroVAD:
+    def load(cls, models_dir: Path, *, download: Downloader | None = None) -> SileroVAD:
         # The bytes that are checked are the bytes that are loaded.
         return cls(ensure_silero(models_dir, download=download).read_bytes())
 

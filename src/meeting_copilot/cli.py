@@ -329,6 +329,18 @@ def cmd_seed_demo(settings: Settings, args: argparse.Namespace) -> int:
     return 1 if report.errors else 0
 
 
+def server_options(settings: Settings) -> dict[str, object]:
+    """uvicorn settings that depend on the mode."""
+    if settings.mode is Mode.DEMO:
+        # The public demo serves no WebSockets at all: the agent route is local-only, and
+        # without a WebSocket implementation uvicorn answers an upgrade like any GET (404).
+        # Beyond 200 open connections new ones get 503 instead of exhausting threads.
+        return {"ws": "none", "limit_concurrency": 200}
+    from meeting_copilot.capture.protocol import MAX_MESSAGE_BYTES
+
+    return {"ws": "auto", "ws_max_size": MAX_MESSAGE_BYTES, "limit_concurrency": None}
+
+
 def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -355,9 +367,8 @@ def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
         proxy_headers=True,
         forwarded_allow_ips=settings.forwarded_allow_ips,
         server_header=False,
-        # Beyond this many open connections new ones get 503 instead of exhausting threads.
-        limit_concurrency=200 if settings.mode is Mode.DEMO else None,
         log_level=settings.log_level.lower(),
+        **server_options(settings),
     )
     return 0
 

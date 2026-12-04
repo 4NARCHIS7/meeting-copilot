@@ -11,6 +11,12 @@ meetings. A web page open in the same browser could still try to reach it, so:
   without a CORS preflight, and no CORS is enabled, so other sites cannot forge it;
 * a strict Content-Security-Policy and related headers on every response.
 
+The Mac agent streams a call's audio over a WebSocket (``/api/live/agent``). Browsers can
+open WebSockets to any site without CORS, so that route is stricter still: loopback Host
+and loopback client address, no ``Origin`` header at all (every browser sends one, the
+native agent does not) and ``X-MC-Client: agent``, which a browser cannot set on a
+WebSocket. In demo mode the route does not exist and uvicorn serves no WebSockets.
+
 Demo mode (``MC_MODE=demo``, stage 5) is the public web demo behind a reverse proxy:
 * every visitor gets an anonymous sandbox (``demo.sandbox``): they see the shared archive
   plus their own uploads, change only their own, and the sandbox is deleted a day later;
@@ -22,24 +28,36 @@ Demo mode (``MC_MODE=demo``, stage 5) is the public web demo behind a reverse pr
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+import anyio
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.websockets import WebSocketDisconnect
 
 from meeting_copilot import __version__
+from meeting_copilot.capture.protocol import (
+    AGENT_CLIENT,
+    AGENT_PATH,
+    ProtocolError,
+    StartMessage,
+    decode_frame,
+)
+from meeting_copilot.capture.server import AgentCall
+from meeting_copilot.capture.vad import SileroVAD, VADError, VADModel
 from meeting_copilot.config import Mode, Settings
 from meeting_copilot.db import connect, open_db, read_snapshot, schema_version
 from meeting_copilot.demo import cache
@@ -82,7 +100,7 @@ from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.rag.summary import SummaryBudgetError, stored_summary, summarize_meeting
 from meeting_copilot.rag.usage import summary as usage_summary
 from meeting_copilot.streaming import ClosingStreamingResponse
-from meeting_copilot.stt import STTEngine, create_engine
+from meeting_copilot.stt import SerialSTT, STTEngine, create_engine
 from meeting_copilot.transcripts import (
     CHANNEL_LABELS,
     format_timestamp,
@@ -126,6 +144,8 @@ MEETINGS_FULL = "Лимит песочницы: встреч загружено 
 DEMO_FULL = "Демо сейчас заполнено чужими файлами, попробуйте через несколько часов"
 UPLOADS_USED = "Лимит загрузок с вашего адреса на сегодня исчерпан"
 UPLOADS_BUSY = "Сервер занят другими загрузками, попробуйте через минуту"
+AGENT_START_TIMEOUT_S = 10.0  # the agent's "start" message must come this soon
+AGENT_BUSY = "Агент уже записывает звонок: остановите его, прежде чем начинать новый"
 
 
 class AskBody(BaseModel):
@@ -152,6 +172,16 @@ def _host_name(host_header: str) -> str:
     return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
+def _is_loopback_ip(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped  # ::ffff:127.0.0.1
+    return address.is_loopback
+
+
 def _upload_name(filename: str | None) -> str:
     """The client's file name without any directory part (also Windows-style)."""
     return (filename or "upload").replace("\\", "/").rsplit("/", 1)[-1][:200] or "upload"
@@ -169,13 +199,15 @@ def _save_limited(upload: UploadFile, target: Path, max_bytes: int) -> int:
 
 
 class _Models:
-    """Embedder, language model and STT engine: created on first use, shared by requests."""
+    """Embedder, language model, STT engine and speech detector: created on first use,
+    shared by requests. The STT engine serves one transcription at a time."""
 
-    def __init__(self, settings: Settings, embedder, llm, stt):
+    def __init__(self, settings: Settings, embedder, llm, stt, vad):
         self.settings = settings
         self._embedder: Embedder | None = embedder
         self._llm: LLMProvider | None = llm
-        self._stt: STTEngine | None = stt
+        self._stt: STTEngine | None = SerialSTT(stt) if stt is not None else None
+        self._vad: VADModel | None = vad
         self.index = VectorIndex()
         self._lock = threading.Lock()
 
@@ -194,8 +226,15 @@ class _Models:
     def stt(self) -> STTEngine:
         with self._lock:
             if self._stt is None:
-                self._stt = create_engine(self.settings.stt_engine)
+                self._stt = SerialSTT(create_engine(self.settings.stt_engine))
             return self._stt
+
+    def vad(self) -> VADModel:
+        """Silero VAD; the first call may download it (VADError when that fails)."""
+        with self._lock:
+            if self._vad is None:
+                self._vad = SileroVAD.load(self.settings.data_dir / "models")
+            return self._vad
 
 
 def create_app(
@@ -204,11 +243,12 @@ def create_app(
     embedder: Embedder | None = None,
     llm: LLMProvider | None = None,
     stt: STTEngine | None = None,
+    vad: VADModel | None = None,
     replay_sleep: Callable[[float], None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
     demo = settings.mode is Mode.DEMO
-    models = _Models(settings, embedder, llm, stt)
+    models = _Models(settings, embedder, llm, stt, vad)
     hub = LiveHub(one_per_owner=demo, per_address=LIVE_PER_IP if demo else None)
     jobs = JobQueue()
     rate = RateLimiter(settings.demo_requests_per_minute)
@@ -871,5 +911,154 @@ def create_app(
                     return
 
         return stream_response(events(), stream_key)
+
+    # -------------------------------------------------------------------- Mac agent
+
+    if not demo:  # the public demo has no such route, and uvicorn no WebSockets (cli)
+        app.state.agent_call = None  # the last call, for tests
+        app.state.agent_busy = False
+
+        def agent_refusal(ws: WebSocket) -> tuple[int, str] | None:
+            if _host_name(ws.headers.get("host", "")) not in LOOPBACK_HOSTS:
+                return 403, "Unexpected Host header"
+            if not _is_loopback_ip(ws.client.host if ws.client else ""):
+                return 403, "Only this computer may connect"
+            if "origin" in ws.headers:
+                return 403, "Web pages may not connect here"
+            if ws.headers.get(CLIENT_HEADER) != AGENT_CLIENT:
+                return 403, f"Missing {CLIENT_HEADER}: {AGENT_CLIENT} header"
+            if app.state.agent_busy:
+                return 409, AGENT_BUSY
+            return None
+
+        async def deny(ws: WebSocket, status: int, detail: str) -> None:
+            if "websocket.http.response" in ws.scope.get("extensions", {}):
+                response = JSONResponse({"detail": detail}, status_code=status)
+                await ws.send_denial_response(response)
+            else:  # the server cannot answer with a status: closing first means 403
+                await ws.close(code=1008, reason=detail[:120])
+
+        gone = (WebSocketDisconnect, RuntimeError, OSError)  # the agent closed or vanished
+
+        async def send_safe(ws: WebSocket, message: dict[str, Any]) -> None:
+            with suppress(*gone):  # the call is saved all the same
+                await ws.send_json(message)
+
+        async def start_call(ws: WebSocket) -> AgentCall | str:
+            """The agent's start message, the models, the session. A str: what went wrong."""
+            try:
+                with anyio.fail_after(AGENT_START_TIMEOUT_S):
+                    message = await ws.receive()
+            except TimeoutError:
+                return "no start message"
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(message.get("code", 1000))
+            try:
+                start = StartMessage.model_validate_json(message.get("text") or "")
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                where = ".".join(str(p) for p in first["loc"]) or "message"
+                return f"bad start message: {where}: {first['msg']}"
+            try:
+                vad_model = await anyio.to_thread.run_sync(models.vad)
+                engine = await anyio.to_thread.run_sync(models.stt)
+                await anyio.to_thread.run_sync(engine.load)
+            except VADError as exc:
+                return str(exc)
+            except Exception:
+                log.exception("agent: loading the models failed")
+                return "Не удалось загрузить модели распознавания (подробности в логе сервера)"
+            try:
+                return AgentCall(
+                    hub,
+                    start,
+                    engine=engine,
+                    vad=vad_model,
+                    glossary=glossary(),
+                    settings=settings,
+                    llm_factory=models.llm,
+                )
+            except LiveError:
+                return "Сервер занят другими live-сессиями"
+
+        async def record(ws: WebSocket, call: AgentCall) -> str | None:
+            """Frames until stop, disconnect, a stop from the web or the length limit.
+            Returns a protocol error to report, if that is what ended it."""
+            while True:
+                message = await ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    return None
+                if message.get("bytes") is not None:
+                    try:
+                        channel, samples = decode_frame(message["bytes"])
+                        await anyio.to_thread.run_sync(call.feed, channel, samples)
+                    except (ProtocolError, ValueError) as exc:
+                        return str(exc)
+                else:
+                    try:
+                        kind = json.loads(message.get("text") or "").get("type")
+                    except (ValueError, AttributeError):
+                        kind = None
+                    if kind == "stop":
+                        return None
+                    return f"unexpected message {kind!r}"
+                if call.session.stopped:  # the Stop button on the Live screen
+                    return None
+                if call.too_long:
+                    message = "Звонок дольше 4 часов: запись остановлена"
+                    call.session.publish("notice", {"level": "warning", "message": message})
+                    return None
+
+        @app.websocket(AGENT_PATH)
+        async def live_agent(ws: WebSocket) -> None:
+            refusal = agent_refusal(ws)
+            if refusal is not None:
+                log.warning("agent connection refused: %s", refusal[1])
+                await deny(ws, *refusal)
+                return
+            # Taken with no await since the check: one call at a time, also while the
+            # first one is still loading its models.
+            app.state.agent_busy = True
+            try:
+                await serve_agent(ws)
+            finally:
+                app.state.agent_busy = False
+
+        async def serve_agent(ws: WebSocket) -> None:
+            await ws.accept()
+            try:
+                call = await start_call(ws)
+            except WebSocketDisconnect:
+                return
+            if isinstance(call, str):
+                await send_safe(ws, {"type": "error", "message": call})
+                with suppress(*gone):
+                    await ws.close(code=1008)
+                return
+            app.state.agent_call = call
+            await send_safe(
+                ws,
+                {
+                    "type": "started",
+                    "session": call.session.id,
+                    "vad": call.vad_name,
+                    "stt": call.engine.name,
+                },
+            )
+            problem = None
+            try:
+                problem = await record(ws, call)
+            finally:
+                # Whatever ended the call (even a server shutdown), its text is kept.
+                with anyio.CancelScope(shield=True):
+                    saved = await anyio.to_thread.run_sync(
+                        call.finish, settings.db_path, models.embedder
+                    )
+                app.state.agent_busy = False  # the call is over: a new one may start
+            if problem is not None:
+                await send_safe(ws, {"type": "error", "message": problem})
+            await send_safe(ws, saved)
+            with suppress(*gone):
+                await ws.close()
 
     return app
