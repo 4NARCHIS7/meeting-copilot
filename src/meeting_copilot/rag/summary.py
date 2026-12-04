@@ -298,6 +298,16 @@ def summarize_meeting(
             raise KeyError(meeting_id)
         segments = load_segments(conn, meeting_id)
     summary = summarize_segments(conn, llm, segments, settings, title=row["title"])
+    if not store_summary(conn, meeting_id, summary, workspace=row["workspace"]):
+        raise KeyError(meeting_id)  # deleted while the model was writing
+    return summary
+
+
+def store_summary(
+    conn: sqlite3.Connection, meeting_id: int, summary: MeetingSummary, *, workspace: str
+) -> bool:
+    """Keep (or replace) a meeting's summary; False when the meeting is not in ``workspace``
+    (any more)."""
     with conn:
         written = conn.execute(
             "INSERT INTO meeting_summaries (meeting_id, provider, model, content)"
@@ -306,18 +316,9 @@ def summarize_meeting(
             " ON CONFLICT (meeting_id) DO UPDATE SET"
             " created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), provider = excluded.provider,"
             " model = excluded.model, content = excluded.content",
-            (
-                meeting_id,
-                summary.provider,
-                summary.model,
-                summary.to_json(),
-                meeting_id,
-                row["workspace"],
-            ),
+            (meeting_id, summary.provider, summary.model, summary.to_json(), meeting_id, workspace),
         ).rowcount
-    if not written:  # deleted while the model was writing
-        raise KeyError(meeting_id)
-    return summary
+    return bool(written)
 
 
 def stored_summary(conn: sqlite3.Connection, meeting_id: int) -> MeetingSummary | None:
