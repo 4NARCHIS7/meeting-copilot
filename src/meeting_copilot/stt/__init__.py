@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from meeting_copilot.config import STTEngineName
-from meeting_copilot.stt.base import Segment, STTEngine, is_hallucination
+from meeting_copilot.stt.base import Segment, SerialSTT, STTEngine, is_hallucination
 
-__all__ = ["STTEngine", "Segment", "create_engine", "is_hallucination"]
+__all__ = ["STTEngine", "Segment", "SerialSTT", "create_engine", "is_hallucination"]
 
 
 def create_engine(name: STTEngineName | str) -> STTEngine:

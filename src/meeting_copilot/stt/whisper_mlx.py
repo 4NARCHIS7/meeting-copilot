@@ -42,7 +42,12 @@ class WhisperMLX(STTEngine):
             release_mlx_memory()
 
     def transcribe(
-        self, samples: np.ndarray, *, language: str, prompt: str | None = None
+        self,
+        samples: np.ndarray,
+        *,
+        language: str,
+        prompt: str | None = None,
+        timestamps: bool = True,
     ) -> list[Segment]:
         result = self._load()(
             samples.astype(np.float32, copy=False),
@@ -55,8 +60,9 @@ class WhisperMLX(STTEngine):
             # Segment-level times are unreliable after silence: a reply that starts at 4.5 s
             # in an otherwise silent track comes back as starting at 0.0. In a two-track call
             # each track is mostly silence, so without word alignment "me" and "them" would
-            # interleave in the wrong order. Word timestamps cost extra compute (see bench).
-            word_timestamps=True,
+            # interleave in the wrong order. Word timestamps cost extra compute (see bench),
+            # so a live phrase, which knows its own times, goes without them.
+            word_timestamps=timestamps,
             verbose=None,
         )
         segments = []

@@ -19,9 +19,21 @@ class FakeSTT(STTEngine):
         self.calls: list[dict] = []
 
     def transcribe(
-        self, samples: np.ndarray, *, language: str, prompt: str | None = None
+        self,
+        samples: np.ndarray,
+        *,
+        language: str,
+        prompt: str | None = None,
+        timestamps: bool = True,
     ) -> list[Segment]:
-        self.calls.append({"n_samples": len(samples), "language": language, "prompt": prompt})
+        self.calls.append(
+            {
+                "n_samples": len(samples),
+                "language": language,
+                "prompt": prompt,
+                "timestamps": timestamps,
+            }
+        )
         duration = len(samples) / SAMPLE_RATE
         segments, t, i = [], 0.0, 0
         while t < duration:

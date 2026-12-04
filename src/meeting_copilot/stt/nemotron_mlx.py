@@ -56,7 +56,12 @@ class NemotronMLX(STTEngine):
         return matches[0]
 
     def transcribe(
-        self, samples: np.ndarray, *, language: str, prompt: str | None = None
+        self,
+        samples: np.ndarray,
+        *,
+        language: str,
+        prompt: str | None = None,
+        timestamps: bool = True,  # sentence times come for free here
     ) -> list[Segment]:
         import mlx.core as mx
 

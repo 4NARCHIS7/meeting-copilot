@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -21,6 +22,8 @@ class STTEngine(ABC):
 
     ``prompt`` is a glossary hint; engines with ``supports_prompt = False`` ignore it,
     and terminology is then fixed only by ``Glossary.apply`` after transcription.
+    ``timestamps=False``: only the text matters (a live phrase already knows where it
+    is), so an engine may skip the work that makes segment times accurate.
     """
 
     name: str = "abstract"
@@ -34,8 +37,45 @@ class STTEngine(ABC):
 
     @abstractmethod
     def transcribe(
-        self, samples: np.ndarray, *, language: str, prompt: str | None = None
+        self,
+        samples: np.ndarray,
+        *,
+        language: str,
+        prompt: str | None = None,
+        timestamps: bool = True,
     ) -> list[Segment]: ...
+
+
+class SerialSTT(STTEngine):
+    """One engine shared by several threads (file uploads, live sessions), used by one at a
+    time: MLX models are not made to run two transcriptions at once."""
+
+    def __init__(self, engine: STTEngine):
+        self.engine = engine
+        self.name = engine.name
+        self.supports_prompt = engine.supports_prompt
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        with self._lock:
+            self.engine.load()
+
+    def unload(self) -> None:
+        with self._lock:
+            self.engine.unload()
+
+    def transcribe(
+        self,
+        samples: np.ndarray,
+        *,
+        language: str,
+        prompt: str | None = None,
+        timestamps: bool = True,
+    ) -> list[Segment]:
+        with self._lock:
+            return self.engine.transcribe(
+                samples, language=language, prompt=prompt, timestamps=timestamps
+            )
 
 
 def release_mlx_memory() -> None:
