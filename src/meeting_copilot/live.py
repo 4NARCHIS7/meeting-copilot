@@ -4,8 +4,9 @@ Protocol (docs/live-protocol.md): every session is an append-only log of numbere
 ``segment`` / ``summary`` / ``notice`` / ``status``. The UI reads it over Server-Sent
 Events; the event number is the SSE id, so a reconnect resumes exactly where it stopped
 (``Last-Event-ID``). Two kinds of producers feed the same log:
-* replay (this stage): a stored meeting played back in real time or faster;
-* the Mac capture agent (a later stage): audio -> speech-to-text -> ``segment`` events.
+* replay: a stored meeting played back in real time or faster;
+* the Mac capture agent (``capture``): audio -> speech detection -> speech-to-text, each
+  phrase a draft and then its final under one segment id.
 The UI cannot tell them apart, so the Live screen needs no changes for the Mac agent.
 
 A rolling summary is refreshed from the transcript so far whenever enough new words have
@@ -14,6 +15,7 @@ arrived and enough time has passed, in a background thread so the transcript nev
 
 from __future__ import annotations
 
+import bisect
 import logging
 import threading
 import time
@@ -72,7 +74,7 @@ def summary_payload(summary: MeetingSummary) -> dict[str, Any]:
 class LiveSession:
     id: str
     title: str
-    source: str  # "replay" now; "agent" for the Mac capture agent later
+    source: str  # "replay", or "agent" for the Mac capture agent
     meeting_id: int | None = None
     owner: str = SHARED  # workspace that started it; demo visitors see only their own
     address: str | None = None  # the client's IP, for the demo's per-address limit
@@ -83,6 +85,8 @@ class LiveSession:
     created: float = field(default_factory=time.time)
     _cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+    _published: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
+    _final_by_id: dict[int, StoredSegment] = field(default_factory=dict, repr=False)
 
     def publish(self, type_: str, data: dict[str, Any]) -> LiveEvent:
         with self._cond:
@@ -98,6 +102,36 @@ class LiveSession:
             self.segments.append(seg)
             seq = len(self.segments)
         return self.publish("segment", segment_payload(seq, seg))
+
+    def publish_segment(self, seq: int, seg: StoredSegment, *, final: bool) -> LiveEvent:
+        """A segment under an id the caller chose: a live phrase publishes a draft and then
+        its final under one id. Finals join ``segments`` (time order), drafts do not."""
+        payload = segment_payload(seq, seg) | {"final": final}
+        with self._cond:
+            self._drop_final(seq)
+            if final:
+                self._final_by_id[seq] = seg
+                bisect.insort(self.segments, seg, key=lambda s: s.t_start)
+            self._published[seq] = payload
+        return self.publish("segment", payload)
+
+    def withdraw_segment(self, seq: int) -> LiveEvent | None:
+        """Take a published segment back (an echo, or a draft whose final came out empty):
+        a final with the same id and no text, which the screen drops."""
+        with self._cond:
+            payload = self._published.get(seq)
+            if payload is None:
+                return None
+            self._drop_final(seq)
+            payload = self._published[seq] = payload | {"text": "", "final": True}
+        return self.publish("segment", payload)
+
+    def _drop_final(self, seq: int) -> None:
+        """Remove the final stored under ``seq``: by identity, as two phrases may be equal."""
+        old = self._final_by_id.pop(seq, None)
+        if old is not None:
+            index = next(i for i, s in enumerate(self.segments) if s is old)
+            del self.segments[index]
 
     def end(self) -> None:
         if self.state != "ended":

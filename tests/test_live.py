@@ -3,12 +3,14 @@ from pathlib import Path
 
 import pytest
 
+from meeting_copilot.audio import Channel
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.store import import_transcript
 from meeting_copilot.live import LiveHub, RollingSummarizer, start_replay
 from meeting_copilot.rag.providers.fake import FakeLLM
+from meeting_copilot.transcripts import StoredSegment
 
 CORPUS = Path(__file__).parents[1] / "bench" / "kb"
 SUMMARY = (
@@ -279,3 +281,30 @@ def test_a_hub_full_of_running_sessions_refuses_as_busy():
     with pytest.raises(LiveError) as refused:
         hub.create("extra", "replay", owner="x", address="10.0.1.1")
     assert not refused.value.per_address
+
+
+def test_live_session_keeps_finals_in_time_order_and_can_take_one_back():
+    session = LiveHub().create("Звонок", "agent")
+    later = StoredSegment(Channel.ME, 5.0, 6.0, "второе", "второе")
+    earlier = StoredSegment(Channel.THEM, 1.0, 2.0, "первое", "первое")
+    session.publish_segment(1, later, final=False)
+    assert session.segments == []  # a draft is not part of the meeting
+    session.publish_segment(1, later, final=True)
+    session.publish_segment(2, earlier, final=True)
+    assert session.segments == [earlier, later]
+    revised = StoredSegment(Channel.THEM, 1.0, 2.5, "первое, исправлено", "первое")
+    session.publish_segment(2, revised, final=True)
+    assert session.segments == [revised, later]
+
+    event = session.withdraw_segment(1)
+    assert (event.data["id"], event.data["label"], event.data["text"]) == (1, "Я", "")
+    assert event.data["final"] is True
+    assert session.segments == [revised]
+    assert session.withdraw_segment(99) is None
+
+    a = StoredSegment(Channel.ME, 9.0, 9.5, "да", "да")
+    b = StoredSegment(Channel.ME, 9.0, 9.5, "да", "да")  # equal, but another phrase
+    session.publish_segment(3, a, final=True)
+    session.publish_segment(4, b, final=True)
+    session.withdraw_segment(4)
+    assert len(session.segments) == 2 and session.segments[-1] is a

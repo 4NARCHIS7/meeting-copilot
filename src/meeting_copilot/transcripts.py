@@ -56,14 +56,16 @@ def save_meeting(
     segments: list[StoredSegment],
     started_at: str | None = None,
     workspace: str = SHARED,
+    source: str = "file",  # or "live": recorded by the Mac agent
 ) -> int:
     with conn:  # one transaction: either the whole meeting is stored or nothing
         cur = conn.execute(
             "INSERT INTO meetings (workspace, title, source, source_name, started_at,"
-            " duration_s, stt_engine, language) VALUES (?, ?, 'file', ?, ?, ?, ?, ?)",
+            " duration_s, stt_engine, language) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 workspace,
                 title,
+                source,
                 source_name,
                 started_at or datetime.now(UTC).isoformat(timespec="seconds"),
                 duration_s,

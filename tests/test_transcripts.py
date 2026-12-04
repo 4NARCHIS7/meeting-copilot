@@ -3,6 +3,7 @@ from meeting_copilot.db import open_db
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.stt.fake import FakeSTT
 from meeting_copilot.transcripts import (
+    StoredSegment,
     format_timestamp,
     load_segments,
     save_meeting,
@@ -87,3 +88,19 @@ def test_parse_transcript_rejects_unknown_labels_and_stray_text():
         parse_transcript("[00:01] Робот: бип", default_title="x")
     with pytest.raises(ValueError, match="before the first"):
         parse_transcript("просто текст", default_title="x")
+
+
+def test_a_live_meeting_is_saved_as_live(tmp_path):
+    conn = open_db(tmp_path / "db.sqlite3")
+    seg = StoredSegment(Channel.ME, 0.0, 1.0, "привет", "привет")
+    mid = save_meeting(
+        conn,
+        title="Звонок",
+        source_name=None,
+        duration_s=1.0,
+        stt_engine="fake",
+        language="ru",
+        segments=[seg],
+        source="live",
+    )
+    assert conn.execute("SELECT source FROM meetings WHERE id = ?", (mid,)).fetchone()[0] == "live"
