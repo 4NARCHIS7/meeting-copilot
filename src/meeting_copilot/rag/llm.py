@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from meeting_copilot.config import LLMProviderName, Settings
 
@@ -92,6 +92,22 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 # quota and overload (HTTP 429 / 503) during the same tests. Override with MC_LLM_MODEL.
 GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI_DEFAULT_EFFORT = "low"  # Gemini 3 cannot turn thinking off; keep it short for speed
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+# The same Haiku 5.5 as the `claude` provider, without native citations (markers instead).
+OPENROUTER_DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+
+
+def openrouter_options(effort: str | None) -> dict[str, Any]:
+    """Request fields only OpenRouter knows.
+
+    * Live answers need a fast first token, so thinking is off unless
+      MC_LLM_REASONING_EFFORT asks for it (a model that cannot turn it off, such as
+      Opus 5.5, needs an effort there).
+    * Prompts go only to upstream providers that do not collect them: in the public demo
+      they are visitors' questions.
+    """
+    reasoning = {"effort": effort} if effort and effort != "none" else {"enabled": False}
+    return {"reasoning": reasoning, "provider": {"data_collection": "deny"}}
 
 
 def api_key_for(settings: Settings, provider: LLMProviderName) -> str | None:
@@ -99,6 +115,7 @@ def api_key_for(settings: Settings, provider: LLMProviderName) -> str | None:
     specific = {
         LLMProviderName.GEMINI: settings.gemini_api_key,
         LLMProviderName.CLAUDE: settings.claude_api_key,
+        LLMProviderName.OPENROUTER: settings.openrouter_api_key,
     }.get(provider)
     secret = specific or settings.llm_api_key
     return secret.get_secret_value() if secret else None
@@ -134,6 +151,19 @@ def create_llm(settings: Settings) -> LLMProvider:
             max_retries=settings.llm_max_retries,
             local=False,
             reasoning_effort=settings.llm_reasoning_effort or GEMINI_DEFAULT_EFFORT,
+        )
+    if name is LLMProviderName.OPENROUTER:
+        if not key:
+            raise LLMError("No OpenRouter key: put MC_OPENROUTER_API_KEY=... into .env")
+        return OpenAICompatibleLLM(
+            provider="openrouter",
+            model=settings.llm_model or OPENROUTER_DEFAULT_MODEL,
+            base_url=settings.llm_base_url or OPENROUTER_URL,
+            api_key=key,
+            timeout_s=settings.llm_timeout_s,
+            max_retries=settings.llm_max_retries,
+            local=False,
+            extra_body=openrouter_options(settings.llm_reasoning_effort),
         )
     if not settings.llm_model:
         raise LLMError(

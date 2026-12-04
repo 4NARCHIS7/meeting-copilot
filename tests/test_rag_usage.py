@@ -23,6 +23,25 @@ def test_prices():
     assert price_for("openai-compatible", "gemini-x", s2).output == 2.5
 
 
+def test_openrouter_claude_models_cost_what_anthropic_charges():
+    s = load_settings()
+    haiku = price_for("openrouter", "anthropic/claude-haiku-5.5", s)
+    assert haiku == CLAUDE_PRICES["claude-haiku-5-5"]
+    assert (haiku.input, haiku.output) == (0.10, 0.50)  # openrouter.ai/api/v1/models
+    assert (
+        price_for("openrouter", "anthropic/claude-sonnet-5.5", s)
+        == CLAUDE_PRICES["claude-sonnet-5-5"]
+    )
+    # Other models and variants: unknown, so no guessing (the batch tier costs half).
+    assert price_for("openrouter", "anthropic/claude-haiku-5.5:batch", s) is None
+    assert price_for("openrouter", "openai/gpt-x", s) is None
+    assert price_for("openrouter", "claude-haiku-5-5", s) is None
+    # A prompt over 100k tokens costs more on Haiku 5.5, under either name.
+    long = Usage(input_tokens=150_000, output_tokens=0)
+    assert cost_usd(long, haiku, "anthropic/claude-haiku-5.5") == pytest.approx(0.075)
+    assert cost_usd(long, haiku, "claude-haiku-5-5") == pytest.approx(0.075)
+
+
 def test_cost_calculation():
     usage = Usage(input_tokens=10_000, output_tokens=500, cache_read_tokens=1000)
     sonnet = CLAUDE_PRICES["claude-sonnet-5-5"]

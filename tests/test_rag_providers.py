@@ -333,11 +333,15 @@ def test_each_provider_uses_its_own_key_with_a_generic_fallback(monkeypatch):
     assert api_key_for(s, P.OPENAI_COMPATIBLE) == "generic"
     monkeypatch.setenv("MC_CLAUDE_API_KEY", "cla")
     assert api_key_for(load_settings(), P.CLAUDE) == "cla"
+    assert api_key_for(load_settings(), P.OPENROUTER) == "generic"
+    monkeypatch.setenv("MC_OPENROUTER_API_KEY", "or")
+    assert api_key_for(load_settings(), P.OPENROUTER) == "or"
 
 
 def test_keys_never_show_up_in_settings_output(monkeypatch):
     monkeypatch.setenv("MC_GEMINI_API_KEY", "AIza-very-secret")
     monkeypatch.setenv("MC_CLAUDE_API_KEY", "sk-ant-very-secret")
+    monkeypatch.setenv("MC_OPENROUTER_API_KEY", "sk-or-very-secret")
     text = repr(load_settings()) + str(load_settings())
     assert "very-secret" not in text
 
@@ -393,6 +397,109 @@ def test_gemini_prices_follow_announced_dates():
     assert (dec.input, dec.output) == (0.75, 3.75)
     assert (jan.input, jan.output) == (1.50, 7.50)
     assert price_for("gemini", "gemini-9-unknown", s) is None
+
+
+# --------------------------------------------------------------------- OpenRouter
+
+
+def test_openrouter_preset(monkeypatch):
+    monkeypatch.setenv("MC_LLM_PROVIDER", "openrouter")
+    with pytest.raises(LLMError, match="MC_OPENROUTER_API_KEY"):
+        create_llm(load_settings())
+    monkeypatch.setenv("MC_OPENROUTER_API_KEY", "or-key")
+    llm = create_llm(load_settings())
+    assert (llm.provider, llm.model, llm.base_url) == (
+        "openrouter",
+        "anthropic/claude-haiku-5.5",
+        "https://openrouter.ai/api/v1",
+    )
+    assert not llm.local and not llm.native_citations
+    # Fast first token: thinking off; prompts only to providers that do not collect them.
+    assert llm.extra_body == {
+        "reasoning": {"enabled": False},
+        "provider": {"data_collection": "deny"},
+    }
+    monkeypatch.setenv("MC_LLM_REASONING_EFFORT", "low")
+    assert create_llm(load_settings()).extra_body["reasoning"] == {"effort": "low"}
+    monkeypatch.setenv("MC_LLM_REASONING_EFFORT", "none")
+    assert create_llm(load_settings()).extra_body["reasoning"] == {"enabled": False}
+
+
+def openrouter_with(body_lines: list[str], seen: dict) -> OpenAICompatibleLLM:
+    from meeting_copilot.rag.llm import openrouter_options
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        seen["url"] = str(request.url)
+        return httpx.Response(200, content="".join(body_lines).encode())
+
+    return OpenAICompatibleLLM(
+        provider="openrouter",
+        model="anthropic/claude-haiku-5.5",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="k",
+        timeout_s=5,
+        local=False,
+        extra_body=openrouter_options(None),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_openrouter_request_and_keep_alive_comments():
+    seen: dict = {}
+    usage = {"prompt_tokens": 900, "completion_tokens": 12, "total_tokens": 912, "cost": 1.5e-4}
+    llm = openrouter_with(
+        [
+            ": OPENROUTER PROCESSING\n\n",  # keep-alive comment while the model starts
+            f"data: {json.dumps(delta('Релиз '))}\n\n",
+            ": OPENROUTER PROCESSING\n\n",
+            f"data: {json.dumps(delta('14 декабря [1]', 'stop'))}\n\n",
+            f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n",
+            "data: [DONE]\n\n",
+        ],
+        seen,
+    )
+    events = list(llm.stream(REQUEST))
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Релиз 14 декабря [1]"
+    assert (events[-1].usage.input_tokens, events[-1].usage.output_tokens) == (900, 12)
+    assert seen["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    body = seen["body"]
+    assert body["model"] == "anthropic/claude-haiku-5.5"
+    assert body["reasoning"] == {"enabled": False}
+    assert body["provider"] == {"data_collection": "deny"}
+    assert "reasoning_effort" not in body  # OpenRouter's own field instead
+
+
+ERROR_CHUNK = {
+    "error": {"code": 502, "message": "Provider disconnected unexpectedly"},
+    "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "error"}],
+}
+
+
+def test_an_error_inside_the_stream_is_not_a_finished_answer():
+    # HTTP 200, some text, then the upstream provider drops out: an error, not an answer.
+    sleeps: list = []
+    llm = flaky([[delta("Релиз "), ERROR_CHUNK]], sleeps)
+    with pytest.raises(LLMError, match="stream error 502: Provider disconnected"):
+        list(llm.stream(REQUEST))
+    assert sleeps == []  # text was already shown: never silently restarted
+
+
+def test_an_error_inside_the_stream_before_any_text_is_retried():
+    sleeps: list = []
+    llm = flaky([[ERROR_CHUNK], [delta("ok", "stop"), "[DONE]"]], sleeps)
+    events = list(llm.stream(REQUEST))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["ok"]
+    assert len(sleeps) == 1 and llm.retries_done == 1
+    # Not an overload: fails at once.
+    bad = {"error": {"code": 400, "message": "context too long"}}
+    with pytest.raises(LLMError, match="stream error 400"):
+        list(flaky([[bad]], sleeps := []).stream(REQUEST))
+    assert sleeps == []
+    # finish_reason "error" without details is an error too.
+    stopped = {"choices": [{"delta": {"content": ""}, "finish_reason": "error"}]}
+    with pytest.raises(LLMError, match="stopped with an error"):
+        list(flaky([[delta("Ре"), stopped]], []).stream(REQUEST))
 
 
 # ------------------------------------------------------------------------ retries

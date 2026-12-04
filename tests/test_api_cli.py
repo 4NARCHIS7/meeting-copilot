@@ -85,3 +85,53 @@ def test_cli_ingest_reports_rejected_files(tmp_path, capsys):
     bad.write_bytes(b"%PDF-1.7 broken")
     assert main(["ingest", str(bad)]) == 1
     assert "cannot read PDF" in capsys.readouterr().err
+
+
+DEMO_ENV = {
+    "MC_MODE": "demo",
+    "MC_DEMO_SECRET": "s" * 40,
+    "MC_LLM_PROVIDER": "openrouter",
+    "MC_OPENROUTER_API_KEY": "or-key",
+}
+
+
+@pytest.fixture
+def no_server(monkeypatch):
+    """`mc serve` without the server: records whether it would have started."""
+    import uvicorn
+
+    import meeting_copilot.api
+
+    started: list = []
+    monkeypatch.setattr(meeting_copilot.api, "create_app", lambda settings: "app")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    return started
+
+
+def test_demo_starts_only_with_a_model_whose_price_is_known(monkeypatch, no_server, capsys):
+    for key, value in DEMO_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MC_LLM_MODEL", "some-vendor/unpriced-model")
+    assert main(["serve"]) == 2  # the daily budget could not apply to it
+    assert "no known price" in capsys.readouterr().err and no_server == []
+    monkeypatch.delenv("MC_LLM_MODEL")  # default: Haiku 5.5, built-in price
+    assert main(["serve"]) == 0 and no_server == ["app"]
+
+
+def test_demo_with_a_custom_price_or_a_free_model_starts(monkeypatch, no_server):
+    for key, value in DEMO_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MC_LLM_MODEL", "some-vendor/unpriced-model")
+    monkeypatch.setenv("MC_LLM_PRICE_INPUT_PER_MTOK", "1")
+    monkeypatch.setenv("MC_LLM_PRICE_OUTPUT_PER_MTOK", "5")
+    assert main(["serve"]) == 0
+    monkeypatch.setenv("MC_LLM_PROVIDER", "fake")
+    assert main(["serve"]) == 0 and len(no_server) == 2
+
+
+def test_demo_without_a_key_stops_before_serving(monkeypatch, no_server, capsys):
+    for key, value in DEMO_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("MC_OPENROUTER_API_KEY")
+    assert main(["serve"]) == 1
+    assert "MC_OPENROUTER_API_KEY" in capsys.readouterr().err and no_server == []

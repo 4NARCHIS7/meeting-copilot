@@ -1,4 +1,4 @@
-"""Any OpenAI-compatible /chat/completions API: Ollama locally, Gemini, OpenAI, vLLM...
+"""Any OpenAI-compatible /chat/completions API: Ollama locally, Gemini, OpenRouter, vLLM...
 
 Streams Server-Sent Events with httpx. Citations are not native here: the model writes
 "[N]" markers and a quote list, verified afterwards by ``rag.citations``.
@@ -106,6 +106,15 @@ def _suggested_wait(response: httpx.Response, raw: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _stream_error(provider: str, error: object) -> Exception:
+    """A failure reported inside the stream after HTTP 200 (OpenRouter: the upstream
+    provider dropped out). Retried like the same HTTP status, but only before any text."""
+    code = error.get("code") if isinstance(error, dict) else None
+    message = error.get("message", "") if isinstance(error, dict) else error
+    text = f"{provider} stream error {code}: {' '.join(str(message).split())[:240]}"
+    return _Retryable(text) if code in RETRY_STATUSES else LLMError(text)
+
+
 class OpenAICompatibleLLM:
     """Retries overload / rate-limit answers (429, 5xx) and network hiccups with exponential
     backoff, honouring the wait the server suggests - but only before any text has been
@@ -123,6 +132,7 @@ class OpenAICompatibleLLM:
         timeout_s: float,
         local: bool,
         reasoning_effort: str | None = None,
+        extra_body: dict | None = None,  # provider-specific request fields (OpenRouter)
         max_retries: int = 3,
         backoff_s: float = 1.0,
         max_wait_s: float = 30.0,
@@ -134,6 +144,7 @@ class OpenAICompatibleLLM:
         self.base_url = base_url.rstrip("/")
         self.local = local
         self.reasoning_effort = reasoning_effort
+        self.extra_body = dict(extra_body or {})
         self.max_retries = max_retries
         self.backoff_s = backoff_s
         self.max_wait_s = max_wait_s
@@ -160,6 +171,7 @@ class OpenAICompatibleLLM:
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
+        body.update(self.extra_body)
         attempt = 0
         while True:
             produced: list[str] = []
@@ -189,12 +201,14 @@ class OpenAICompatibleLLM:
                         raise _Retryable(message, _suggested_wait(response, raw))
                     raise LLMError(message)
                 for line in response.iter_lines():
-                    if not line.startswith("data:"):
+                    if not line.startswith("data:"):  # also ": keep-alive" comments
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
                     chunk = json.loads(data)
+                    if chunk.get("error"):
+                        raise _stream_error(self.provider, chunk["error"])
                     if chunk.get("usage"):
                         usage = _usage(chunk["usage"])
                     for choice in chunk.get("choices") or []:
@@ -205,6 +219,8 @@ class OpenAICompatibleLLM:
                             yield TextDelta(visible)
                         if choice.get("finish_reason") == "length":
                             stop_reason = "max_tokens"
+                        elif choice.get("finish_reason") == "error":
+                            raise LLMError(f"{self.provider}: the answer stopped with an error")
         except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
             raise _Retryable(
                 f"{self.provider} at {self.base_url}: {exc.__class__.__name__}"

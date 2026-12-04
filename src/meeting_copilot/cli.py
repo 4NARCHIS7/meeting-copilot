@@ -334,6 +334,19 @@ def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
 
     from meeting_copilot.api import create_app
 
+    if settings.mode is Mode.DEMO:
+        from meeting_copilot.rag.llm import create_llm
+        from meeting_copilot.rag.usage import price_for
+
+        llm = create_llm(settings)  # a missing key stops the server here, not a visitor
+        if not llm.local and price_for(llm.provider, llm.model, settings) is None:
+            print(
+                f"{llm.provider}/{llm.model} has no known price, so the daily budget could"
+                " not cap a public demo. Pick a model with a built-in price or set"
+                " MC_LLM_PRICE_INPUT_PER_MTOK and MC_LLM_PRICE_OUTPUT_PER_MTOK.",
+                file=sys.stderr,
+            )
+            return 2
     uvicorn.run(
         create_app(settings),
         host=settings.api_host,

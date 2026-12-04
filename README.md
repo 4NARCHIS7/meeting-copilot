@@ -22,8 +22,8 @@ On the evaluation corpus: hybrid recall@5 94%, recall@1 65%, p95 latency 5 ms. D
 known weak spots: [docs/decisions/0002-knowledge-base-search.md](docs/decisions/0002-knowledge-base-search.md).
 
 **Answers: every claim cites a verified quote, or the assistant refuses.** Works with Gemini,
-Claude (native citations), Ollama locally or any OpenAI-compatible API; each provider has its
-own key in `.env`, switching is one setting. Links are never
+Claude (native citations), OpenRouter, Ollama locally or any OpenAI-compatible API; each
+provider has its own key in `.env`, switching is one setting. Links are never
 passed through, planted instructions are flagged, every model call is costed and capped by a
 daily budget: [docs/decisions/0003-grounded-answers.md](docs/decisions/0003-grounded-answers.md).
 

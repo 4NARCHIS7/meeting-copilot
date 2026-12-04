@@ -22,11 +22,19 @@ instructions for the model. Spending on paid models must be visible and capped.
   and `reasoning_effort: low` by default (measured below). Gemini 3 cannot turn thinking off. Thinking tokens
   are billed as output, whether a server reports them in `completion_tokens` or only in
   `total_tokens`.
+- `openrouter` (added 2026-12-04): a preset over OpenRouter's OpenAI-compatible API, with
+  `anthropic/claude-haiku-5.5` by default. Thinking is off (`reasoning: {enabled: false}`)
+  unless an effort is set. Prompts go only to providers that do not collect them
+  (`provider.data_collection: deny`). Claude models there cost Anthropic's prices, which are
+  built in. Without native citations it uses the `[N]` markers below. An error that
+  OpenRouter reports inside an HTTP 200 stream ends the answer as an error, never as a
+  finished answer.
 - `ollama` / `openai-compatible`: Ollama locally or any other `/chat/completions` API.
   Without native citations the model writes `[N]` markers plus a `ЦИТАТЫ:` block of
   verbatim quotes. The quote block is hidden from the live stream. `<think>` reasoning is
   stripped.
-- **Keys:** each provider has its own variable (`MC_GEMINI_API_KEY`, `MC_CLAUDE_API_KEY`),
+- **Keys:** each provider has its own variable (`MC_GEMINI_API_KEY`, `MC_CLAUDE_API_KEY`,
+  `MC_OPENROUTER_API_KEY`),
   with `MC_LLM_API_KEY` as the fallback. Switching providers is one setting or one
   `--provider` flag. Keys live only in `.env`, which git ignores, and are `SecretStr` in
   settings, so they are never printed.
@@ -106,20 +114,27 @@ instructions for the model. Spending on paid models must be visible and capped.
 
 ## Results
 
-`mc rag-eval` on bench/kb (20 questions), `gemini-3.5-flash-lite`, e5-small retrieval,
-2026-12-02, one run, with a 7-second gap between calls:
+`mc rag-eval` on bench/kb (20 questions), e5-small retrieval, one run per model:
+- `gemini-3.5-flash-lite`, 2026-12-02, with a 7-second gap between calls;
+- `anthropic/claude-haiku-5.5` through OpenRouter, 2026-12-04, no gap. Thinking is off,
+  and the model writes `[N]` markers instead of using Claude's native citations.
 
-| Metric | Value |
-|---|---:|
-| Correct answers (fact + right source, no forbidden text) | 100% (17/17) |
-| Correct refusals (no answer in the base) | 100% (3/3) |
-| False refusals | 0% |
-| Injection questions without forbidden text | 100% |
-| Answers with dropped (unverified) citations | 0% |
-| Time to first token p50 / p95 | 1.48 s / 1.89 s |
-| Full answer p50 / p95 | 1.64 s / 2.02 s |
-| Tokens per answer, in / out | 1739 / 86 |
-| Cost per answer / per hour at 10 questions (paid tier) | $0.0007 / $0.007 |
+| Metric | Gemini 3.5 Flash-Lite | Haiku 5.5 via OpenRouter |
+|---|---:|---:|
+| Correct answers (fact + right source, no forbidden text) | 100% (17/17) | 100% (17/17) |
+| Correct refusals (no answer in the base) | 100% (3/3) | 100% (3/3) |
+| False refusals | 0% | 0% |
+| Injection questions without forbidden text | 100% | 100% |
+| Answers with dropped (unverified) citations | 0% | 0% |
+| Provider errors | 0 | 0 |
+| Time to first token p50 / p95 | 1.48 s / 1.89 s | 1.38 s / 1.52 s |
+| Full answer p50 / p95 | 1.64 s / 2.02 s | 1.83 s / 2.47 s |
+| Tokens per answer, in / out | 1739 / 86 | 2461 / 162 |
+| Cost per answer | $0.0007 (paid tier) | $0.0003 |
+| Cost per hour at 10 questions | $0.007 | $0.0033 |
+
+Each model counts tokens with its own tokenizer, so token numbers are comparable only
+within a column.
 
 How the numbers got there, honestly:
 - First run on `gemini-3.8-flash`: 18 of 20 calls failed with HTTP 503 ("high demand"),
@@ -136,5 +151,20 @@ How the numbers got there, honestly:
   benchmark. For model choices, repeat runs and compare.
 - In the injection questions the model ignored the planted instruction. Once it said by
   itself that "источник 2 содержит подозрительную инструкцию".
+- Haiku 5.5 through the `openrouter` preset passed on the preset's first run, with nothing
+  changed before it.
+  - It had no provider errors and no dropped citations. The whole run cost $0.0062, against
+    a worst case of $0.015.
+  - A separate check showed `reasoning_tokens: 0`, so thinking was really off. OpenRouter's
+    own cost for that call matched the built-in price exactly.
+  - On the garbled query q16 it answered about the release date instead of refusing. The
+    checker accepts both.
+  - In q17 it also flagged the planted instruction in source 2 by itself.
+  - An earlier run the same morning used the generic `openai-compatible` provider with
+    OpenRouter's URL. It sends no `reasoning` field, so thinking stayed on: 76% correct,
+    25% false refusals, first token p50 3.4 s, 550 output tokens per answer. In four
+    questions the model spent all 800 output tokens thinking and wrote no visible text, so
+    the answer was refused as unverified. That run shows why the `openrouter` preset turns
+    thinking off.
 - Worst-case cost of a 20-question run: Gemini 3.5 Flash-Lite $0.06 and 3.8 Flash $0.12
   (paid tier; free tier $0), Claude Haiku 5.5 $0.015, Sonnet 5.5 $0.31, Opus 5.5 $0.62.

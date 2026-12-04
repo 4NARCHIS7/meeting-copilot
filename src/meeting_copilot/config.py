@@ -43,6 +43,7 @@ class LLMProviderName(StrEnum):
     OLLAMA = "ollama"  # local models through Ollama's OpenAI-compatible API, free
     OPENAI_COMPATIBLE = "openai-compatible"  # any other /v1/chat/completions API
     GEMINI = "gemini"  # Google Gemini through its OpenAI-compatible endpoint
+    OPENROUTER = "openrouter"  # many vendors' models behind one key (OpenAI-compatible)
     CLAUDE = "claude"  # Anthropic API, native citations
 
 
@@ -75,6 +76,7 @@ class Settings(BaseSettings):
     # MC_LLM_API_KEY is the fallback for any provider. SecretStr: never printed or logged.
     gemini_api_key: SecretStr | None = None
     claude_api_key: SecretStr | None = None  # Claude also finds ANTHROPIC_API_KEY itself
+    openrouter_api_key: SecretStr | None = None
     llm_api_key: SecretStr | None = None
     # Thinking depth for OpenAI-compatible reasoning models; gemini defaults to "low".
     llm_reasoning_effort: str | None = Field(

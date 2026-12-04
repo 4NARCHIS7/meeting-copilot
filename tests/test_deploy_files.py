@@ -38,7 +38,7 @@ def test_every_mc_variable_in_the_deployment_is_a_real_setting():
 
 def test_app_env_example_has_no_values_for_secrets():
     example = (ROOT / "deploy" / "app.env.example").read_text(encoding="utf-8")
-    for secret in ("MC_DEMO_SECRET", "MC_GEMINI_API_KEY"):
+    for secret in ("MC_DEMO_SECRET", "MC_OPENROUTER_API_KEY"):
         assert re.search(rf"^{secret}=$", example, re.M), secret
 
 

@@ -39,6 +39,15 @@ CLAUDE_PRICES: dict[str, Price] = {
     "claude-sonnet-5-5": Price(2.0, 10.0, 2.50, 0.10),
     "claude-haiku-5-5": Price(0.10, 0.50, 0.125, 0.01),
 }
+# OpenRouter charges Anthropic's prices for the same models (openrouter.ai/api/v1/models,
+# checked 2026-12-04); its names differ: "anthropic/claude-haiku-5.5".
+
+
+def claude_name(model: str) -> str:
+    """Anthropic's model name, also for OpenRouter's "anthropic/claude-haiku-5.5"."""
+    return model.removeprefix("anthropic/").replace(".", "-")
+
+
 # Haiku 5.5 charges more when the whole prompt is over 100k tokens (never the case here).
 HAIKU_LONG_PROMPT = Price(0.50, 2.50, 0.625, 0.05)
 HAIKU_LONG_PROMPT_TOKENS = 100_000
@@ -75,6 +84,12 @@ def price_for(
         return FREE
     if provider == "claude" and model in CLAUDE_PRICES:
         return CLAUDE_PRICES[model]
+    if (
+        provider == "openrouter"
+        and model.startswith("anthropic/")
+        and (price := CLAUDE_PRICES.get(claude_name(model)))
+    ):
+        return price
     if provider == "gemini" and (price := gemini_price(model, today or datetime.now(UTC).date())):
         return price
     if (
@@ -90,7 +105,7 @@ def cost_usd(usage: Usage, price: Price | None, model: str = "") -> float | None
     if price is None:
         return None
     prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-    if model == "claude-haiku-5-5" and prompt > HAIKU_LONG_PROMPT_TOKENS:
+    if claude_name(model) == "claude-haiku-5-5" and prompt > HAIKU_LONG_PROMPT_TOKENS:
         price = HAIKU_LONG_PROMPT
     total = (
         usage.input_tokens * price.input

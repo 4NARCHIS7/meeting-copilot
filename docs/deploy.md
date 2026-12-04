@@ -14,16 +14,18 @@ SQLite in a volume) and `caddy`. Why it is built this way:
 | Disk | 15 GB SSD | 25 GB SSD (the image is about 1.5 GB, half of it the e5 model) |
 | Architecture | x86_64 or arm64 | either; all dependencies have Linux wheels for both |
 | OS | Ubuntu 24.04 LTS or Debian 12 | |
-| Region | EU (Gemini API is available there) | |
+| Region | EU (the model APIs, Gemini included, are available there) | |
 | Network | a public IPv4 address, inbound 22, 80, 443 | |
 
 Any cloud with such a VPS for a few euros a month will do. You also need:
 - **SSH access by key.**
 - **A name for the site:** your own domain with an A record pointing at the server, or the
   free `sslip.io` name of its address (`203.0.113.10` → `203-0-113-10.sslip.io`, no setup).
-- **A Gemini API key for the demo.** Make a separate key on a paid project and set a
-  spending limit in Google AI Studio. On the free tier Google may use prompts (here:
-  visitors' questions) to improve its products.
+- **An OpenRouter API key for the demo.** The demo answers with Claude Haiku 5.5 through
+  OpenRouter. Make a separate key for it and give the key a credit limit on openrouter.ai.
+  The app's own daily budget (`MC_LLM_DAILY_BUDGET_USD`) is a second cap.
+  A paid Gemini key works too (`MC_LLM_PROVIDER=gemini`). On Gemini's free tier Google may
+  use prompts (here: visitors' questions) to improve its products.
 
 ## First deployment
 
@@ -42,7 +44,7 @@ cd meeting-copilot
 
 cp deploy/app.env.example deploy/app.env && chmod 600 deploy/app.env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'  # -> MC_DEMO_SECRET
-nano deploy/app.env            # MC_DEMO_SECRET, MC_GEMINI_API_KEY, budget
+nano deploy/app.env            # MC_DEMO_SECRET, MC_OPENROUTER_API_KEY, budget
 cp deploy/caddy.env.example deploy/caddy.env
 nano deploy/caddy.env          # SITE_ADDRESS=your.domain or 1-2-3-4.sslip.io
 
