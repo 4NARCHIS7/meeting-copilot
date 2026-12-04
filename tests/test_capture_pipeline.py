@@ -1,0 +1,264 @@
+"""Live transcription without a microphone or a model: synthetic audio, an energy VAD and
+a scripted engine. Each phrase in a test is its own constant level and the engine turns
+the level back into the text the test gave it, so every result can be checked exactly."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from meeting_copilot.audio import Channel
+from meeting_copilot.capture.phrases import CutterConfig
+from meeting_copilot.capture.pipeline import LiveCapture, is_echo
+from meeting_copilot.capture.vad import WINDOW, EnergyVAD
+from meeting_copilot.glossary import Glossary, Term
+from meeting_copilot.live import LiveHub
+from meeting_copilot.stt.base import Segment, STTEngine
+
+W = WINDOW
+SR = 16_000
+
+
+def wins(n: int, value: float = 0.0) -> np.ndarray:
+    """``n`` VAD windows of a constant level."""
+    return np.full(n * W, value, dtype=np.float32)
+
+
+def cat(*parts: np.ndarray) -> np.ndarray:
+    return np.concatenate(parts)
+
+
+class LevelSTT(STTEngine):
+    """Turns a phrase's loudest level back into the text the test gave that level.
+    ``gate``: every call waits for it, to hold the worker at a known point."""
+
+    name = "level"
+    supports_prompt = True
+
+    def __init__(self, texts: dict[float, str], gate: threading.Event | None = None):
+        self.texts = texts
+        self.gate = gate
+        self.calls: list[dict] = []
+
+    def transcribe(self, samples, *, language, prompt=None, timestamps=True):
+        level = round(float(np.max(np.abs(samples))), 2) if len(samples) else 0.0
+        self.calls.append({"level": level, "prompt": prompt, "timestamps": timestamps})
+        if self.gate is not None:
+            assert self.gate.wait(5), "the test never opened the gate"
+        text = self.texts.get(level, "")
+        if isinstance(text, Exception):
+            raise text
+        return [Segment(0.0, len(samples) / SR, text)] if text else []
+
+
+GLOSSARY = Glossary([Term("Kubernetes", ("кубернетис",))])
+
+
+def make_capture(engine, channels=(Channel.ME, Channel.THEM), **kwargs):
+    session = LiveHub().create("Звонок", "agent")
+    capture = LiveCapture(
+        session,
+        engine,
+        EnergyVAD(),
+        channels=list(channels),
+        language="ru",
+        glossary=GLOSSARY,
+        **kwargs,
+    )
+    return session, capture
+
+
+def segment_events(session) -> list[tuple[int, bool, str, str]]:
+    return [
+        (e.data["id"], e.data["final"], e.data["channel"], e.data["text"])
+        for e in session.events
+        if e.type == "segment"
+    ]
+
+
+def wait_for(predicate, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.005)
+
+
+def phrase(level: float, start: int = 10, length: int = 30, total: int = 70) -> np.ndarray:
+    """Silence, ``length`` windows at ``level`` from window ``start``, then silence."""
+    return cat(wins(start), wins(length, level), wins(total - start - length))
+
+
+def test_two_channels_become_one_timeline_of_text():
+    engine = LevelSTT({0.3: "привет, кубернетис уже поднят", 0.5: "отлично, спасибо"})
+    session, capture = make_capture(engine)
+    capture.feed(Channel.ME, phrase(0.3))
+    capture.feed(Channel.THEM, phrase(0.5, start=50, total=110))
+    result = capture.finish()
+
+    assert [(s.channel, s.text) for s in result] == [
+        (Channel.ME, "привет, Kubernetes уже поднят"),
+        (Channel.THEM, "отлично, спасибо"),
+    ]
+    assert result[0].text_raw == "привет, кубернетис уже поднят"
+    assert result[0].t_start == pytest.approx(4 * W / SR, abs=1e-3)
+    assert session.segments == result
+    assert sorted(e[0] for e in segment_events(session)) == [1, 2]
+    assert all(call["timestamps"] is False for call in engine.calls)  # live: text only
+    assert all(call["prompt"] == GLOSSARY.prompt() for call in engine.calls)
+    assert capture.stats.finals == 2 and capture.stats.drafts == 0
+    assert capture.duration_s == pytest.approx(110 * W / SR)
+
+
+def test_a_draft_and_its_final_share_one_segment_id():
+    engine = LevelSTT({0.3: "это длинная фраза"})
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, cat(wins(10), wins(70, 0.3)))  # 2 s in: a draft
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.ME, wins(30))
+    capture.finish()
+    assert segment_events(session) == [
+        (1, False, "me", "это длинная фраза"),
+        (1, True, "me", "это длинная фраза"),
+    ]
+    assert len(session.segments) == 1 and capture.stats.drafts == 1
+
+
+def test_finals_go_first_and_stale_drafts_are_skipped():
+    gate = threading.Event()
+    engine = LevelSTT({0.3: "фраза"}, gate=gate)
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, cat(wins(10), wins(70, 0.3)))
+    wait_for(lambda: len(engine.calls) == 1)  # the worker is busy with the first draft
+    capture.feed(Channel.ME, wins(130, 0.3))  # two more drafts: only the newest waits
+    capture.feed(Channel.ME, wins(30))  # and the final
+    gate.set()
+    capture.finish()
+    assert len(engine.calls) == 2  # first draft, then the final; the waiting draft is dropped
+    assert [(i, final) for i, final, _, _ in segment_events(session)] == [(1, False), (1, True)]
+
+
+def test_an_echo_of_the_other_side_in_the_microphone_is_dropped():
+    engine = LevelSTT({0.5: "Релиз переносим на пятницу.", 0.4: "релиз переносим на пятницу"})
+    session, capture = make_capture(engine)
+    capture.feed(Channel.THEM, phrase(0.5))
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.ME, phrase(0.4, start=12))
+    result = capture.finish()
+    assert [s.channel for s in result] == [Channel.THEM]
+    assert [e[2] for e in segment_events(session)] == ["them"]  # never shown
+    assert capture.stats.echoes == 1
+
+
+def test_an_echo_shown_first_is_withdrawn_when_the_other_side_arrives():
+    engine = LevelSTT({0.4: "релиз переносим на пятницу", 0.5: "Релиз переносим на пятницу."})
+    session, capture = make_capture(engine)
+    capture.feed(Channel.ME, phrase(0.4, start=12))
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.THEM, phrase(0.5))
+    result = capture.finish()
+    assert [s.channel for s in result] == [Channel.THEM]
+    assert session.segments == result
+    assert segment_events(session) == [
+        (1, True, "me", "релиз переносим на пятницу"),
+        (1, True, "me", ""),  # taken back
+        (2, True, "them", "Релиз переносим на пятницу."),
+    ]
+
+
+def test_same_words_at_another_time_or_other_words_at_the_same_time_are_kept():
+    engine = LevelSTT({0.5: "да, согласен", 0.4: "да, согласен", 0.3: "нет, подожди"})
+    _, capture = make_capture(engine)
+    capture.feed(Channel.THEM, phrase(0.5, start=10, total=400))
+    capture.feed(Channel.ME, cat(phrase(0.3, start=10), phrase(0.4, start=200, total=330)))
+    result = capture.finish()
+    assert [(s.channel, s.text) for s in result] == [
+        (Channel.ME, "нет, подожди"),
+        (Channel.THEM, "да, согласен"),
+        (Channel.ME, "да, согласен"),  # ~8 s later: an answer, not an echo
+    ]
+    assert capture.stats.echoes == 0
+    assert is_echo(result[2], result[1]) is False
+
+
+def test_hallucinations_and_empty_results_never_reach_the_screen():
+    engine = LevelSTT({0.3: "Продолжение следует...", 0.5: ""})
+    session, capture = make_capture(engine)
+    capture.feed(Channel.ME, phrase(0.3))
+    capture.feed(Channel.THEM, phrase(0.5))
+    assert capture.finish() == []
+    assert segment_events(session) == []
+
+
+def test_a_draft_on_screen_is_withdrawn_when_its_final_comes_out_empty():
+    engine = LevelSTT({0.3: "э-э"})
+    config = CutterConfig(min_speech_s=5.0, partial_every_s=1.0)
+    session, capture = make_capture(engine, channels=[Channel.ME], cutter=config)
+    capture.feed(Channel.ME, cat(wins(10), wins(40, 0.3)))
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.ME, wins(30))
+    assert capture.finish() == []
+    assert segment_events(session) == [(1, False, "me", "э-э"), (1, True, "me", "")]
+
+
+def test_a_phrase_that_fails_is_reported_and_the_rest_goes_on():
+    engine = LevelSTT({0.3: RuntimeError("model crashed"), 0.5: "дальше всё хорошо"})
+    session, capture = make_capture(engine)
+    capture.feed(Channel.ME, phrase(0.3))
+    capture.feed(Channel.THEM, phrase(0.5, start=50, total=110))
+    result = capture.finish()
+    assert [s.text for s in result] == ["дальше всё хорошо"]
+    notices = [e.data for e in session.events if e.type == "notice"]
+    assert notices == [{"level": "warning", "message": "Фраза не распозналась"}]
+    assert capture.stats.failures == 1
+
+
+def test_audio_for_a_channel_that_was_not_announced_is_refused():
+    _, capture = make_capture(LevelSTT({}), channels=[Channel.ME])
+    with pytest.raises(ValueError, match="them"):
+        capture.feed(Channel.THEM, wins(10))
+    assert capture.finish() == []
+
+
+def test_latency_is_measured_from_when_the_end_of_speech_arrived():
+    now = [0.0]
+    gate = threading.Event()
+    finals_seen: list[int] = []
+    engine = LevelSTT({0.3: "привет"}, gate=gate)
+    _, capture = make_capture(
+        engine,
+        channels=[Channel.ME],
+        clock=lambda: now[0],
+        on_final=lambda: finals_seen.append(1),
+    )
+    audio = phrase(0.3)  # speech ends at sample 40 * 512 = 20480: in the 13th 0.1 s chunk
+    for i in range(0, len(audio), 1600):
+        now[0] = i / 1600 * 0.1
+        capture.feed(Channel.ME, audio[i : i + 1600])
+    now[0] = 5.0  # the model took its time
+    gate.set()
+    capture.finish()
+    assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
+    assert capture.stats.summary() == {
+        "drafts": 0,
+        "finals": 1,
+        "echoes_dropped": 0,
+        "failures": 0,
+        "latency_p50_s": 3.8,
+        "latency_p95_s": 3.8,
+        "latency_max_s": 3.8,
+    }
+    assert finals_seen == [1]
+
+
+def test_only_text_leaves_the_pipeline():
+    engine = LevelSTT({0.3: "привет"})
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, phrase(0.3))
+    capture.finish()
+    plain = (str, int, float, bool, Channel, type(None))
+    assert all(isinstance(v, plain) for s in session.segments for v in vars(s).values())
+    assert all(isinstance(v, plain) for e in session.events for v in e.data.values())

@@ -1,0 +1,262 @@
+"""Phrases of a live call transcribed and published as segment events.
+
+``LiveCapture.feed`` runs in the connection's thread: the VAD and the phrase cutters are
+cheap. Speech recognition is not, so one worker thread per session does it, finals before
+drafts. A draft that is still waiting when a newer draft of the same phrase arrives is
+replaced, and a phrase whose final already came gets no more drafts: the queue never
+grows faster than the model can follow.
+
+Echo: with loudspeakers instead of headphones, the microphone also hears the other side.
+Such a "me" phrase overlaps a "them" phrase in time and says nearly the same words, so it
+is dropped (or withdrawn, when it was published first).
+
+Only text leaves this module: a phrase's audio is dropped once it is transcribed.
+"""
+
+from __future__ import annotations
+
+import difflib
+import itertools
+import logging
+import queue
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from meeting_copilot.audio import Channel
+from meeting_copilot.capture.phrases import CutterConfig, PhraseAudio, PhraseCutter
+from meeting_copilot.capture.vad import SAMPLE_RATE, VADModel
+from meeting_copilot.glossary import Glossary
+from meeting_copilot.live import LiveSession
+from meeting_copilot.stt.base import STTEngine, is_hallucination
+from meeting_copilot.transcripts import StoredSegment
+
+log = logging.getLogger("meeting_copilot.capture")
+
+ECHO_SIMILARITY = 0.6  # share of matching characters between a "me" and a "them" phrase
+ECHO_SLACK_S = 1.0  # how far apart in time they may still be one sound
+_FINAL, _DRAFT, _STOP = 0, 1, 2  # queue priorities
+
+
+def _norm(text: str) -> str:
+    text = text.lower().replace("ё", "е")
+    return " ".join("".join(ch for ch in text if ch.isalnum() or ch.isspace()).split())
+
+
+def is_echo(me: StoredSegment, them: StoredSegment) -> bool:
+    if min(me.t_end, them.t_end) - max(me.t_start, them.t_start) < -ECHO_SLACK_S:
+        return False
+    a, b = _norm(me.text), _norm(them.text)
+    return bool(a and b) and difflib.SequenceMatcher(None, a, b).ratio() >= ECHO_SIMILARITY
+
+
+@dataclass
+class CaptureStats:
+    drafts: int = 0
+    finals: int = 0
+    echoes: int = 0
+    failures: int = 0
+    latencies: list[float] = field(default_factory=list)  # end of speech -> final published
+
+    def summary(self) -> dict[str, object]:
+        lat = sorted(self.latencies)
+
+        def pct(p: float) -> float | None:
+            return round(lat[min(len(lat) - 1, int(p * len(lat)))], 3) if lat else None
+
+        return {
+            "drafts": self.drafts,
+            "finals": self.finals,
+            "echoes_dropped": self.echoes,
+            "failures": self.failures,
+            "latency_p50_s": pct(0.5),
+            "latency_p95_s": pct(0.95),
+            "latency_max_s": round(lat[-1], 3) if lat else None,
+        }
+
+
+class LiveCapture:
+    def __init__(
+        self,
+        session: LiveSession,
+        engine: STTEngine,
+        vad: VADModel,
+        *,
+        channels: list[Channel],
+        language: str,
+        glossary: Glossary,
+        cutter: CutterConfig | None = None,
+        on_final: Callable[[], object] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.session = session
+        self.engine = engine
+        self.language = language
+        self.glossary = glossary
+        self.prompt = glossary.prompt() if engine.supports_prompt else None
+        self.on_final = on_final
+        self.clock = clock
+        self.stats = CaptureStats()
+        self._cutters = {ch: PhraseCutter(vad.stream(), cutter) for ch in channels}
+        self._received = dict.fromkeys(channels, 0)  # samples per channel so far
+        self._arrivals: dict[Channel, deque[tuple[int, float]]] = {
+            ch: deque(maxlen=4096) for ch in channels
+        }
+        self._queue: queue.PriorityQueue = queue.PriorityQueue()
+        self._order = itertools.count()
+        self._lock = threading.Lock()
+        self._drafts: dict[tuple[Channel, int], PhraseAudio] = {}  # newest waiting draft
+        self._finalized: set[tuple[Channel, int]] = set()
+        self._ids: dict[tuple[Channel, int], int] = {}  # phrase -> segment id in the session
+        self._shown: set[int] = set()  # segment ids with text on screen (draft or final)
+        self._finals: dict[int, StoredSegment] = {}  # published finals by segment id
+        self._next_id = itertools.count(1)
+        self._finishing = False
+        self._worker = threading.Thread(target=self._run, daemon=True, name=f"capture-{session.id}")
+        self._worker.start()
+
+    @property
+    def duration_s(self) -> float:
+        return max(self._received.values(), default=0) / SAMPLE_RATE
+
+    def feed(self, channel: Channel, samples: np.ndarray) -> None:
+        """Audio of one channel, in order. Not thread-safe: one connection feeds it."""
+        cutter = self._cutters.get(channel)
+        if cutter is None:
+            raise ValueError(f"channel {channel.value!r} was not announced")
+        self._received[channel] += len(samples)
+        with self._lock:  # the worker reads the arrival times
+            self._arrivals[channel].append((self._received[channel], self.clock()))
+        for phrase in cutter.feed(samples):
+            self._submit(channel, phrase)
+
+    def finish(self, timeout: float = 300.0) -> list[StoredSegment]:
+        """End of the call: the last phrases are cut and transcribed (drafts are skipped).
+        Returns the final segments in time order."""
+        for channel, cutter in self._cutters.items():
+            for phrase in cutter.flush():
+                self._submit(channel, phrase)
+        self._finishing = True
+        self._queue.put((_STOP, next(self._order), None, None))
+        self._worker.join(timeout)
+        with self._lock:
+            return sorted(self._finals.values(), key=lambda s: (s.t_start, s.channel.value))
+
+    # ------------------------------------------------------------------ worker
+
+    def _submit(self, channel: Channel, phrase: PhraseAudio) -> None:
+        key = (channel, phrase.key)
+        if phrase.final:
+            self._queue.put((_FINAL, next(self._order), channel, phrase))
+            return
+        with self._lock:
+            waiting = key in self._drafts
+            self._drafts[key] = phrase  # the worker takes the newest one
+        if not waiting:
+            self._queue.put((_DRAFT, next(self._order), channel, key))
+
+    def _run(self) -> None:
+        while True:
+            priority, _, channel, item = self._queue.get()
+            if priority == _STOP:
+                return
+            try:
+                if priority == _FINAL:
+                    self._final(channel, item)
+                elif not self._finishing:
+                    self._draft(channel, item)
+            except Exception:  # one bad phrase must not stop the transcript
+                log.exception("live transcription failed")
+                self.stats.failures += 1
+                self.session.publish(
+                    "notice", {"level": "warning", "message": "Фраза не распозналась"}
+                )
+
+    def _recognize(self, samples: np.ndarray) -> tuple[str, str]:
+        if not len(samples):
+            return "", ""
+        segments = self.engine.transcribe(
+            samples, language=self.language, prompt=self.prompt, timestamps=False
+        )
+        raw = " ".join(s.text.strip() for s in segments if s.text.strip())
+        if not raw or is_hallucination(raw):
+            return "", raw
+        return self.glossary.apply(raw), raw
+
+    def _draft(self, channel: Channel, key: tuple[Channel, int]) -> None:
+        with self._lock:
+            phrase = self._drafts.pop(key, None)
+            if phrase is None or key in self._finalized:
+                return
+        text, raw = self._recognize(phrase.samples)
+        with self._lock:
+            if not text or key in self._finalized:  # the final overtook it
+                return
+            seg_id = self._segment_id(key)
+            self._shown.add(seg_id)
+        self.stats.drafts += 1
+        self.session.publish_segment(seg_id, self._segment(channel, phrase, text, raw), final=False)
+
+    def _final(self, channel: Channel, phrase: PhraseAudio) -> None:
+        key = (channel, phrase.key)
+        with self._lock:
+            self._finalized.add(key)
+            self._drafts.pop(key, None)
+        text, raw = self._recognize(phrase.samples)
+        segment = self._segment(channel, phrase, text, raw)
+        withdrawn: list[int] = []
+        with self._lock:
+            seg_id = self._segment_id(key)
+            if (
+                text
+                and channel is Channel.ME
+                and any(
+                    is_echo(segment, s) for s in self._finals.values() if s.channel is Channel.THEM
+                )
+            ):
+                self.stats.echoes += 1
+                text = ""
+            if text and channel is Channel.THEM:
+                withdrawn = [
+                    i
+                    for i, s in self._finals.items()
+                    if s.channel is Channel.ME and is_echo(s, segment)
+                ]
+                for i in withdrawn:
+                    self._finals.pop(i)
+                self.stats.echoes += len(withdrawn)
+            if text:
+                self._finals[seg_id] = segment
+            shown = seg_id in self._shown
+            if text:
+                self._shown.add(seg_id)
+        for i in withdrawn:
+            self.session.withdraw_segment(i)
+        if text:
+            self.stats.finals += 1
+            self.session.publish_segment(seg_id, segment, final=True)
+            self._record_latency(channel, phrase.speech_end)
+            if self.on_final is not None:
+                self.on_final()
+        elif shown:  # a draft is on screen: its final is empty, so the line goes away
+            self.session.withdraw_segment(seg_id)
+
+    def _segment_id(self, key: tuple[Channel, int]) -> int:
+        if key not in self._ids:
+            self._ids[key] = next(self._next_id)
+        return self._ids[key]
+
+    @staticmethod
+    def _segment(channel: Channel, phrase: PhraseAudio, text: str, raw: str) -> StoredSegment:
+        return StoredSegment(channel, round(phrase.t_start, 3), round(phrase.t_end, 3), text, raw)
+
+    def _record_latency(self, channel: Channel, speech_end: int) -> None:
+        """Seconds from the moment the end of the speech reached the server to now."""
+        with self._lock:
+            arrived = next((t for n, t in self._arrivals[channel] if n >= speech_end), None)
+        if arrived is not None:
+            self.stats.latencies.append(max(0.0, self.clock() - arrived))
