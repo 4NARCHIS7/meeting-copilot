@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import re
 
+from meeting_copilot.kb.chunking import clip
 from meeting_copilot.rag.llm import Source
 
 NO_ANSWER = "НЕТ_ОТВЕТА"
 QUOTES_HEADER = "ЦИТАТЫ:"
 MAX_SOURCE_CHARS = 1500
+# Where a source comes from ("file › section", "meeting (date), 01:10"). Bounded like the
+# text: a file name or heading from a visitor must not blow up the prompt and its price.
+MAX_CITATION_CHARS = 300
 # Title of the source made from the meeting going on now (the Live tab); the rules below
 # explain it to the model, so the API must use exactly this name.
 LIVE_SOURCE_TITLE = "Текущая встреча"
@@ -68,7 +72,9 @@ def looks_like_injection(text: str) -> bool:
 
 def make_source(number: int, citation: str, text: str) -> Source:
     clipped = text if len(text) <= MAX_SOURCE_CHARS else text[:MAX_SOURCE_CHARS] + " …"
-    return Source(number, citation, clipped, suspicious=looks_like_injection(text))
+    citation = clip(citation, MAX_CITATION_CHARS)
+    # The citation reaches the model too (a heading, a file name): check it with the text.
+    return Source(number, citation, clipped, suspicious=looks_like_injection(f"{citation}\n{text}"))
 
 
 def _escape(text: str) -> str:

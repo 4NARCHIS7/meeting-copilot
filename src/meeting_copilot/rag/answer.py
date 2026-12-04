@@ -42,6 +42,7 @@ from meeting_copilot.rag.llm import (
     TextDelta,
     Usage,
     estimate_tokens,
+    token_upper_bound,
 )
 from meeting_copilot.rag.prompt import (
     SYSTEM_MARKERS,
@@ -181,7 +182,8 @@ def ask(
 
     system = SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS
     price = ledger.price_for(llm.provider, llm.model, settings)
-    prompt_tokens = estimate_tokens(system + user_message_with_markers(question, sources))
+    # Reserved and, for an abandoned answer, billed by the upper bound: the budget is a cap.
+    prompt_tokens = token_upper_bound(system + user_message_with_markers(question, sources))
     reservation = None
     if price is not None and price != ledger.FREE:
         worst = ledger.cost_usd(

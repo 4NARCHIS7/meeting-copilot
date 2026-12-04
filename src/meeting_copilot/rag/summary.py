@@ -37,7 +37,7 @@ from meeting_copilot.rag.llm import (
     Source,
     TextDelta,
     Usage,
-    estimate_tokens,
+    token_upper_bound,
 )
 from meeting_copilot.transcripts import StoredSegment, format_timestamp, load_segments
 
@@ -212,7 +212,7 @@ def summarize_segments(
     reservation = None
     if price is not None and price != ledger.FREE:
         worst = ledger.cost_usd(
-            Usage(estimate_tokens(system + question + text), SUMMARY_MAX_OUTPUT_TOKENS),
+            Usage(token_upper_bound(system + question + text), SUMMARY_MAX_OUTPUT_TOKENS),
             price,
             llm.model,
         )

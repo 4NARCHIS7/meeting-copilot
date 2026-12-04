@@ -220,3 +220,42 @@ def test_a_ledger_failure_while_closing_an_abandoned_stream_does_not_raise(db_pa
     stream.close()  # must not raise inside the web server's cleanup
     # The reservation stays until it goes stale; it never blocks the budget for longer.
     assert open_reservations(db_path) == 1
+
+
+# --------------------------------------------------------- audit F04: the worst case
+
+
+def _reserved_input_tokens(monkeypatch) -> list[int]:
+    """Input tokens of each cost the ledger computes; the first one is the reservation."""
+    seen: list[int] = []
+    real = ledger.cost_usd
+
+    def spy(usage, price, model=""):
+        seen.append(usage.input_tokens)
+        return real(usage, price, model)
+
+    monkeypatch.setattr(ledger, "cost_usd", spy)
+    return seen
+
+
+EXPENSIVE = "𓀀" * 300  # 4 UTF-8 bytes each, and several tokens each, not one per 3 characters
+
+
+def test_an_answer_reserves_for_text_written_to_be_expensive(db_path, monkeypatch):
+    """Audit F04: "3 characters per token" is beaten by rare characters; the reservation
+    must hold the worst case, at most one token per UTF-8 byte."""
+    from meeting_copilot.rag.prompt import SYSTEM_MARKERS
+
+    seen = _reserved_input_tokens(monkeypatch)
+    question = f"Когда релиз? {EXPENSIVE}"
+    list(ask(connect(db_path), FakeEmbedder(), PricedLLM(), question, priced()))
+    assert seen[0] >= len(question.encode()) + len(SYSTEM_MARKERS.encode())
+
+
+def test_a_summary_reserves_for_text_written_to_be_expensive(db_path, monkeypatch):
+    seen = _reserved_input_tokens(monkeypatch)
+    text = f"[00:01] Я: Релиз переносим. {EXPENSIVE}"
+    segments = parse_transcript(text, default_title="t").segments
+    settings = priced(llm_daily_budget_usd=10)
+    summarize_segments(connect(db_path), PricedLLM(), segments, settings, title="t")
+    assert seen[0] >= len(EXPENSIVE.encode())

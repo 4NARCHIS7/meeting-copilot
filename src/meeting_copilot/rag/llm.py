@@ -80,9 +80,16 @@ class LLMProvider(Protocol):
 
 
 def estimate_tokens(text: str) -> int:
-    """Rough count for budgets and for APIs that report no usage: ~3 characters per token
+    """Rough count for display and for APIs that report no usage: ~3 characters per token
     for mixed Russian / English text."""
     return max(1, len(text) // 3)
+
+
+def token_upper_bound(text: str) -> int:
+    """A count the real one never exceeds: byte-level tokenizers make at most one token per
+    UTF-8 byte. For budget reservations, where ``estimate_tokens`` could be beaten by text
+    written to be expensive (rare characters, emoji: several tokens per character)."""
+    return max(1, len(text.encode("utf-8")))
 
 
 OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434/v1"
