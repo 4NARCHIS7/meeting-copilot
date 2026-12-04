@@ -262,3 +262,35 @@ def test_only_text_leaves_the_pipeline():
     plain = (str, int, float, bool, Channel, type(None))
     assert all(isinstance(v, plain) for s in session.segments for v in vars(s).values())
     assert all(isinstance(v, plain) for e in session.events for v in e.data.values())
+
+
+ECHO = {0.5: "Релиз переносим на пятницу.", 0.4: "релиз переносим на пятницу"}
+
+
+def test_an_echo_draft_is_never_shown():
+    session, capture = make_capture(LevelSTT(ECHO))
+    capture.feed(Channel.THEM, cat(wins(10), wins(70, 0.5)))  # 2 s in: a draft of them
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.ME, cat(wins(12), wins(68, 0.4)))  # the loudspeakers, in the mic
+    capture.feed(Channel.THEM, wins(30))
+    capture.feed(Channel.ME, wins(30))
+    result = capture.finish()
+    assert [s.channel for s in result] == [Channel.THEM]
+    assert {e[2] for e in segment_events(session)} == {"them"}  # "me" never on screen
+
+
+def test_an_echo_draft_shown_first_is_withdrawn_when_the_other_side_speaks():
+    session, capture = make_capture(LevelSTT(ECHO))
+    capture.feed(Channel.ME, cat(wins(12), wins(68, 0.4)))
+    wait_for(lambda: segment_events(session))  # the mic's draft came first: shown
+    capture.feed(Channel.THEM, cat(wins(10), wins(70, 0.5)))
+    wait_for(lambda: len(segment_events(session)) >= 3)
+    assert segment_events(session)[:3] == [
+        (1, False, "me", "релиз переносим на пятницу"),
+        (1, True, "me", ""),  # taken back as soon as the other side's draft arrived
+        (2, False, "them", "Релиз переносим на пятницу."),
+    ]
+    capture.feed(Channel.ME, wins(30))
+    capture.feed(Channel.THEM, wins(30))
+    assert [s.channel for s in capture.finish()] == [Channel.THEM]
+    assert capture.stats.echoes == 1  # one echo phrase, counted once

@@ -7,8 +7,9 @@ replaced, and a phrase whose final already came gets no more drafts: the queue n
 grows faster than the model can follow.
 
 Echo: with loudspeakers instead of headphones, the microphone also hears the other side.
-Such a "me" phrase overlaps a "them" phrase in time and says nearly the same words, so it
-is dropped (or withdrawn, when it was published first).
+Such a "me" phrase overlaps a "them" phrase in time and says nearly the same words. It is
+compared with what the other side said so far, drafts included: an echo is never shown,
+and one that was shown before the other side's words arrived is taken back.
 
 Only text leaves this module: a phrase's audio is dropped once it is transcribed.
 """
@@ -114,6 +115,7 @@ class LiveCapture:
         self._ids: dict[tuple[Channel, int], int] = {}  # phrase -> segment id in the session
         self._shown: set[int] = set()  # segment ids with text on screen (draft or final)
         self._finals: dict[int, StoredSegment] = {}  # published finals by segment id
+        self._on_screen: dict[int, StoredSegment] = {}  # drafts shown, until their final
         self._next_id = itertools.count(1)
         self._finishing = False
         self._worker = threading.Thread(target=self._run, daemon=True, name=f"capture-{session.id}")
@@ -193,13 +195,22 @@ class LiveCapture:
             if phrase is None or key in self._finalized:
                 return
         text, raw = self._recognize(phrase.samples)
+        segment = self._segment(channel, phrase, text, raw)
+        withdrawn: list[int] = []
         with self._lock:
             if not text or key in self._finalized:  # the final overtook it
                 return
+            if channel is Channel.ME and self._echoes_them(segment):
+                return  # the loudspeakers: never on screen
             seg_id = self._segment_id(key)
             self._shown.add(seg_id)
+            self._on_screen[seg_id] = segment
+            if channel is Channel.THEM:
+                withdrawn, _ = self._take_back_echoes(segment)
+        for i in withdrawn:
+            self.session.withdraw_segment(i)
         self.stats.drafts += 1
-        self.session.publish_segment(seg_id, self._segment(channel, phrase, text, raw), final=False)
+        self.session.publish_segment(seg_id, segment, final=False)
 
     def _final(self, channel: Channel, phrase: PhraseAudio) -> None:
         key = (channel, phrase.key)
@@ -211,24 +222,13 @@ class LiveCapture:
         withdrawn: list[int] = []
         with self._lock:
             seg_id = self._segment_id(key)
-            if (
-                text
-                and channel is Channel.ME
-                and any(
-                    is_echo(segment, s) for s in self._finals.values() if s.channel is Channel.THEM
-                )
-            ):
+            self._on_screen.pop(seg_id, None)
+            if text and channel is Channel.ME and self._echoes_them(segment):
                 self.stats.echoes += 1
                 text = ""
             if text and channel is Channel.THEM:
-                withdrawn = [
-                    i
-                    for i, s in self._finals.items()
-                    if s.channel is Channel.ME and is_echo(s, segment)
-                ]
-                for i in withdrawn:
-                    self._finals.pop(i)
-                self.stats.echoes += len(withdrawn)
+                withdrawn, finals = self._take_back_echoes(segment)
+                self.stats.echoes += finals
             if text:
                 self._finals[seg_id] = segment
             shown = seg_id in self._shown
@@ -244,6 +244,26 @@ class LiveCapture:
                 self.on_final()
         elif shown:  # a draft is on screen: its final is empty, so the line goes away
             self.session.withdraw_segment(seg_id)
+
+    def _echoes_them(self, me: StoredSegment) -> bool:
+        """Under the lock: does a "me" phrase repeat what the other side said (or is
+        saying: its drafts count too)?"""
+        said = [*self._finals.values(), *self._on_screen.values()]
+        return any(is_echo(me, s) for s in said if s.channel is Channel.THEM)
+
+    def _take_back_echoes(self, them: StoredSegment) -> tuple[list[int], int]:
+        """Under the lock: the "me" lines on screen that echo ``them``, forgotten here.
+        Returns their ids, and how many of them were finals (a phrase counts once)."""
+
+        def echoes(lines: dict[int, StoredSegment]) -> list[int]:
+            return [i for i, s in lines.items() if s.channel is Channel.ME and is_echo(s, them)]
+
+        finals, drafts = echoes(self._finals), echoes(self._on_screen)
+        for i in finals:
+            self._finals.pop(i)
+        for i in drafts:
+            self._on_screen.pop(i)
+        return finals + drafts, len(finals)
 
     def _segment_id(self, key: tuple[Channel, int]) -> int:
         if key not in self._ids:
