@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-import threading
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -47,22 +47,25 @@ class STTEngine(ABC):
 
 
 class SerialSTT(STTEngine):
-    """One engine shared by several threads (file uploads, live sessions), used by one at a
-    time: MLX models are not made to run two transcriptions at once."""
+    """One engine shared by several threads (file uploads, live sessions).
+
+    Every call runs on the engine's own thread, one at a time: MLX models are not made to
+    run two transcriptions at once, and MLX binds a model's GPU stream to the thread that
+    created it, so a model loaded in one thread fails in another ("There is no
+    Stream(gpu, 1) in current thread"). Callers block until their call is done.
+    """
 
     def __init__(self, engine: STTEngine):
         self.engine = engine
         self.name = engine.name
         self.supports_prompt = engine.supports_prompt
-        self._lock = threading.Lock()
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"stt-{engine.name}")
 
     def load(self) -> None:
-        with self._lock:
-            self.engine.load()
+        self._thread.submit(self.engine.load).result()
 
     def unload(self) -> None:
-        with self._lock:
-            self.engine.unload()
+        self._thread.submit(self.engine.unload).result()
 
     def transcribe(
         self,
@@ -72,10 +75,14 @@ class SerialSTT(STTEngine):
         prompt: str | None = None,
         timestamps: bool = True,
     ) -> list[Segment]:
-        with self._lock:
-            return self.engine.transcribe(
-                samples, language=language, prompt=prompt, timestamps=timestamps
-            )
+        call = self._thread.submit(
+            self.engine.transcribe,
+            samples,
+            language=language,
+            prompt=prompt,
+            timestamps=timestamps,
+        )
+        return call.result()
 
 
 def release_mlx_memory() -> None:

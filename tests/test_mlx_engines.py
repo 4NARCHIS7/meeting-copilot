@@ -52,3 +52,24 @@ def test_nemotron_streams_russian(tts_track):
     steps = list(engine.stream(tts_track.samples, language="ru"))
     text = "".join(s.text for s in steps)
     assert wer(PHRASE, text) < 0.25, text
+
+
+def test_a_shared_engine_loaded_in_one_thread_transcribes_in_another(tts_track):
+    # A live session loads Whisper in a request thread and transcribes in its worker.
+    import threading
+
+    from meeting_copilot.stt import SerialSTT
+
+    shared = SerialSTT(create_engine("whisper-mlx"))
+    loader = threading.Thread(target=shared.load)
+    loader.start()
+    loader.join()
+    out: list = []
+    worker = threading.Thread(
+        target=lambda: out.append(
+            shared.transcribe(tts_track.samples, language="ru", timestamps=False)
+        )
+    )
+    worker.start()
+    worker.join()
+    assert out and wer(PHRASE, " ".join(s.text for s in out[0])) < 0.25

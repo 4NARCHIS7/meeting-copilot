@@ -114,3 +114,49 @@ def test_serial_stt_lets_one_thread_at_a_time_into_the_engine():
         t.join()
     assert inner.most == 1
     assert sorted(inner.seen) == [False, False, True, True]
+
+
+def test_serial_stt_runs_every_call_on_one_thread():
+    # MLX binds a model's GPU stream to the thread that made it: a live session loads
+    # Whisper in one thread and transcribes in another ("no Stream(gpu, 1) in current
+    # thread"). So the shared engine is only ever touched by its own thread.
+    class Recording(STTEngine):
+        name = "recording"
+
+        def __init__(self):
+            self.threads: list[int] = []
+
+        def load(self):
+            self.threads.append(threading.get_ident())
+
+        def transcribe(self, samples, *, language, prompt=None, timestamps=True):
+            self.threads.append(threading.get_ident())
+            return []
+
+    inner = Recording()
+    shared = SerialSTT(inner)
+    callers = [threading.Thread(target=shared.load)] + [
+        threading.Thread(
+            target=shared.transcribe,
+            args=(np.zeros(512, dtype=np.float32),),
+            kwargs={"language": "ru"},
+        )
+        for _ in range(3)
+    ]
+    for t in callers:
+        t.start()
+        t.join()
+    shared.transcribe(np.zeros(512, dtype=np.float32), language="ru")  # and this thread
+    assert len(inner.threads) == 5 and len(set(inner.threads)) == 1
+    assert inner.threads[0] != threading.get_ident()
+
+
+def test_serial_stt_passes_errors_back_to_the_caller():
+    class Broken(STTEngine):
+        def transcribe(self, samples, *, language, prompt=None, timestamps=True):
+            raise RuntimeError("model crashed")
+
+    shared = SerialSTT(Broken())
+    for _ in range(2):  # and keeps working after one
+        with pytest.raises(RuntimeError, match="model crashed"):
+            shared.transcribe(np.zeros(512, dtype=np.float32), language="ru")
