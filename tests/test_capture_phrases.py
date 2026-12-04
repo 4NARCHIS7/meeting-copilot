@@ -1,0 +1,125 @@
+"""Cutting a channel into phrases. The VAD here reads the speech probability straight
+from the audio level, so a test writes its scores as audio: ``wins(30, 0.9)`` is 30
+windows of speech, ``wins(19)`` 19 windows of silence."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from meeting_copilot.capture.phrases import CutterConfig, PhraseAudio, PhraseCutter
+from meeting_copilot.capture.vad import WINDOW
+
+W = WINDOW
+SR = 16_000
+
+
+def wins(n: int, value: float = 0.0) -> np.ndarray:
+    """``n`` VAD windows of a constant level."""
+    return np.full(n * W, value, dtype=np.float32)
+
+
+def cat(*parts: np.ndarray) -> np.ndarray:
+    return np.concatenate(parts)
+
+
+def by_level(window: np.ndarray) -> float:
+    """A VAD stream that reads the speech probability straight from the audio level."""
+    return float(window[0])
+
+
+def cut(audio: np.ndarray, config: CutterConfig | None = None) -> list[PhraseAudio]:
+    cutter = PhraseCutter(by_level, config)
+    return cutter.feed(audio) + cutter.flush()
+
+
+def finals(phrases: list[PhraseAudio]) -> list[PhraseAudio]:
+    return [p for p in phrases if p.final]
+
+
+# Default windows: pad 6, min silence 19, min speech 8, drafts every 62, max phrase 469.
+
+
+def test_a_phrase_is_cut_with_padding_on_both_sides():
+    out = cut(cat(wins(10), wins(30, 0.9), wins(30)))
+    assert len(out) == 1
+    (p,) = out
+    assert (p.key, p.final) == (0, True)
+    assert p.start == 4 * W  # 6 windows of padding before the speech at window 10
+    assert p.speech_end == 40 * W
+    assert len(p.samples) == (46 - 4) * W  # and 6 after it
+    assert p.t_start == pytest.approx(4 * W / SR)
+
+
+def test_a_phrase_ends_after_enough_silence_not_at_the_first_pause():
+    # 18 windows of silence (0.58 s) are a pause inside the phrase, 19 end it.
+    out = cut(cat(wins(10), wins(20, 0.9), wins(18), wins(20, 0.9), wins(19), wins(40, 0.9)))
+    assert [(p.key, p.speech_end // W) for p in finals(out)] == [(0, 68), (1, 127)]
+
+
+def test_hysteresis_soft_windows_keep_a_phrase_but_do_not_revive_it():
+    # Between the thresholds right after speech: still speech.
+    (p,) = finals(cut(cat(wins(10), wins(10, 0.9), wins(25, 0.4), wins(5, 0.9), wins(30))))
+    assert p.speech_end == 50 * W
+    # Once silence has begun, the same soft windows count as silence.
+    (p,) = finals(cut(cat(wins(10), wins(10, 0.9), wins(10, 0.1), wins(10, 0.4), wins(30))))
+    assert p.speech_end == 20 * W
+
+
+def test_short_bursts_are_dropped():
+    assert cut(cat(wins(10), wins(3, 0.9), wins(40))) == []
+    assert cut(cat(wins(10), wins(5, 0.9))) == []  # also at the end of the stream
+
+
+def test_drafts_grow_and_share_the_key_of_their_final():
+    out = cut(cat(wins(10), wins(200, 0.9), wins(30)))
+    drafts, (final,) = [p for p in out if not p.final], finals(out)
+    assert len(drafts) == 3 and all(d.key == final.key == 0 for d in drafts)
+    sizes = [len(d.samples) for d in drafts]
+    assert sizes == sorted(sizes) and sizes[0] == 62 * W
+    for d in drafts:  # a draft is the beginning of the same audio
+        assert d.start == final.start
+        assert np.array_equal(d.samples, final.samples[: len(d.samples)])
+
+
+def test_a_monologue_is_cut_at_the_maximum_and_goes_on():
+    out = finals(cut(wins(600, 0.9)))
+    assert [p.key for p in out] == [0, 1]
+    first, second = out
+    assert (first.start, len(first.samples)) == (0, 469 * W)
+    assert second.start == first.start + len(first.samples)  # nothing lost, nothing twice
+    assert len(second.samples) == (600 - 469) * W
+
+
+def test_silence_after_a_phrase_pads_the_next_one():
+    out = finals(cut(cat(wins(10), wins(100, 0.9), wins(25), wins(50, 0.9), wins(40))))
+    assert [p.start for p in out] == [4 * W, (135 - 6) * W]
+
+
+def test_a_dropped_phrase_whose_draft_was_handed_out_still_gets_an_empty_final():
+    config = CutterConfig(min_speech_s=5.0, partial_every_s=1.0)
+    out = cut(cat(wins(10), wins(62, 0.9), wins(30), wins(200, 0.9), wins(30)), config)
+    first = [p for p in out if p.key == 0]
+    assert [p.final for p in first] == [False, False, True]
+    assert len(first[-1].samples) == 0  # the screen drops the draft, nothing is transcribed
+    assert finals(out)[1].key == 1 and len(finals(out)[1].samples) > 0
+
+
+def test_the_result_does_not_depend_on_how_the_audio_was_split():
+    audio = cat(wins(10), wins(100, 0.9), wins(25), wins(250, 0.9), wins(5, 0.2), wins(40))
+    audio = cat(audio, np.full(300, 0.9, dtype=np.float32))  # not a whole window at the end
+    whole = cut(audio)
+
+    cutter, pieces, i = PhraseCutter(by_level), [], 0
+    for size in [160, 333, 1000, 7] * 10_000:
+        if i >= len(audio):
+            break
+        pieces += cutter.feed(audio[i : i + size])
+        i += size
+    pieces += cutter.flush()
+
+    def shape(p: PhraseAudio) -> tuple:
+        return (p.key, p.start, p.final, len(p.samples), p.speech_end)
+
+    assert [shape(p) for p in pieces] == [shape(p) for p in whole]
+    assert all(np.array_equal(a.samples, b.samples) for a, b in zip(pieces, whole, strict=True))
