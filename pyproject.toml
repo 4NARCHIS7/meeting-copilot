@@ -1,6 +1,6 @@
 [project]
 name = "meeting-copilot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Meeting Copilot: live meeting transcription and grounded Q&A over past meetings and documents"
 readme = "README.md"
 license = "MIT"
