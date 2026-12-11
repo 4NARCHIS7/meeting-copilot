@@ -105,6 +105,28 @@ def test_a_dead_worker_is_replaced(extractor, tmp_path):
     assert extractor.restarts == 1
 
 
+def test_an_answer_over_the_limit_does_not_spoil_the_next_file(monkeypatch, extractor, tmp_path):
+    """The oversized answer is left unread in the socket: the worker is replaced, or the
+    next file would read the old answer's bytes as its length and fail too."""
+    monkeypatch.setattr(worker_module, "MAX_RESPONSE_BYTES", 20_000)
+    big = tmp_path / "big.docx"
+    big.write_bytes(docx_bytes([("p", "слово " * 10_000)]))
+    small = tmp_path / "small.docx"
+    small.write_bytes(docx_bytes([("p", "короткий файл")]))
+    for path, expect in ((big, None), (small, "короткий файл"), (small, "короткий файл")):
+        fd = _fd(path)
+        try:
+            if expect is None:
+                with pytest.raises(ExtractError) as err:
+                    extractor.extract(fd, "docx")
+                assert err.value.code == "too_large"
+            else:
+                assert extractor.extract(fd, "docx").parts[0].text == expect
+        finally:
+            os.close(fd)
+    assert extractor.restarts == 1
+
+
 def test_workers_are_recycled(monkeypatch, extractor, tmp_path):
     monkeypatch.setattr(worker_module, "RECYCLE_AFTER", 2)
     path = tmp_path / "a.docx"

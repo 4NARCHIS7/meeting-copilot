@@ -122,7 +122,12 @@ class Extractor:
     def extract(self, fd: int, kind: str) -> Extracted:
         """Parse an opened file (read from its start; the descriptor stays open)."""
         result = self._call({"op": "extract", "kind": kind}, fd)
-        return Extracted.from_json(result)
+        try:
+            return Extracted.from_json(result)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            # The worker parses hostile files: an answer of the wrong shape is a bad file,
+            # never a reason to stop the whole pass.
+            raise ExtractError("crashed", "the worker's answer is malformed") from exc
 
     def recognize(self, fd: int, kind: str, page: int) -> str:
         """Recognised text of a picture (page 1) or of one PDF page."""
@@ -154,8 +159,14 @@ class Extractor:
                 head = _recv_exact(sock, _LEN.size, deadline)
                 (size,) = _LEN.unpack(head)
                 if size > MAX_RESPONSE_BYTES:
+                    # The unread answer is still in the socket: the next request would read
+                    # its bytes as a length. Only a new worker starts in step again.
+                    self.restarts += 1
+                    self._stop(kill=True)
                     raise ExtractError("too_large", "the worker's answer is too large")
                 response = json.loads(_recv_exact(sock, size, deadline))
+                if not isinstance(response, dict):
+                    raise ValueError("the worker's answer is not an object")
             except TimeoutError:
                 self.restarts += 1
                 self._stop(kill=True)
@@ -172,8 +183,13 @@ class Extractor:
             if self._served >= RECYCLE_AFTER:
                 self._stop(kill=False)
         if not response.get("ok"):
-            raise ExtractError(response.get("code", "damaged"), response.get("error", "error"))
-        return response["result"]
+            raise ExtractError(
+                str(response.get("code", "damaged")), str(response.get("error", "error"))
+            )
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise ExtractError("crashed", "the worker's answer is malformed")
+        return result
 
 
 def _recv_exact(sock: socket.socket, n: int, deadline: float) -> bytes:
