@@ -119,8 +119,10 @@ class FolderWatcher:
             }
             if self._running is not None:
                 out.setdefault(self._running, {"last": None})["syncing"] = True
-            for fid in self._due:
-                out.setdefault(fid, {"syncing": False, "last": None})["queued"] = True
+            now = time.monotonic()
+            for fid, at in self._due.items():
+                if at - now <= MAX_WAIT_S:  # soon; the periodic rescan is not "queued"
+                    out.setdefault(fid, {"syncing": False, "last": None})["queued"] = True
             return out
 
     @property

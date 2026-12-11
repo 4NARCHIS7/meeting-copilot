@@ -85,6 +85,7 @@ from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.kb.embeddings import Embedder, create_embedder
 from meeting_copilot.kb.search import SearchHit, VectorIndex
 from meeting_copilot.kb.store import (
+    EXTENDED_SUFFIXES,
     SUPPORTED_SUFFIXES,
     KnowledgeBaseError,
     PreparedDocument,
@@ -288,6 +289,10 @@ def create_app(
         if watch_folders:
             folders_runner.start()
     app.state.folders = folders_runner
+    # Local uploads take every kind a folder does, parsed in their own worker so an upload
+    # never waits behind a folder pass; the demo keeps md/txt/pdf parsed in-process.
+    upload_extractor = None if demo else extractor_from(settings)
+    upload_suffixes = SUPPORTED_SUFFIXES if demo else EXTENDED_SUFFIXES
 
     def db():
         # Used by one request at a time; streaming responses may resume on another thread.
@@ -648,9 +653,12 @@ def create_app(
 
     def document_payload(row, scope: Scope) -> dict[str, Any]:
         keys = ("id", "name", "kind", "size_bytes", "pages", "created_at")
+        present = set(row.keys())  # sqlite3.Row: "in" looks at values, not names
         return {k: row[k] for k in keys} | {
             "shared": row["workspace"] == SHARED,
             "editable": scope.can_change(row["workspace"]),
+            # Held by a connected folder: it goes away with its file, not from here.
+            "in_folder": bool(row["in_folder"]) if "in_folder" in present else False,
         }
 
     def sandbox_room(conn, workspace: str) -> tuple[int, bool]:
@@ -684,7 +692,8 @@ def create_app(
         with db() as conn:
             docs = conn.execute(
                 "SELECT d.*, (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)"  # noqa: S608
-                f" AS chunks FROM documents d WHERE {where} ORDER BY d.id DESC",
+                " AS chunks, EXISTS(SELECT 1 FROM folder_files ff WHERE ff.document_id = d.id)"
+                f" AS in_folder FROM documents d WHERE {where} ORDER BY d.id DESC",
                 params,
             ).fetchall()
             totals = conn.execute(
@@ -721,7 +730,9 @@ def create_app(
             finally:
                 file.file.close()  # the request's own copy: free its space in /tmp now
             try:
-                return prepare_document(path, max_bytes=max_bytes, name=name)
+                return prepare_document(
+                    path, max_bytes=max_bytes, name=name, extractor=upload_extractor
+                )
             except KnowledgeBaseError as exc:
                 raise HTTPException(422, str(exc)) from None
 
@@ -729,8 +740,8 @@ def create_app(
     def upload_document(request: Request, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         scope = scope_of(request)
         name = _upload_name(file.filename)
-        if Path(name).suffix.lower() not in SUPPORTED_SUFFIXES:
-            raise HTTPException(415, f"Поддерживаются {', '.join(sorted(SUPPORTED_SUFFIXES))}")
+        if Path(name).suffix.lower() not in upload_suffixes:
+            raise HTTPException(415, f"Поддерживаются {', '.join(sorted(upload_suffixes))}")
         if demo:  # early answer for a full sandbox, before reading the body and waiting
             with db() as conn:
                 sandbox_room(conn, scope.own)
