@@ -345,10 +345,12 @@ def test_an_interrupted_recognition_resumes_from_the_cache(env):
     settle(root / "long-scan.pdf")
     ex.fail = {3}
     report = run(conn, folder, ex)
-    assert report.failed == 1 and report.ocr_pages == 0  # pages 1-2 read, then page 3 failed
+    # Pages 1-2 read, then page 3 timed out: a transient failure, so the file keeps waiting.
+    assert report.failed == 0 and report.ocr_waiting == 1 and report.ocr_pages == 0
+    assert files(conn, folder)["long-scan.pdf"] == "ocr"
     assert conn.execute("SELECT COUNT(*) FROM ocr_cache").fetchone()[0] == 2
     ex.fail, ex.recognized = set(), []
-    report = run(conn, folder, ex, retry_failed=True)
+    report = run(conn, folder, ex)  # the next pass, no flag needed
     assert ex.recognized == [("pdf", 3)]  # only the missing page
     assert files(conn, folder)["long-scan.pdf"] == "indexed"
 
@@ -453,3 +455,97 @@ def test_the_watcher_options_follow_settings():
     assert options_from(settings) == replace(SyncOptions(), ocr=False)
     ex = extractor_from(settings)
     assert ex.limits.max_bytes == 7 * 2**20 and ex.ocr_languages == ("en-US",)
+
+
+# ------------------------------------------------------- failures that may pass, races
+
+
+def test_a_timeout_is_retried_on_later_passes_up_to_a_limit(env, monkeypatch):
+    """A worker too slow under load is not a damaged file: the next passes read it again
+    without --retry-failed, and only after MAX_ATTEMPTS in a row does it wait for an edit."""
+    from meeting_copilot.extract import ExtractError
+    from meeting_copilot.folders.sync import MAX_ATTEMPTS
+
+    conn, root, folder, ex = env
+    real_extract = ex.extract
+    slow = {"left": 1}
+
+    def flaky(fd, kind):
+        if kind == "docx" and slow["left"]:
+            slow["left"] -= 1
+            raise ExtractError("timeout", "parsing took longer than 60 s, stopped")
+        return real_extract(fd, kind)
+
+    monkeypatch.setattr(ex, "extract", flaky)
+    report = run(conn, folder, ex)
+    assert report.failed == 1 and files(conn, folder)["runbook.docx"] == "failed"
+    assert "attempt 1 of 3" in report.problems[0][1]
+    run(conn, folder, ex)  # the next pass, no flag
+    assert files(conn, folder)["runbook.docx"] == "indexed"
+    assert "Дежурный меняется" in texts(conn)
+
+    # Failing every time: tried MAX_ATTEMPTS times, then left until the file changes.
+    (root / "runbook.docx").write_bytes(docx_bytes([("p", "Новая версия регламента.")]))
+    settle(root / "runbook.docx", at=time.time() - 600)
+    slow["left"] = 100
+    for _ in range(MAX_ATTEMPTS + 2):
+        run(conn, folder, ex)
+    assert slow["left"] == 100 - MAX_ATTEMPTS
+    row = conn.execute("SELECT attempts, reason FROM folder_files WHERE rel_path = 'runbook.docx'")
+    attempts, reason = row.fetchone()
+    assert attempts == MAX_ATTEMPTS and "failed 3 times in a row" in reason
+
+
+def test_failed_recognition_keeps_the_typed_pages_searchable(env):
+    """A mixed PDF: typed page 1 is searchable at once; recognition of the scanned page 2
+    keeps timing out. The typed page must stay in the index the whole time."""
+    from meeting_copilot.folders.sync import MAX_ATTEMPTS
+
+    conn, root, folder, ex = env
+    (root / "contract.pdf").write_bytes(
+        pdf_bytes(["Contract terms: payment within 30 days.", None])
+    )
+    settle(root / "contract.pdf")
+    ex.fail = {2}
+    for _ in range(MAX_ATTEMPTS):
+        run(conn, folder, ex)
+        assert "payment within 30 days" in texts(conn)
+    row = conn.execute(
+        "SELECT status, document_id, reason FROM folder_files WHERE rel_path = 'contract.pdf'"
+    ).fetchone()
+    assert row["status"] == "failed" and row["document_id"] is not None
+    assert "typed pages stay searchable" in row["reason"]
+    run(conn, folder, ex)
+    assert "payment within 30 days" in texts(conn)  # and it stays so
+
+    # Asked to retry, with the recogniser working again: the scanned page is read.
+    ex.fail = set()
+    run(conn, folder, ex, retry_failed=True)
+    assert files(conn, folder)["contract.pdf"] == "indexed"
+    assert "Recognised text of page 2." in texts(conn)
+
+
+def test_the_same_content_stored_meanwhile_is_linked_not_a_crash(env, tmp_path):
+    """Embedding takes seconds; an upload of the same file (or a second process syncing
+    the folder) may store it first. The pass links the file to that document and goes on."""
+    conn, root, folder, ex = env
+    (root / "plan.md").write_text("# План\n\nУникальный план запуска.\n", encoding="utf-8")
+    settle(root / "plan.md")
+    other = open_db(tmp_path / "data" / "db.sqlite3")
+
+    class RacingEmbedder(FakeEmbedder):
+        raced = False
+
+        def embed_passages(self, texts):
+            if not self.raced and any("Уникальный план" in t for t in texts):
+                RacingEmbedder.raced = True
+                ingest_document(other, FakeEmbedder(), root / "plan.md", max_bytes=10**6)
+            return super().embed_passages(texts)
+
+    report = sync_folder(conn, RacingEmbedder(), folder.id, ex, SyncOptions())
+    assert RacingEmbedder.raced and report.error is None
+    docs = conn.execute("SELECT id, uploaded FROM documents WHERE name LIKE '%plan.md'").fetchall()
+    assert len(docs) == 1 and docs[0]["uploaded"] == 1
+    row = conn.execute("SELECT status, document_id FROM folder_files WHERE rel_path = 'plan.md'")
+    assert tuple(row.fetchone()) == ("indexed", docs[0]["id"])
+    assert files(conn, folder)["notes.md"] == "indexed"  # the rest of the pass went on

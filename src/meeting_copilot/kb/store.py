@@ -470,15 +470,28 @@ def store_document(
     check_embedding_model(conn, embedder)
     vectors = embedder.embed_passages([c.search_text for c in doc.chunks])
     with conn:
+        # The same content may have arrived while this one was embedded (a connected folder
+        # syncing it, another upload): then it is that document, now uploaded as well.
         cur = conn.execute(
             "INSERT INTO documents (workspace, name, kind, sha256, size_bytes, pages)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (workspace, sha256) DO NOTHING",
             (workspace, doc.name, doc.kind, doc.sha256, doc.size, doc.pages),
         )
-        document_id = int(cur.lastrowid)
-        _replace_chunks(conn, "document_id", document_id, doc.chunks, vectors)
-        _record_model(conn, embedder)
-    return IngestResult(document_id, doc.name, len(doc.chunks), created=True)
+        if cur.rowcount == 1:
+            document_id = int(cur.lastrowid)
+            _replace_chunks(conn, "document_id", document_id, doc.chunks, vectors)
+            _record_model(conn, embedder)
+            return IngestResult(document_id, doc.name, len(doc.chunks), created=True)
+        conn.execute(
+            "UPDATE documents SET uploaded = 1 WHERE workspace = ? AND sha256 = ?",
+            (workspace, doc.sha256),
+        )
+        won = conn.execute(
+            "SELECT d.id, d.name, COUNT(c.id) FROM documents d LEFT JOIN chunks c"
+            " ON c.document_id = d.id WHERE d.workspace = ? AND d.sha256 = ? GROUP BY d.id",
+            (workspace, doc.sha256),
+        ).fetchone()
+    return IngestResult(won[0], won[1], won[2], created=False)
 
 
 def ingest_document(
@@ -523,21 +536,35 @@ def save_folder_document(
     in the shared workspace. Embeds first, then one short transaction, in which ``link``
     points the file at the document (``folder_files.document_id``): a crash can never leave
     a document no file holds. The trigger of migration 0007 removes it when the last link
-    goes."""
+    goes.
+
+    Embedding takes seconds, and the same content may be stored meanwhile (an upload, a
+    second process syncing the same folder): then the file is linked to that document,
+    whose chunks stay as they are."""
     check_embedding_model(conn, embedder)
     vectors = embedder.embed_passages([c.search_text for c in chunks])
     with conn:
+        fresh = True
         if document_id is None:
             cur = conn.execute(
                 "INSERT INTO documents (workspace, name, kind, sha256, size_bytes, pages,"
-                " uploaded) VALUES (?, ?, ?, ?, ?, ?, 0)",
+                " uploaded) VALUES (?, ?, ?, ?, ?, ?, 0)"
+                " ON CONFLICT (workspace, sha256) DO NOTHING",
                 (SHARED, name[:MAX_NAME_CHARS], kind, sha256, size, pages),
             )
-            document_id = int(cur.lastrowid)
+            if cur.rowcount == 1:
+                document_id = int(cur.lastrowid)
+            else:
+                fresh = False
+                document_id = conn.execute(
+                    "SELECT id FROM documents WHERE workspace = ? AND sha256 = ?",
+                    (SHARED, sha256),
+                ).fetchone()[0]
         else:
             conn.execute("UPDATE documents SET pages = ? WHERE id = ?", (pages, document_id))
-        _replace_chunks(conn, "document_id", document_id, chunks, vectors)
-        _record_model(conn, embedder)
+        if fresh:
+            _replace_chunks(conn, "document_id", document_id, chunks, vectors)
+            _record_model(conn, embedder)
         if link is not None:
             link(conn, document_id)
     return document_id

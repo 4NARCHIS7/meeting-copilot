@@ -41,6 +41,11 @@ from meeting_copilot.workspace import SHARED
 
 log = logging.getLogger(__name__)
 
+# Failures that may pass (the worker was too slow under load, or crashed): the file is read
+# again on later passes, up to MAX_ATTEMPTS times in a row; others wait for an edit.
+TRANSIENT_CODES = frozenset({"timeout", "crashed"})
+MAX_ATTEMPTS = 3
+
 NO_OCR_REASON = "waiting for text recognition: needs macOS and the ocr extra (uv sync --extra ocr)"
 OCR_OFF_REASON = "waiting for text recognition: turned off (MC_FOLDERS_OCR=false)"
 
@@ -133,15 +138,17 @@ def _upsert(
     reason: str | None = None,
     ocr_pending: int = 0,
     size: int | None = None,
+    attempts: int = 0,
 ) -> None:
     conn.execute(
         "INSERT INTO folder_files (folder_id, rel_path, kind, size_bytes, mtime_ns, sha256,"
-        " document_id, status, reason, ocr_pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " document_id, status, reason, ocr_pending, attempts)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (folder_id, rel_path) DO UPDATE SET kind = excluded.kind,"
         " size_bytes = excluded.size_bytes, mtime_ns = excluded.mtime_ns,"
         " sha256 = excluded.sha256, document_id = excluded.document_id,"
         " status = excluded.status, reason = excluded.reason,"
-        " ocr_pending = excluded.ocr_pending,"
+        " ocr_pending = excluded.ocr_pending, attempts = excluded.attempts,"
         " updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
         (
             folder_id,
@@ -154,8 +161,20 @@ def _upsert(
             status,
             reason,
             ocr_pending,
+            attempts,
         ),
     )
+
+
+def _attempt(exc: ExtractError, before: int) -> tuple[int, str]:
+    """(attempts to record, reason to show) after a failed read. A transient failure
+    counts one more attempt; any other uses them all up at once."""
+    if exc.code not in TRANSIENT_CODES:
+        return MAX_ATTEMPTS, str(exc)
+    attempts = before + 1
+    if attempts < MAX_ATTEMPTS:
+        return attempts, f"{exc} (attempt {attempts} of {MAX_ATTEMPTS}, tried again next pass)"
+    return attempts, f"{exc} (failed {attempts} times in a row)"
 
 
 def _status_of(
@@ -210,7 +229,12 @@ class _Pass:
             seen.mtime_ns,
             seen.kind,
         )
-        if same_stat and (old["status"] != "failed" or not self.options.retry_failed):
+        retry = (
+            old is not None
+            and old["status"] == "failed"
+            and (self.options.retry_failed or old["attempts"] < MAX_ATTEMPTS)
+        )
+        if same_stat and not retry:
             r.unchanged += 1
             return
         if seen.size > limits.max_bytes:
@@ -241,7 +265,8 @@ class _Pass:
                         )
                     r.touched += 1
                     return
-                if self._link_known(seen, sha256):
+                again = old is not None and old["sha256"] == sha256  # retrying its own content
+                if not again and self._link_known(seen, sha256):
                     r.linked += 1
                     return
                 result = read_file(
@@ -259,13 +284,24 @@ class _Pass:
             return
         except ExtractError as exc:
             status = "skipped" if exc.code == "too_large" else "failed"
+            same_content = old is not None and old["sha256"] == sha256
+            before = old["attempts"] if same_content and old["status"] == "failed" else 0
+            attempts, reason = _attempt(exc, before)
             with self.conn:
                 _upsert(
-                    self.conn, self.folder.id, seen, status=status, sha256=sha256, reason=str(exc)
+                    self.conn,
+                    self.folder.id,
+                    seen,
+                    status=status,
+                    sha256=sha256,
+                    # Same content read again (a retry): what was searchable stays so.
+                    document_id=old["document_id"] if same_content else None,
+                    reason=reason,
+                    attempts=attempts,
                 )
             r.skipped += status == "skipped"
             r.failed += status == "failed"
-            r.problems.append((seen.rel_path, str(exc)))
+            r.problems.append((seen.rel_path, reason))
             return
         if self._store(seen, sha256, result, document_id=None) == "skipped":
             r.skipped += 1
@@ -427,7 +463,8 @@ class _Pass:
                 break
             seen = scan.files.get(row["rel_path"])
             current = self.conn.execute(
-                "SELECT status, document_id FROM folder_files WHERE folder_id = ? AND rel_path = ?",
+                "SELECT status, document_id, attempts FROM folder_files"
+                " WHERE folder_id = ? AND rel_path = ?",
                 (self.folder.id, row["rel_path"]),
             ).fetchone()
             if current is None or current["status"] != "ocr":
@@ -449,17 +486,7 @@ class _Pass:
             except OSError:
                 continue
             except ExtractError as exc:
-                with self.conn:
-                    _upsert(
-                        self.conn,
-                        self.folder.id,
-                        seen,
-                        status="failed",
-                        sha256=row["sha256"],
-                        reason=f"text recognition: {exc}",
-                    )
-                r.failed += 1
-                r.problems.append((seen.rel_path, str(exc)))
+                self._recognition_failed(seen, row, current, exc)
                 continue
             r.ocr_pages += result.ocr_read_now
             doc = current["document_id"]
@@ -471,6 +498,40 @@ class _Pass:
                 doc = known[0] if known else None
             if self._store(seen, row["sha256"], result, document_id=doc) == "skipped":
                 r.skipped += 1
+
+    def _recognition_failed(
+        self, seen: Seen, row: sqlite3.Row, current: sqlite3.Row, exc: ExtractError
+    ) -> None:
+        """Typed pages already searchable stay searchable: the document is kept, whatever
+        happened to the scanned ones. A transient failure leaves the file waiting for the
+        next pass; otherwise it is "failed", with its typed text (if any) still found."""
+        r = self.report
+        attempts, why = _attempt(exc, current["attempts"])
+        reason = f"text recognition: {why}"
+        r.problems.append((seen.rel_path, reason))
+        if attempts < MAX_ATTEMPTS:
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE folder_files SET reason = ?, attempts = ?"
+                    " WHERE folder_id = ? AND rel_path = ?",
+                    (reason, attempts, self.folder.id, seen.rel_path),
+                )
+            r.ocr_waiting += 1
+            return
+        if current["document_id"] is not None:
+            reason += "; the typed pages stay searchable"
+        with self.conn:
+            _upsert(
+                self.conn,
+                self.folder.id,
+                seen,
+                status="failed",
+                sha256=row["sha256"],
+                document_id=current["document_id"],
+                reason=reason,
+                attempts=attempts,
+            )
+        r.failed += 1
 
     def gc_ocr_cache(self) -> None:
         with self.conn:
