@@ -66,8 +66,13 @@ def test_cli_transcribe_also_indexes_the_meeting(monkeypatch, stereo_wav, capsys
 def test_cli_knowledge_base_round_trip(tmp_path, capsys):
     from pathlib import Path
 
+    from meeting_copilot.extract import ocr
+
     corpus = Path(__file__).parents[1] / "bench" / "kb"
-    assert main(["ingest", str(corpus / "docs")]) == 0
+    # Without text recognition (Linux CI) the two scans are reported as skipped.
+    assert main(["ingest", str(corpus / "docs")]) == (0 if ocr.installed() else 1)
+    if not ocr.installed():
+        assert "dashboard.png" in capsys.readouterr().err
     assert main(["import-transcript", str(corpus / "meetings" / "2026-11-24_retro.md")]) == 0
     capsys.readouterr()
     assert main(["search", "откат helm rollback", "-k", "2"]) == 0

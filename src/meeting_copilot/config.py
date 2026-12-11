@@ -120,6 +120,20 @@ class Settings(BaseSettings):
     # Audio upload in the demo: off, speech-to-text on the server would cost money / CPU.
     demo_audio_upload: bool = False
 
+    # Connected folders (ADR 0007), local mode only: folders are connected with
+    # `mc folders add`, never by these settings and never from the web UI.
+    folders_watch: bool = True  # `mc serve` keeps connected folders in step while it runs
+    folders_rescan_minutes: int = Field(default=10, ge=0, le=1440)  # full pass; 0 = never
+    folders_max_file_mb: int = Field(default=50, ge=1, le=500)
+    folders_max_files: int = Field(default=20_000, ge=1, le=500_000)  # per folder
+    folders_parse_timeout_s: float = Field(default=60.0, ge=5, le=600)  # per file and page
+    folders_ocr: bool = True  # recognise scans and pictures (macOS with the ocr extra)
+    folders_ocr_max_pages: int = Field(default=30, ge=1, le=300)  # per document
+    # Vision language codes, comma-separated, most likely first (up to 4).
+    folders_ocr_languages: str = Field(
+        default="ru-RU,en-US", pattern=r"^[a-z]{2,3}-[A-Za-z]{2,4}(,[a-z]{2,3}-[A-Za-z]{2,4}){0,3}$"
+    )
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "meeting_copilot.sqlite3"

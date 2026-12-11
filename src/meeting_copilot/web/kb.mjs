@@ -6,6 +6,13 @@ import { AskPanel } from "./ask.mjs";
 import { Empty, ErrorBox, Spinner, html } from "./ui.mjs";
 
 const DOC_TYPES = ".md,.markdown,.txt,.pdf";
+// Local mode reads Office files and scans too (in an isolated worker, see ADR 0007).
+const LOCAL_DOC_TYPES = `${DOC_TYPES},.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.heic,.tif,.tiff,.webp`;
+
+// "стр. 3" for documents, "слайд 3" for decks: how citations name a place.
+export function placeLabel(kind, page) {
+  return page ? `${kind === "pptx" ? "слайд" : "стр."} ${page}` : "";
+}
 const AUDIO_TYPES = ".wav,.m4a,.mp3,.ogg,.opus,.flac,.aac,.webm";
 
 function DocumentUpload({ onDone, demo }) {
@@ -35,9 +42,11 @@ function DocumentUpload({ onDone, demo }) {
       <label class="drop"
         onDragOver=${(e) => e.preventDefault()}
         onDrop=${(e) => { e.preventDefault(); handle([...e.dataTransfer.files]); }}>
-        <input type="file" multiple accept=${DOC_TYPES}
+        <input type="file" multiple accept=${demo ? DOC_TYPES : LOCAL_DOC_TYPES}
           onChange=${(e) => { handle([...e.currentTarget.files]); e.currentTarget.value = ""; }} />
-        ${busy ? "Загружаю…" : "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"}
+        ${busy ? "Загружаю…" : demo
+          ? "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"
+          : "Перетащите .md / .txt / .pdf / .docx / .pptx / .xlsx / сканы или нажмите, чтобы выбрать"}
       </label>
       ${demo ? html`<p class="muted small">В демо: до ${demo.max_documents} файлов по ${demo.max_document_mb} МБ.
         Файлы попадают в вашу песочницу, их видите только вы, через ${demo.sandbox_ttl_hours} ч они удаляются.</p>` : null}
@@ -99,6 +108,83 @@ function AudioUpload() {
     </form>`;
 }
 
+const FOLDER_STATES = [
+  ["indexed", "в поиске"],
+  ["ocr", "ждут распознавания"],
+  ["skipped", "пропущено"],
+  ["failed", "ошибок"],
+];
+
+function FolderRow({ folder, onSync }) {
+  const [open, setOpen] = useState(false);
+  const [problems, setProblems] = useState(null);
+  const [error, setError] = useState(null);
+  const s = folder.stats;
+
+  // Loaded when opened, and again after every pass while open.
+  useEffect(() => {
+    if (!open) return;
+    getJSON(`/api/folders/${folder.id}`).then((f) => setProblems(f.problems)).catch(setError);
+  }, [open, folder.id, folder.synced_at]);
+
+  const state = folder.syncing ? "проверяется…" : folder.queued ? "в очереди"
+    : folder.synced_at ? `проверена ${formatDate(folder.synced_at)}` : "ещё не проверялась";
+  return html`
+    <li class="folder">
+      <div class="folder-head">
+        <b>${folder.name}</b>
+        <button type="button" class="small" disabled=${folder.syncing || folder.queued}
+          onClick=${() => onSync(folder)}>Проверить</button>
+      </div>
+      <p class="muted small folder-path">${folder.path}</p>
+      <p class="small">${[
+        FOLDER_STATES.filter(([k]) => s[k]).map(([k, label]) => `${label}: ${s[k]}`).join(", ") || "файлов нет",
+        `фрагментов: ${s.chunks}`,
+        s.ocr_pages_pending ? `страниц ждут распознавания: ${s.ocr_pages_pending}` : null,
+      ].filter(Boolean).join(" · ")}</p>
+      <p class="muted small">${state}${folder.sync_ms != null && !folder.syncing ? ` за ${(folder.sync_ms / 1000).toFixed(2)} с` : ""}</p>
+      ${folder.error ? html`<p class="error small">${folder.error}</p>` : null}
+      ${s.skipped || s.failed || s.ocr ? html`
+        <button type="button" class="link small" onClick=${() => setOpen(!open)}>${open ? "Скрыть" : "Что не прочитано"}</button>` : null}
+      <${ErrorBox} error=${error} />
+      ${open && problems ? html`<ul class="problems small">${problems.map((p) => html`
+        <li><span class=${p.status === "failed" ? "warn-text" : ""}>${p.rel_path}</span>
+          <span class="muted"> — ${p.reason || p.status}</span></li>`)}</ul>` : null}
+    </li>`;
+}
+
+function FoldersPanel() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const load = () => getJSON("/api/folders").then(setData).catch(setError);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 4000); // passes run in the background
+    return () => clearInterval(timer);
+  }, []);
+
+  async function sync(folder) {
+    try {
+      await send("POST", `/api/folders/${folder.id}/sync`);
+      load();
+    } catch (exc) {
+      setError(exc);
+    }
+  }
+
+  if (error && !data) return html`<${ErrorBox} error=${error} />`;
+  if (!data) return html`<${Spinner} />`;
+  return html`
+    <div>
+      ${data.folders.length ? html`<ul class="folders">${data.folders.map((f) => html`
+        <${FolderRow} key=${f.id} folder=${f} onSync=${sync} />`)}</ul>`
+        : html`<${Empty}>Папок пока нет.</${Empty}>`}
+      <p class="muted small">Подключить папку: <code>mc folders add ~/Documents/Проект</code>.
+        Изменения ${data.watching ? "подхватываются сами, пока работает сервер" : "видны после «Проверить» или mc folders sync"}.
+        ${" "}${data.ocr ? "Сканы и картинки распознаются." : "Сканы ждут распознавания: нужен macOS и uv sync --extra ocr."}</p>
+    </div>`;
+}
+
 export function KnowledgePage({ demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -122,7 +208,7 @@ export function KnowledgePage({ demo }) {
         <h3>Спросить базу знаний</h3>
         <${AskPanel} examples=${demo ? demo.examples : null} />
       </section>
-      <div class=${showAudio ? "kb-grid" : ""}>
+      <div class=${showAudio || !demo ? "kb-grid" : ""}>
         <section class="panel">
           <h3>Документы</h3>
           <${DocumentUpload} onDone=${load} demo=${demo} />
@@ -134,10 +220,10 @@ export function KnowledgePage({ demo }) {
                 <tr>
                   <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a>
                     ${demo && !d.shared ? html`<span class="badge mine">ваш</span>` : null}</td>
-                  <td>${d.kind}${d.pages ? `, ${d.pages} стр.` : ""}</td>
+                  <td>${d.kind}${d.pages ? `, ${d.pages} ${d.kind === "pptx" ? "сл." : d.kind === "xlsx" ? "лист." : "стр."}` : ""}</td>
                   <td>${d.chunks}</td>
                   <td>${formatDate(d.created_at)}</td>
-                  <td>${d.editable
+                  <td>${d.in_folder ? html`<span class="muted small">из папки</span>` : d.editable
                     ? html`<button type="button" class="danger small" onClick=${() => remove(d)}>Удалить</button>`
                     : html`<span class="muted small">архив</span>`}</td>
                 </tr>`)}</tbody>
@@ -145,12 +231,19 @@ export function KnowledgePage({ demo }) {
           ${data ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
             из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>` : null}
         </section>
+        <div>
+        ${!demo ? html`
+        <section class="panel">
+          <h3>Подключённые папки</h3>
+          <${FoldersPanel} />
+        </section>` : null}
         ${showAudio ? html`
         <section class="panel">
           <h3>Встреча из аудиофайла</h3>
           <p class="muted small">Аудио удаляется сразу после распознавания, хранится только транскрипт.</p>
           <${AudioUpload} />
         </section>` : null}
+        </div>
       </div>
     </div>`;
 }
@@ -170,7 +263,7 @@ export function DocumentView({ id }) {
         <h2>${data.document.name}</h2>
         <ol class="chunks">${data.chunks.map((c) => html`
           <li>
-            <p class="muted small">${c.section || ""}${c.page ? `стр. ${c.page}` : ""}</p>
+            <p class="muted small">${[placeLabel(data.document.kind, c.page), c.section].filter(Boolean).join(" › ")}</p>
             <p class="chunk-text">${c.text}</p>
           </li>`)}</ol>
       </section>

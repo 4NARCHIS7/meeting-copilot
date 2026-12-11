@@ -14,7 +14,8 @@ archive; no sign-up).
 > hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
 > summaries and action items (4), the public demo: sandboxes, hard budget, Docker + Caddy
 > (5), live capture of a call on the Mac: a ScreenCaptureKit agent, live Whisper with
-> speech detection and echo suppression (6).
+> speech detection and echo suppression (6). Since then: connected folders with Office
+> files and scans.
 
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
@@ -22,8 +23,18 @@ NVIDIA Nemotron 3.5 ASR 0.6B. Numbers, caveats and trade-offs:
 [docs/decisions/0001-stt-engine.md](docs/decisions/0001-stt-engine.md).
 
 **Search: SQLite FTS5 over Snowball stems + multilingual-e5-small vectors, fused with RRF.**
-On the evaluation corpus: hybrid recall@5 94%, recall@1 65%, p95 latency 5 ms. Design and
+On the evaluation corpus: hybrid recall@5 96%, recall@1 70%, p95 latency 8 ms (with Office
+files and scans; 94% / 65% / 6 ms before them, and the old questions keep their ranks). Design and
 known weak spots: [docs/decisions/0002-knowledge-base-search.md](docs/decisions/0002-knowledge-base-search.md).
+
+**Connected folders: Word, PowerPoint, Excel and scans, kept in step by themselves.**
+Point it at a folder; edits, renames and deletions reach search within seconds, and answers
+cite the file and the slide, page, sheet rows or section. Office files are parsed by our own
+parsers in a restricted worker process (zip-bomb, XML and pixel limits, no keys, no file
+writes); scans are read by the Mac's built-in Vision OCR, nothing leaves the machine. Local
+mode only. A folder of 1,000 files is indexed in 56 s and re-checked in 14 ms when nothing
+changed; search recall@5 on the extended corpus 96%:
+[docs/decisions/0007-connected-folders.md](docs/decisions/0007-connected-folders.md).
 
 **Answers: every claim cites a verified quote, or the assistant refuses.** Works with Gemini,
 Claude (native citations), OpenRouter, Ollama locally or any OpenAI-compatible API; each
@@ -43,9 +54,10 @@ uv run mc serve          # then open http://127.0.0.1:8765
   ([docs/live-protocol.md](docs/live-protocol.md)).
 - **Архив встреч** — every meeting with its transcript, summary, decisions and action
   items. Each item links to its timestamp, and summaries are generated on demand.
-- **База знаний** — upload documents (.md / .txt / .pdf) or meeting audio, and ask the
-  base. Every answer shows citation cards that open the meeting at the right second or the
-  document.
+- **База знаний** — upload documents (.md / .txt / .pdf; locally also .docx / .pptx /
+  .xlsx and scans) or meeting audio, and ask the base. Connected folders show their state
+  and what could not be read. Every answer shows citation cards that open the meeting at
+  the right second or the document.
 
 Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
@@ -82,6 +94,26 @@ uv run mc live-feed call.wav --split-stereo --speed 2 --reference call.txt   # W
 Design, alternatives and measurements:
 [docs/decisions/0006-mac-agent.md](docs/decisions/0006-mac-agent.md).
 
+## Connected folders
+
+```bash
+uv sync --extra ocr                      # Vision OCR for scans and pictures (macOS)
+uv run mc folders add ~/Documents/Проект # connect and index; --no-ocr to skip scans
+uv run mc folders list                   # folders, counts, last pass
+uv run mc folders show 1                 # what was not read, and why
+uv run mc folders sync                   # a pass now (mc serve keeps folders in step itself)
+uv run mc folders remove 1               # disconnect: the index forgets, the files stay
+```
+
+- Read: .md, .txt, .pdf (text pages, and scanned pages by OCR), .docx, .pptx, .xlsx, and
+  pictures (.png, .jpg, .heic, .tiff, .webp, .bmp, .gif) by OCR.
+- Skipped: hidden files and folders, Office lock files, `node_modules`, `.git`, virtual
+  environments, app bundles, symbolic links (never followed), other disks mounted inside.
+  Hidden runs, slides and sheets inside documents are not indexed either.
+- Not read, with the reason shown: old .doc/.ppt/.xls, password-protected files, files over
+  `MC_FOLDERS_MAX_FILE_MB`, damaged files.
+- Settings: `MC_FOLDERS_*` in [.env.example](.env.example).
+
 ## Public demo
 
 **Live: [https://217-30-10-236.sslip.io/](https://217-30-10-236.sslip.io/)**. Open the
@@ -109,10 +141,12 @@ Requirements: macOS on Apple Silicon (for local speech-to-text), [uv](https://do
 uv sync --extra mlx          # Python 3.12 venv + dependencies (+ MLX engines on Apple Silicon)
 uv run pytest                # offline tests, network is blocked
 uv run mc transcribe call.m4a --split-stereo   # left = me, right = them; also indexed
-uv run mc ingest docs/ notes.md spec.pdf       # .md / .txt / .pdf into the knowledge base
+uv run mc ingest docs/ notes.md deck.pptx      # documents into the knowledge base
+uv run mc folders add ~/Documents/Проект       # a folder kept in step (see above)
 uv run mc search "когда релиз мобилки?"        # hybrid search with citations
 uv run mc reindex --meeting 3 --apply-glossary # after a glossary update or re-transcription
 uv run mc kb-eval                              # retrieval quality and latency
+uv run mc bench-folders                        # folder indexing speed
 uv run mc ask "что решили по релизу?"          # streamed answer with verified citations
 uv run mc usage                                # tokens and cost of model calls
 uv run mc rag-eval                             # answer quality, refusals, injection, cost
@@ -130,7 +164,9 @@ src/meeting_copilot/
   config.py        settings: strict MC_* whitelist, local mode binds loopback only
   db.py            SQLite connection + forward-only migrations (PRAGMA user_version)
   migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
-                   0004 meeting summaries; 0005 workspaces, budget reservations, demo cache
+                   0004 meeting summaries; 0005 workspaces, budget reservations, demo cache;
+                   0006 ids never reused; 0007 connected folders, folder files, OCR cache;
+                   0008 retry count for folder files
   workspace.py     who sees and changes what: the shared archive and visitor sandboxes
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface
@@ -147,6 +183,15 @@ src/meeting_copilot/
     store.py         ingest_document, import_transcript, reindex_meeting, reindex_all
     search.py        full-text + vector search, RRF fusion, citations
     eval.py          recall@k / MRR / latency on bench/kb
+  extract/         untrusted files to text: Office parsers with zip/XML limits, PDF
+                   scanned-page detection, Vision OCR, the restricted worker process
+    ooxml.py         Word / PowerPoint / Excel (what a reader sees: hidden parts left out)
+    worker.py        the parsing process: file descriptors in, text out, CPU/time limits
+    reader.py        file -> parts -> chunks, OCR through its cache
+  folders/         connected folders
+    scan.py          the walk: no symlinks, hidden or system entries, same inode on open
+    sync.py          one pass: unchanged / new / edited / renamed / removed, never on doubt
+    watch.py         file-system events as a trigger, debounce, catch-up and rescans
   rag/             grounded answers
     llm.py           provider interface + factory; providers/: claude, openai_compat, fake
     prompt.py        rules, source delimiters, detection of instructions aimed at an AI
@@ -155,7 +200,8 @@ src/meeting_copilot/
     usage.py         prices, cost, ledger, daily budget as an atomic reservation
     eval.py          answer quality / refusals / injection / latency / cost on bench/kb
     summary.py       summary points, decisions, action items verified by quotes
-  bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag
+  bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag;
+                   Office / scan generators and the folder indexing benchmark
   api.py           FastAPI: UI, meetings, documents, audio jobs, summaries, ask (SSE),
                    live sessions (SSE); loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
@@ -169,7 +215,8 @@ src/meeting_copilot/
 bench/
   texts/           reference texts to read aloud
   glossary.toml    project terms and their known misspellings
-  kb/              fictional meetings and documents + 20 questions for the search evaluation
+  kb/              fictional meetings and documents (also Office files and scans)
+                   + 26 questions for the search evaluation
   kb/demo_questions.toml  the demo's example questions, answered once by `mc seed-demo`
 agent/             mc-agent: the Mac capture agent (Swift, ScreenCaptureKit), `swift test`
 tests/             pytest; real-model tests are marked `mlx` / `models`, skipped by default
@@ -205,6 +252,18 @@ meeting segments / document ──chunking──▶ chunks (text + locator: time
    ├─ Snowball stems ──▶ chunks_fts (FTS5, BM25)
    └─ e5 "passage:" ──▶ chunk_vectors (384 float32)
 question ──▶ FTS top 30 + vector top 30 ──RRF──▶ top k hits, each with a citation
+```
+
+Data flow of a connected folder:
+
+```
+watcher event (debounced) / catch-up at start / rescan ─▶ pass over the folder
+   walk (dir fds, no symlinks) ─▶ size + mtime unchanged? ─▶ skip, nothing read
+   hash ─▶ known content? ─▶ link the path (rename, copy), nothing parsed
+   new content ─fd─▶ worker: Office / PDF parsers ─▶ parts (page, slide, sheet rows, section)
+              └─▶ scanned pages ─▶ Vision OCR (cache by hash + page)
+   ─▶ chunks + e5 vectors in one transaction ─▶ search
+   paths gone (complete walk only) ─▶ the document goes with its last path
 ```
 
 Data flow of an answer:

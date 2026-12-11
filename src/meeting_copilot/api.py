@@ -69,12 +69,23 @@ from meeting_copilot.demo.sandbox import (
     sign_visitor,
     verify_visitor,
 )
+from meeting_copilot.extract.ocr import installed as ocr_installed
+from meeting_copilot.folders import (
+    FolderError,
+    folder_stats,
+    get_folder,
+    list_folders,
+    problem_files,
+)
+from meeting_copilot.folders.sync import extractor_from, options_from
+from meeting_copilot.folders.watch import FolderWatcher
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.jobs import Job, JobQueue
 from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.kb.embeddings import Embedder, create_embedder
 from meeting_copilot.kb.search import SearchHit, VectorIndex
 from meeting_copilot.kb.store import (
+    EXTENDED_SUFFIXES,
     SUPPORTED_SUFFIXES,
     KnowledgeBaseError,
     PreparedDocument,
@@ -245,6 +256,7 @@ def create_app(
     stt: STTEngine | None = None,
     vad: VADModel | None = None,
     replay_sleep: Callable[[float], None] | None = None,
+    watch_folders: bool = False,
 ) -> FastAPI:
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
     demo = settings.mode is Mode.DEMO
@@ -261,6 +273,26 @@ def create_app(
     open_db(settings.db_path).close()  # create / migrate once at start-up, not per request
     if demo:
         app.state.sweeper = Sweeper(settings.db_path, settings.demo_sandbox_ttl_hours).start()
+    # Connected folders (ADR 0007): local mode only. The worker process is started on the
+    # first file to parse; ``watch_folders`` (mc serve) also starts the background passes.
+    folders_runner: FolderWatcher | None = None
+    if not demo:
+        folders_runner = FolderWatcher(
+            settings.db_path,
+            models.embedder,
+            extractor_from(settings),
+            options_from(settings),
+            data_dir=settings.data_dir,
+            watch=watch_folders,
+            rescan_s=settings.folders_rescan_minutes * 60,
+        )
+        if watch_folders:
+            folders_runner.start()
+    app.state.folders = folders_runner
+    # Local uploads take every kind a folder does, parsed in their own worker so an upload
+    # never waits behind a folder pass; the demo keeps md/txt/pdf parsed in-process.
+    upload_extractor = None if demo else extractor_from(settings)
+    upload_suffixes = SUPPORTED_SUFFIXES if demo else EXTENDED_SUFFIXES
 
     def db():
         # Used by one request at a time; streaming responses may resume on another thread.
@@ -621,9 +653,12 @@ def create_app(
 
     def document_payload(row, scope: Scope) -> dict[str, Any]:
         keys = ("id", "name", "kind", "size_bytes", "pages", "created_at")
+        present = set(row.keys())  # sqlite3.Row: "in" looks at values, not names
         return {k: row[k] for k in keys} | {
             "shared": row["workspace"] == SHARED,
             "editable": scope.can_change(row["workspace"]),
+            # Held by a connected folder: it goes away with its file, not from here.
+            "in_folder": bool(row["in_folder"]) if "in_folder" in present else False,
         }
 
     def sandbox_room(conn, workspace: str) -> tuple[int, bool]:
@@ -657,7 +692,8 @@ def create_app(
         with db() as conn:
             docs = conn.execute(
                 "SELECT d.*, (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)"  # noqa: S608
-                f" AS chunks FROM documents d WHERE {where} ORDER BY d.id DESC",
+                " AS chunks, EXISTS(SELECT 1 FROM folder_files ff WHERE ff.document_id = d.id)"
+                f" AS in_folder FROM documents d WHERE {where} ORDER BY d.id DESC",
                 params,
             ).fetchall()
             totals = conn.execute(
@@ -694,7 +730,9 @@ def create_app(
             finally:
                 file.file.close()  # the request's own copy: free its space in /tmp now
             try:
-                return prepare_document(path, max_bytes=max_bytes, name=name)
+                return prepare_document(
+                    path, max_bytes=max_bytes, name=name, extractor=upload_extractor
+                )
             except KnowledgeBaseError as exc:
                 raise HTTPException(422, str(exc)) from None
 
@@ -702,8 +740,8 @@ def create_app(
     def upload_document(request: Request, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         scope = scope_of(request)
         name = _upload_name(file.filename)
-        if Path(name).suffix.lower() not in SUPPORTED_SUFFIXES:
-            raise HTTPException(415, f"Поддерживаются {', '.join(sorted(SUPPORTED_SUFFIXES))}")
+        if Path(name).suffix.lower() not in upload_suffixes:
+            raise HTTPException(415, f"Поддерживаются {', '.join(sorted(upload_suffixes))}")
         if demo:  # early answer for a full sandbox, before reading the body and waiting
             with db() as conn:
                 sandbox_room(conn, scope.own)
@@ -740,8 +778,77 @@ def create_app(
 
     @app.delete("/api/documents/{document_id}")
     def delete_document(document_id: int, request: Request) -> dict[str, Any]:
+        holder = None
+        if not demo:  # the demo has no connected folders
+            with db() as conn:
+                holder = conn.execute(
+                    "SELECT f.path, ff.rel_path FROM folder_files ff JOIN folders f"
+                    " ON f.id = ff.folder_id WHERE ff.document_id = ? LIMIT 1",
+                    (document_id,),
+                ).fetchone()
+        if holder is not None:
+            # It would come back with the next pass: the file is what to remove.
+            raise HTTPException(
+                409,
+                f"Документ из подключённой папки ({holder['path']}/{holder['rel_path']}):"
+                " удалите или переместите файл, либо отключите папку (mc folders remove)",
+            )
         delete_owned("documents", document_id, scope_of(request), "Документ")
         return {"deleted": document_id}
+
+    # ------------------------------------------------------------- connected folders
+    # Local mode only: in the demo these routes do not exist (404). Folders are connected
+    # from the command line; the UI shows them and can ask for a pass, nothing more.
+
+    if folders_runner is not None:
+        runner = folders_runner
+
+        def folder_payload(conn, folder, state: dict[str, Any]) -> dict[str, Any]:
+            last = state.get("last") or {}
+            return {
+                "id": folder.id,
+                "path": folder.path,
+                "name": folder.name,
+                "synced_at": folder.synced_at,
+                "sync_ms": folder.sync_ms,
+                "error": folder.error or last.get("error"),
+                "stats": folder_stats(conn, folder.id),
+                "syncing": bool(state.get("syncing")),
+                "queued": bool(state.get("queued")),
+            }
+
+        @app.get("/api/folders")
+        def api_folders() -> dict[str, Any]:
+            status = runner.status()
+            with db() as conn:
+                folders = [
+                    folder_payload(conn, f, status.get(f.id, {})) for f in list_folders(conn)
+                ]
+            return {
+                "folders": folders,
+                "watching": runner.watching,
+                "ocr": settings.folders_ocr and ocr_installed(),
+            }
+
+        @app.get("/api/folders/{folder_id}")
+        def api_folder(folder_id: int) -> dict[str, Any]:
+            with db() as conn:
+                try:
+                    folder = get_folder(conn, folder_id)
+                except FolderError:
+                    raise HTTPException(404, "Папка не подключена") from None
+                payload = folder_payload(conn, folder, runner.status().get(folder_id, {}))
+                return payload | {"problems": problem_files(conn, folder_id)}
+
+        @app.post("/api/folders/{folder_id}/sync", status_code=202)
+        def api_folder_sync(folder_id: int) -> dict[str, Any]:
+            with db() as conn:
+                try:
+                    get_folder(conn, folder_id)
+                except FolderError:
+                    raise HTTPException(404, "Папка не подключена") from None
+            runner.request_sync(folder_id)
+            return {"queued": folder_id}
 
     # ---------------------------------------------------------------------- answers
 
