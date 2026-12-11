@@ -165,7 +165,8 @@ src/meeting_copilot/
   db.py            SQLite connection + forward-only migrations (PRAGMA user_version)
   migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
                    0004 meeting summaries; 0005 workspaces, budget reservations, demo cache;
-                   0006 ids never reused; 0007 connected folders, folder files, OCR cache
+                   0006 ids never reused; 0007 connected folders, folder files, OCR cache;
+                   0008 retry count for folder files
   workspace.py     who sees and changes what: the shared archive and visitor sandboxes
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface

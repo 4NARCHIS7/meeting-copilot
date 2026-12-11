@@ -1,7 +1,7 @@
 # 0007. Connected folders: Office files and scans, kept in step incrementally
 
 - Status: accepted
-- Date: 2026-12-11
+- Date: 2026-12-11 (revised the same day after a code review; see "Review fixes" below)
 
 ## Context
 
@@ -57,6 +57,17 @@ event queue, a network drive) therefore cost latency, never correctness.
 
 Files modified in the last 2 s are left for the next pass: Office saves in several writes.
 
+**Failures that may pass are retried; the rest wait for an edit.**
+- A worker timeout or crash (codes `timeout`, `crashed`) is most likely load, not the file.
+  The file is read again on the next passes, up to 3 times in a row (`folder_files.attempts`,
+  migration 0008), with "attempt N of 3" in its reason. A damaged or encrypted file uses up
+  its attempts at once and is read again only when it changes or with `--retry-failed`.
+- Recognition failing on a scanned page never takes the typed pages of the same PDF out of
+  the index: the document stays, and the file is marked failed only after the last attempt.
+- Embedding takes seconds, so the same content may be stored meanwhile (an upload, a second
+  process syncing the same folder). Both insert paths use `ON CONFLICT DO NOTHING` and link
+  to the document that won instead of failing the pass.
+
 **The walk does not leave the folder.**
 - It opens directories by file descriptor (`openat` with `O_NOFOLLOW`).
 - Symbolic links are listed as skipped ("not followed") and never opened.
@@ -84,6 +95,9 @@ Files modified in the last 2 s are left for the next pass: Office saves in sever
   memory is bounded only by the input limits below and by the timeouts.
 - A crash, a CPU-limit kill or a timeout fails that file and its pass continues. A fresh
   worker starts for the next file, and workers are recycled after 200 requests.
+- An answer over 64 MB also replaces the worker: its unread bytes would otherwise be read as
+  the next answer's length and fail every later file. An answer of the wrong shape counts
+  as a crash for that file, never as a reason to stop the pass.
 
 **Own parsers for Office, written for hostile input** (`extract/ooxml.py`).
 - A zip guard limits a package to:
@@ -100,15 +114,21 @@ Files modified in the last 2 s are left for the next pass: Office saves in sever
 - What is kept is what a reader sees, with where it is:
   - **Word:** sections by heading path ("Регламент › Эскалация", localised style names
     included); lists; tables row by row; footnotes and endnotes. Deleted revisions, field
-    codes and **hidden runs** are left out.
+    codes and **hidden text** are left out, whether hidden by direct formatting or by a
+    character or paragraph style (followed through `basedOn`).
   - **PowerPoint:** slide number and title, text, tables and **speaker notes**. Slides are
-    ordered as in the deck, not by file name. **Hidden slides** and slide-number/footer
-    placeholders are left out.
+    ordered as in the deck, not by file name. **Hidden slides**, **hidden shapes** (the
+    Selection Pane's eye) and slide-number/footer placeholders are left out.
   - **Excel:** each row is rendered as "Column title: value; …", with dates from number
     formats (both 1900 and 1904 date systems). Rows are grouped into citable ranges
-    ("Бюджет, строки 2–40"). **Hidden sheets** are left out.
+    ("Бюджет, строки 2–40"). **Hidden sheets, rows and columns** are left out.
 - Hidden content is left out on purpose. It is invisible to the person who saved the file
   and the classic place to plant an instruction for a model.
+- One budget bounds the output: 2,000,000 characters per document, headings and section
+  names included. A heading, slide title or sheet name is clipped to 100 characters and a
+  heading path to 200, and every part pays for its section. Otherwise a file of huge
+  headings over one-letter paragraphs would repeat them in every part and grow without
+  limit (on the Mac, where memory is not capped).
 
 **Scans: the system's own recogniser, cached.**
 - A PDF page with fewer than 40 letters and digits that draws an image counts as scanned.
@@ -207,6 +227,20 @@ them:
 - the demo without folder routes.
 
 The Vision tests run where the `ocr` extra is installed and are skipped on Linux CI.
+
+## Review fixes
+
+A code review of the first version found, and this revision fixes, with a regression test
+for each:
+- an oversized worker answer left the worker out of step, failing every later file;
+- recognition failing on one scanned page removed the typed pages of the same PDF;
+- hidden Excel rows and columns, hidden slide shapes and text hidden by a Word style were
+  indexed;
+- heading paths and titles were outside the character budget;
+- a timeout under load marked a file failed until it changed;
+- the same content stored by two writers at once failed the pass.
+
+Search quality is unchanged on the extended `bench/kb`: hybrid recall@5 96%, MRR 0.83.
 
 ## Consequences
 
