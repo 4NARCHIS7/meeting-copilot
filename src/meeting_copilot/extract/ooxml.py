@@ -120,15 +120,15 @@ class SafeZip:
             return None
         return parse_xml(data, name)
 
-    def iter_xml(self, name: str, tag: str) -> Iterator[Element]:
-        """Stream the elements named ``tag`` (a large sheet need not be one tree in memory).
-        Each element is cleared after the caller is done with it."""
+    def iter_xml(self, name: str, *tags: str) -> Iterator[Element]:
+        """Stream the elements named one of ``tags`` (a large sheet need not be one tree in
+        memory). Each element is cleared after the caller is done with it."""
         data = self.read(name)
         if data is None:
             return
         try:
             for _event, el in iterparse(io.BytesIO(data), events=("end",), forbid_dtd=True):
-                if _local(el.tag) == tag:
+                if _local(el.tag) in tags:
                     yield el
                     el.clear()
         except (DefusedXmlException, SyntaxError) as exc:  # ParseError is a SyntaxError
@@ -171,12 +171,31 @@ def _main_part(z: SafeZip, rel_suffix: str, default: str) -> str:
     return default
 
 
+# As kb.chunking (not imported here: the worker loads only what parsing needs).
+MAX_HEADING_CHARS = 100  # one heading, slide title or sheet name
+MAX_SECTION_CHARS = 200  # a whole heading path
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
 class _Budget:
-    """Characters left for one document; parsers stop adding text when it runs out."""
+    """Characters left for one document; parsers stop adding text when it runs out.
+    Section names are charged too: every part repeats its heading path, so a document of
+    huge headings over one-letter paragraphs must not outgrow the limit through them."""
 
     def __init__(self, limit: int) -> None:
         self.left = limit
         self.cut = False
+
+    def part(self, text: str, *, page: int | None = None, section: str | None = None):
+        """A Part with ``text`` and ``section`` paid for; None when nothing is left."""
+        if section:
+            section = _clip(section, MAX_SECTION_CHARS)
+            self.left -= len(section)
+        text = self.take(text)
+        return Part(text=text, page=page, section=section) if text else None
 
     def take(self, text: str) -> str:
         if len(text) <= self.left:
@@ -251,18 +270,70 @@ def _docx_heading_levels(styles: Element | None) -> dict[str, int]:
     return {sid: min(level, MAX_HEADING_LEVEL) for sid, level in levels.items() if level}
 
 
-def _run_hidden(run: Element) -> bool:
-    rpr = _child(run, "rPr")
+_OFF = ("0", "false", "off")
+
+
+def _vanish(rpr: Element | None) -> bool | None:
+    """Run properties that hide text (w:vanish, w:specVanish): True / False when set
+    either way, None when they say nothing (then a style decides)."""
     if rpr is None:
-        return False
+        return None
     for flag in ("vanish", "specVanish"):
         el = _child(rpr, flag)
-        if el is not None and _attr(el, "val") not in ("0", "false", "off"):
-            return True
-    return False
+        if el is not None:
+            return _attr(el, "val") not in _OFF
+    return None
 
 
-def _docx_text(el: Element) -> str:
+def _docx_hidden_styles(styles: Element | None) -> frozenset[str]:
+    """Ids of character and paragraph styles that hide their text (their run properties
+    set w:vanish), also through ``basedOn``: a style is as invisible as direct
+    formatting, and as good a place to plant an instruction for a model."""
+    if styles is None:
+        return frozenset()
+    own: dict[str, bool | None] = {}
+    based: dict[str, str] = {}
+    for style in _children(styles, "style"):
+        sid = _attr(style, "styleId")
+        if not sid:
+            continue
+        own[sid] = _vanish(_child(style, "rPr"))
+        if (b := _child(style, "basedOn")) is not None and _attr(b, "val"):
+            based[sid] = _attr(b, "val") or ""
+
+    def resolve(sid: str, depth: int = 0) -> bool:
+        if own.get(sid) is not None or depth > 20:  # basedOn loops exist in broken files
+            return bool(own.get(sid))
+        parent = based.get(sid)
+        return resolve(parent, depth + 1) if parent else False
+
+    return frozenset(sid for sid in own if resolve(sid))
+
+
+def _run_hidden(run: Element, hidden_styles: frozenset[str], inherited: bool) -> bool:
+    """Direct formatting first, then the run's character style, then the paragraph's
+    style (``inherited``)."""
+    rpr = _child(run, "rPr")
+    direct = _vanish(rpr)
+    if direct is not None:
+        return direct
+    style = _child(rpr, "rStyle") if rpr is not None else None
+    if style is not None and (_attr(style, "val") or "") in hidden_styles:
+        return True
+    return inherited
+
+
+def _para_text(p: Element, hidden_styles: frozenset[str]) -> str:
+    """Visible text of one paragraph; its style may hide all of it."""
+    ppr = _child(p, "pPr")
+    style = _child(ppr, "pStyle") if ppr is not None else None
+    hidden = style is not None and (_attr(style, "val") or "") in hidden_styles
+    return _docx_text(p, hidden_styles, hidden)
+
+
+def _docx_text(
+    el: Element, hidden_styles: frozenset[str] = frozenset(), para_hidden: bool = False
+) -> str:
     """Visible text of a paragraph (or any run container), in document order.
     Left out: hidden runs, deleted and moved-away text, field codes."""
     out: list[str] = []
@@ -271,7 +342,7 @@ def _docx_text(el: Element) -> str:
         if name in ("del", "moveFrom", "instrText", "pPr", "rPr"):
             continue
         if name == "r":
-            if _run_hidden(child):
+            if _run_hidden(child, hidden_styles, para_hidden):
                 continue
             for item in child:
                 part = _local(item.tag)
@@ -284,7 +355,7 @@ def _docx_text(el: Element) -> str:
                 elif part == "noBreakHyphen":
                     out.append("-")
         else:  # hyperlink, ins, smartTag, sdt, fldSimple, customXml, ...
-            out.append(_docx_text(child))
+            out.append(_docx_text(child, hidden_styles, para_hidden))
     return "".join(out)
 
 
@@ -303,11 +374,11 @@ def _paragraph_level(p: Element, levels: dict[str, int]) -> tuple[int | None, bo
     return level, _child(ppr, "numPr") is not None
 
 
-def _table_rows(tbl: Element) -> Iterator[str]:
+def _table_rows(tbl: Element, hidden_styles: frozenset[str]) -> Iterator[str]:
     for tr in _children(tbl, "tr"):
         cells = []
         for tc in _children(tr, "tc"):
-            texts = [_docx_text(p) for p in _descendants(tc, "p")]
+            texts = [_para_text(p, hidden_styles) for p in _descendants(tc, "p")]
             cell = " ".join(t.strip() for t in texts if t.strip())
             if cell:
                 cells.append(cell)
@@ -329,7 +400,9 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
         (p for k, p in rels.values() if k.endswith("/styles")),
         posixpath.dirname(main) + "/styles.xml",
     )
-    levels = _docx_heading_levels(z.xml(styles_path))
+    styles = z.xml(styles_path)
+    levels = _docx_heading_levels(styles)
+    hidden_styles = _docx_hidden_styles(styles)
     budget = _Budget(limits.max_chars)
     parts: list[Part] = []
     headings: list[tuple[int, str]] = []
@@ -339,7 +412,8 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
         text = _clean("\n\n".join(lines))
         if text:
             section = " › ".join(h for _, h in headings) or None
-            parts.append(Part(text=budget.take(text), section=section))
+            if (part := budget.part(text, section=section)) is not None:
+                parts.append(part)
         lines.clear()
 
     def walk(container: Element) -> None:
@@ -348,17 +422,17 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
                 return
             name = _local(el.tag)
             if name == "p":
-                text = _docx_text(el).strip()
+                text = _para_text(el, hidden_styles).strip()
                 level, listed = _paragraph_level(el, levels)
                 if level is not None and text:
                     flush()
                     while headings and headings[-1][0] >= level:
                         headings.pop()
-                    headings.append((level, " ".join(text.split())))
+                    headings.append((level, _clip(" ".join(text.split()), MAX_HEADING_CHARS)))
                 elif text:
                     lines.append(f"• {text}" if listed else text)
             elif name == "tbl":
-                lines.extend(_table_rows(el))  # one paragraph per row
+                lines.extend(_table_rows(el, hidden_styles))  # one paragraph per row
             elif name in ("sdt", "sdtContent", "customXml", "ins"):
                 walk(el)
 
@@ -376,11 +450,14 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
             note_id = _attr(note, "id")
             if note_id is not None and note_id.lstrip("-").isdigit() and int(note_id) <= 0:
                 continue
-            texts.append(" ".join(_docx_text(p).strip() for p in _descendants(note, "p")))
+            texts.append(
+                " ".join(_para_text(p, hidden_styles).strip() for p in _descendants(note, "p"))
+            )
         text = _clean("\n\n".join(t for t in texts if t.strip()))
         if text:
             label = "Сноски" if kind.endswith("/footnotes") else "Концевые сноски"
-            parts.append(Part(text=budget.take(text), section=label))
+            if (part := budget.part(text, section=label)) is not None:
+                parts.append(part)
     notes = ["text cut at the size limit"] if budget.cut else []
     return Extracted(kind="docx", parts=[p for p in parts if p.text], notes=notes)
 
@@ -399,6 +476,17 @@ def _placeholder(shape: Element) -> str | None:
             if nvpr is not None and (ph := _child(nvpr, "ph")) is not None:
                 return _attr(ph, "type") or "obj"
     return None
+
+
+def _shape_hidden(shape: Element) -> bool:
+    """A shape (or group) hidden in PowerPoint's Selection Pane: <p:cNvPr hidden="1">.
+    It is not shown in the slide show, so its text is left out like a hidden slide's."""
+    for nv in shape:
+        if _local(nv.tag).startswith("nv"):
+            cnvpr = _child(nv, "cNvPr")
+            if cnvpr is not None and cnvpr.get("hidden") in ("1", "true"):
+                return True
+    return False
 
 
 def _drawing_paragraphs(el: Element) -> list[str]:
@@ -433,6 +521,8 @@ def _slide_text(slide: Element) -> tuple[str | None, list[str]]:
         nonlocal title
         for shape in container:
             name = _local(shape.tag)
+            if _shape_hidden(shape):
+                continue
             if name == "grpSp":
                 visit(shape)
                 continue
@@ -445,7 +535,7 @@ def _slide_text(slide: Element) -> tuple[str | None, list[str]]:
             if not paras:
                 continue
             if ph in _TITLE_PLACEHOLDERS and title is None:
-                title = " ".join(" ".join(paras).split())
+                title = _clip(" ".join(" ".join(paras).split()), MAX_HEADING_CHARS)
             elif name == "graphicFrame":  # a table: one line per row
                 for tr in _descendants(shape, "tr"):
                     cells = [" ".join(_drawing_paragraphs(tc)) for tc in _children(tr, "tc")]
@@ -491,8 +581,8 @@ def extract_pptx(data: bytes, limits: Limits) -> Extracted:
         if notes_text:
             lines.append(f"Заметки докладчика: {notes_text}")
         text = _clean("\n\n".join(lines))
-        if text:
-            parts.append(Part(text=budget.take(text), page=number, section=title))
+        if text and (part := budget.part(text, page=number, section=title)) is not None:
+            parts.append(part)
     notes = []
     if hidden:
         notes.append(f"hidden slides left out: {hidden}")
@@ -577,6 +667,25 @@ def _column(ref: str) -> str:
     return "".join(ch for ch in ref if ch.isalpha())
 
 
+def _column_number(letters: str) -> int:
+    """'A' -> 1, 'Z' -> 26, 'AA' -> 27 (0 for no letters)."""
+    n = 0
+    for ch in letters.upper()[:4]:  # Excel stops at XFD (3 letters)
+        if "A" <= ch <= "Z":
+            n = n * 26 + ord(ch) - 64
+    return n
+
+
+def _hidden_columns(col: Element) -> tuple[int, int] | None:
+    """<col min max hidden="1">: the 1-based range of columns it hides."""
+    if col.get("hidden") not in ("1", "true"):
+        return None
+    lo, hi = col.get("min", ""), col.get("max", "")
+    if not (lo.isdigit() and hi.isdigit()):
+        return None
+    return int(lo[:6]), int(hi[:6])
+
+
 def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
     z = SafeZip(data, limits)
     main = _main_part(z, "/officeDocument", "xl/workbook.xml")
@@ -595,9 +704,9 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
     budget = _Budget(limits.max_chars)
     cells_seen = 0
     sheets = list(_descendants(book, "sheet"))
-    hidden = 0
+    hidden = hidden_rows = 0
     for sheet in sheets:
-        name = " ".join((_attr(sheet, "name") or "Лист").split())
+        name = _clip(" ".join((_attr(sheet, "name") or "Лист").split()), MAX_HEADING_CHARS)
         if _attr(sheet, "state") in ("hidden", "veryHidden"):
             hidden += 1
             continue
@@ -606,12 +715,27 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
             continue
         header: list[tuple[str, str]] | None = None  # (column, title)
         rows: list[tuple[int, str]] = []  # (row number, "Column: value; ...")
-        for row in z.iter_xml(rels[rid][1], "row"):
+        # Hidden rows and columns, like hidden sheets, are not what a reader sees. Column
+        # widths (<cols>) come before the rows in a sheet, so they are known in time.
+        hidden_cols: list[tuple[int, int]] = []
+        for row in z.iter_xml(rels[rid][1], "col", "row"):
+            if _local(row.tag) == "col":
+                if (span := _hidden_columns(row)) is not None:
+                    hidden_cols.append(span)
+                continue
+            if row.get("hidden") in ("1", "true"):
+                hidden_rows += 1
+                continue
             values: list[tuple[str, str]] = []
             for c in _children(row, "c"):
+                column = _column(c.get("r", ""))
+                if hidden_cols and column:
+                    number = _column_number(column)
+                    if any(lo <= number <= hi for lo, hi in hidden_cols):
+                        continue
                 value = _cell_value(c, shared, dates, date1904)
                 if value:
-                    values.append((_column(c.get("r", "")), " ".join(value.split())))
+                    values.append((column, " ".join(value.split())))
             if not values:
                 continue
             cells_seen += len(values)
@@ -633,6 +757,8 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
         parts.extend(_row_parts(name, rows, budget))
     if hidden:
         notes.append(f"hidden sheets left out: {hidden}")
+    if hidden_rows:
+        notes.append(f"hidden rows left out: {hidden_rows}")
     if budget.cut:
         notes.append("text cut at the size limit")
     return Extracted(kind="xlsx", parts=parts, pages=len(sheets) - hidden, notes=notes)
@@ -651,9 +777,9 @@ def _row_parts(sheet: str, rows: list[tuple[int, str]], budget: _Budget) -> list
         if block and (row is None or words >= ROWS_PER_PART_WORDS):
             first, last = block[0][0], block[-1][0]
             where = f"строка {first}" if first == last else f"строки {first}–{last}"
-            text = budget.take("\n\n".join(line for _, line in block))  # a row = a paragraph
-            if text:
-                parts.append(Part(text=text, section=f"{sheet}, {where}"))
+            text = "\n\n".join(line for _, line in block)  # a row = a paragraph
+            if (part := budget.part(text, section=f"{sheet}, {where}")) is not None:
+                parts.append(part)
             block, words = [], 0
         if budget.spent:
             break
