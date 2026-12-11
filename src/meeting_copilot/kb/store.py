@@ -10,16 +10,20 @@ UNIQUE (owner, ordinal) index makes a duplicate chunk impossible rather than unl
 from __future__ import annotations
 
 import hashlib
-import io
+import os
 import re
 import sqlite3
+import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from meeting_copilot.audio import Channel
 from meeting_copilot.db import read_snapshot
+from meeting_copilot.extract import SUFFIX_KINDS, ExtractError
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.chunking import (
     Chunk,
@@ -33,7 +37,15 @@ from meeting_copilot.kb.text import fts_document
 from meeting_copilot.transcripts import StoredSegment
 from meeting_copilot.workspace import SHARED
 
+if TYPE_CHECKING:
+    from meeting_copilot.extract.reader import OcrCache
+    from meeting_copilot.extract.worker import Extractor
+
+# What the web upload takes (and the demo): parsed in this process, as before ADR 0007.
 SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pdf"}
+# With an ``extract.worker.Extractor`` (local mode, CLI, connected folders) also Word,
+# PowerPoint, Excel and pictures, parsed in the isolated worker, scans recognised.
+EXTENDED_SUFFIXES = frozenset(SUFFIX_KINDS)
 MAX_PDF_PAGES = 300
 MAX_DOCUMENT_CHARS = 2_000_000
 MAX_NAME_CHARS = 200
@@ -313,42 +325,23 @@ def _decode_text(data: bytes, name: str) -> str:
 
 
 def _pdf_pages(data: bytes, name: str) -> list[str]:
-    from pypdf import PdfReader
-    from pypdf.errors import DependencyError, PyPdfError
+    from meeting_copilot.extract import Limits
+    from meeting_copilot.extract.pdf import pdf_pages
 
+    limits = Limits(max_pdf_pages=MAX_PDF_PAGES, max_chars=MAX_DOCUMENT_CHARS)
     try:
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            raise DocumentError(f"{name}: encrypted PDFs are not supported")
-        if len(reader.pages) > MAX_PDF_PAGES:
-            raise DocumentError(f"{name}: more than {MAX_PDF_PAGES} pages")
-        pages, total = [], 0
-        for page in reader.pages:
-            text = page.extract_text() or ""
-            total += len(text)
-            if total > MAX_DOCUMENT_CHARS:
-                raise DocumentError(f"{name}: more than {MAX_DOCUMENT_CHARS:,} characters")
-            pages.append(text)
-    except DocumentError:
-        raise
-    # A malformed or unusual file can make pypdf fail in many ways: its own errors, the
-    # built-in ones a broken structure leads to, DependencyError for AES encryption
-    # (opening an AES-encrypted file needs the optional `cryptography` package, which is
-    # not installed), NotImplementedError for filters and encryption it does not support,
-    # RecursionError for deeply nested objects. Each is a bad upload, not a server error.
-    except (
-        PyPdfError,
-        DependencyError,
-        NotImplementedError,
-        RecursionError,
-        ValueError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        TypeError,
-        OSError,
-    ) as exc:
-        raise DocumentError(f"{name}: cannot read PDF ({exc.__class__.__name__})") from exc
+        pages, _scanned = pdf_pages(data, limits)
+    except ExtractError as exc:
+        if exc.code == "encrypted":
+            message = "encrypted PDFs are not supported"
+        elif exc.code == "too_large" and "pages" in str(exc):
+            message = f"more than {MAX_PDF_PAGES} pages"
+        elif exc.code == "too_large":
+            message = f"more than {MAX_DOCUMENT_CHARS:,} characters"
+        else:
+            cause = exc.__cause__.__class__.__name__ if exc.__cause__ else "error"
+            message = f"cannot read PDF ({cause})"
+        raise DocumentError(f"{name}: {message}") from exc
     return pages
 
 
@@ -375,14 +368,26 @@ class PreparedDocument:
     chunks: list[Chunk]
 
 
-def prepare_document(path: Path, *, max_bytes: int, name: str | None = None) -> PreparedDocument:
-    """Read, hash, parse and chunk a .md / .txt / .pdf file. Touches no database, so the
-    server can do it outside its indexing lock.
+def prepare_document(
+    path: Path,
+    *,
+    max_bytes: int,
+    name: str | None = None,
+    extractor: Extractor | None = None,
+    ocr_cache: OcrCache | None = None,
+) -> PreparedDocument:
+    """Read, hash, parse and chunk a document. Touches no database (except ``ocr_cache``),
+    so the server can do it outside its indexing lock.
 
     ``name``: what to show and cite (an upload's original file name); default: path's name.
-    The file type is decided by that name's extension.
+    The file type is decided by that name's extension and checked against the content.
+    Without ``extractor``: .md / .txt / .pdf, parsed in this process (the demo's uploads).
+    With it: every kind of ``EXTENDED_SUFFIXES``, parsed in the isolated worker, scanned
+    pages recognised when a recogniser is available.
     """
     name = _safe_name(Path(name) if name else path)
+    if extractor is not None:
+        return _prepare_extended(path, name, max_bytes, extractor, ocr_cache)
     kind = SUPPORTED_SUFFIXES.get(Path(name).suffix.lower())
     if kind is None:
         raise DocumentError(
@@ -398,6 +403,41 @@ def prepare_document(path: Path, *, max_bytes: int, name: str | None = None) -> 
     if not chunks:
         raise DocumentError(f"{name}: no text found (a scanned PDF needs OCR, not supported)")
     return PreparedDocument(name, kind, hashlib.sha256(data).hexdigest(), size, pages, chunks)
+
+
+def _prepare_extended(
+    path: Path, name: str, max_bytes: int, extractor: Extractor, ocr_cache: OcrCache | None
+) -> PreparedDocument:
+    from meeting_copilot.extract import kind_of
+    from meeting_copilot.extract.reader import hash_fd, read_file
+
+    kind = kind_of(name)
+    if kind is None:
+        raise DocumentError(f"{name}: unsupported type; use {', '.join(sorted(EXTENDED_SUFFIXES))}")
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise DocumentError(
+            f"{name}: {size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB"
+        )
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise DocumentError(f"{name}: not a regular file")
+        sha256, size = hash_fd(fd, max_bytes)
+        recognize = extractor.ocr_available()
+        result = read_file(
+            fd, kind, name, sha256, extractor=extractor, recognize=recognize, cache=ocr_cache
+        )
+    except ExtractError as exc:
+        raise DocumentError(f"{name}: {exc}") from exc
+    finally:
+        os.close(fd)
+    if not result.chunks:
+        why = "no text found"
+        if result.ocr_pending:
+            why += " (scanned pages need text recognition: macOS with the ocr extra)"
+        raise DocumentError(f"{name}: {why}")
+    return PreparedDocument(name, kind, sha256, size, result.pages, result.chunks)
 
 
 def store_document(
@@ -417,6 +457,10 @@ def store_document(
         (workspace, doc.sha256),
     ).fetchone()
     if existing:
+        # The same content may be there because a connected folder holds it: from now on a
+        # person has added it too, so it stays when the folder lets it go.
+        with conn:
+            conn.execute("UPDATE documents SET uploaded = 1 WHERE id = ?", (existing[0],))
         return IngestResult(existing[0], existing[1], existing[2], created=False)
     if max_chunks is not None and len(doc.chunks) > max_chunks:
         raise QuotaError(
@@ -446,10 +490,57 @@ def ingest_document(
     name: str | None = None,
     workspace: str = SHARED,
     max_chunks: int | None = None,
+    extractor: Extractor | None = None,
 ) -> IngestResult:
-    """Add a .md / .txt / .pdf file: ``prepare_document`` then ``store_document``."""
-    doc = prepare_document(path, max_bytes=max_bytes, name=name)
+    """Add a document: ``prepare_document`` then ``store_document``. With ``extractor``
+    every kind of ``EXTENDED_SUFFIXES``, else .md / .txt / .pdf."""
+    cache = None
+    if extractor is not None:
+        from meeting_copilot.extract import ocr
+        from meeting_copilot.extract.reader import OcrCache
+
+        cache = OcrCache(conn, ocr.engine_id(extractor.ocr_languages))
+    doc = prepare_document(
+        path, max_bytes=max_bytes, name=name, extractor=extractor, ocr_cache=cache
+    )
     return store_document(conn, embedder, doc, workspace=workspace, max_chunks=max_chunks)
+
+
+def save_folder_document(
+    conn: sqlite3.Connection,
+    embedder: Embedder,
+    *,
+    name: str,
+    kind: str,
+    sha256: str,
+    size: int,
+    pages: int | None,
+    chunks: list[Chunk],
+    document_id: int | None = None,
+    link: Callable[[sqlite3.Connection, int], None] | None = None,
+) -> int:
+    """Store (or, with ``document_id``, re-chunk) a document that connected folders hold,
+    in the shared workspace. Embeds first, then one short transaction, in which ``link``
+    points the file at the document (``folder_files.document_id``): a crash can never leave
+    a document no file holds. The trigger of migration 0007 removes it when the last link
+    goes."""
+    check_embedding_model(conn, embedder)
+    vectors = embedder.embed_passages([c.search_text for c in chunks])
+    with conn:
+        if document_id is None:
+            cur = conn.execute(
+                "INSERT INTO documents (workspace, name, kind, sha256, size_bytes, pages,"
+                " uploaded) VALUES (?, ?, ?, ?, ?, ?, 0)",
+                (SHARED, name[:MAX_NAME_CHARS], kind, sha256, size, pages),
+            )
+            document_id = int(cur.lastrowid)
+        else:
+            conn.execute("UPDATE documents SET pages = ? WHERE id = ?", (pages, document_id))
+        _replace_chunks(conn, "document_id", document_id, chunks, vectors)
+        _record_model(conn, embedder)
+        if link is not None:
+            link(conn, document_id)
+    return document_id
 
 
 # ---------------------------------------------------------------------------- reindex

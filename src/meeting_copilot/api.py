@@ -69,6 +69,16 @@ from meeting_copilot.demo.sandbox import (
     sign_visitor,
     verify_visitor,
 )
+from meeting_copilot.extract.ocr import installed as ocr_installed
+from meeting_copilot.folders import (
+    FolderError,
+    folder_stats,
+    get_folder,
+    list_folders,
+    problem_files,
+)
+from meeting_copilot.folders.sync import extractor_from, options_from
+from meeting_copilot.folders.watch import FolderWatcher
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.jobs import Job, JobQueue
 from meeting_copilot.kb.chunking import transcript_line
@@ -245,6 +255,7 @@ def create_app(
     stt: STTEngine | None = None,
     vad: VADModel | None = None,
     replay_sleep: Callable[[float], None] | None = None,
+    watch_folders: bool = False,
 ) -> FastAPI:
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
     demo = settings.mode is Mode.DEMO
@@ -261,6 +272,22 @@ def create_app(
     open_db(settings.db_path).close()  # create / migrate once at start-up, not per request
     if demo:
         app.state.sweeper = Sweeper(settings.db_path, settings.demo_sandbox_ttl_hours).start()
+    # Connected folders (ADR 0007): local mode only. The worker process is started on the
+    # first file to parse; ``watch_folders`` (mc serve) also starts the background passes.
+    folders_runner: FolderWatcher | None = None
+    if not demo:
+        folders_runner = FolderWatcher(
+            settings.db_path,
+            models.embedder,
+            extractor_from(settings),
+            options_from(settings),
+            data_dir=settings.data_dir,
+            watch=watch_folders,
+            rescan_s=settings.folders_rescan_minutes * 60,
+        )
+        if watch_folders:
+            folders_runner.start()
+    app.state.folders = folders_runner
 
     def db():
         # Used by one request at a time; streaming responses may resume on another thread.
@@ -740,8 +767,77 @@ def create_app(
 
     @app.delete("/api/documents/{document_id}")
     def delete_document(document_id: int, request: Request) -> dict[str, Any]:
+        holder = None
+        if not demo:  # the demo has no connected folders
+            with db() as conn:
+                holder = conn.execute(
+                    "SELECT f.path, ff.rel_path FROM folder_files ff JOIN folders f"
+                    " ON f.id = ff.folder_id WHERE ff.document_id = ? LIMIT 1",
+                    (document_id,),
+                ).fetchone()
+        if holder is not None:
+            # It would come back with the next pass: the file is what to remove.
+            raise HTTPException(
+                409,
+                f"Документ из подключённой папки ({holder['path']}/{holder['rel_path']}):"
+                " удалите или переместите файл, либо отключите папку (mc folders remove)",
+            )
         delete_owned("documents", document_id, scope_of(request), "Документ")
         return {"deleted": document_id}
+
+    # ------------------------------------------------------------- connected folders
+    # Local mode only: in the demo these routes do not exist (404). Folders are connected
+    # from the command line; the UI shows them and can ask for a pass, nothing more.
+
+    if folders_runner is not None:
+        runner = folders_runner
+
+        def folder_payload(conn, folder, state: dict[str, Any]) -> dict[str, Any]:
+            last = state.get("last") or {}
+            return {
+                "id": folder.id,
+                "path": folder.path,
+                "name": folder.name,
+                "synced_at": folder.synced_at,
+                "sync_ms": folder.sync_ms,
+                "error": folder.error or last.get("error"),
+                "stats": folder_stats(conn, folder.id),
+                "syncing": bool(state.get("syncing")),
+                "queued": bool(state.get("queued")),
+            }
+
+        @app.get("/api/folders")
+        def api_folders() -> dict[str, Any]:
+            status = runner.status()
+            with db() as conn:
+                folders = [
+                    folder_payload(conn, f, status.get(f.id, {})) for f in list_folders(conn)
+                ]
+            return {
+                "folders": folders,
+                "watching": runner.watching,
+                "ocr": settings.folders_ocr and ocr_installed(),
+            }
+
+        @app.get("/api/folders/{folder_id}")
+        def api_folder(folder_id: int) -> dict[str, Any]:
+            with db() as conn:
+                try:
+                    folder = get_folder(conn, folder_id)
+                except FolderError:
+                    raise HTTPException(404, "Папка не подключена") from None
+                payload = folder_payload(conn, folder, runner.status().get(folder_id, {}))
+                return payload | {"problems": problem_files(conn, folder_id)}
+
+        @app.post("/api/folders/{folder_id}/sync", status_code=202)
+        def api_folder_sync(folder_id: int) -> dict[str, Any]:
+            with db() as conn:
+                try:
+                    get_folder(conn, folder_id)
+                except FolderError:
+                    raise HTTPException(404, "Папка не подключена") from None
+            runner.request_sync(folder_id)
+            return {"queued": folder_id}
 
     # ---------------------------------------------------------------------- answers
 
