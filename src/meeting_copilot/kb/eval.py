@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from meeting_copilot.db import open_db
+from meeting_copilot.extract import ocr
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.embeddings import Embedder
@@ -123,7 +124,9 @@ def build_corpus(
     with Extractor() as extractor:
         docs = corpus / "docs"
         scans = docs / "scans"  # image-only files (the demo, without OCR, skips them)
-        paths = sorted(docs.iterdir()) + (sorted(scans.iterdir()) if scans.is_dir() else [])
+        paths = sorted(docs.iterdir())
+        if scans.is_dir() and ocr.installed():
+            paths += sorted(scans.iterdir())
         for path in paths:
             if path.is_file() and path.suffix.lower() in EXTENDED_SUFFIXES:
                 ingest_document(
