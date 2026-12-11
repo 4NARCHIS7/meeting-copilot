@@ -204,6 +204,14 @@ def test_claude_connection_broken_mid_answer_is_an_llm_error():
     assert received == [TextDelta("Релиз ", block=0)]
 
 
+def test_claude_unreachable_before_the_answer_is_an_llm_error():
+    def handler(request):
+        raise httpx2.ConnectError("connection refused")
+
+    with pytest.raises(LLMError, match="cannot reach"):
+        list(claude_with(handler).stream(REQUEST))
+
+
 def test_claude_stream_without_a_message_is_an_llm_error():
     def handler(request):
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=b"")

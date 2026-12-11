@@ -111,9 +111,11 @@ class ClaudeLLM:
             params.update(betas=[_FALLBACK_BETA], fallbacks=fallbacks)
         else:
             api = self._client.messages
+        begun = False  # has the answer started? Then a lost connection broke it off
         try:
             with api.stream(**params) as stream:
                 for event in stream:
+                    begun = True
                     if event.type != "content_block_delta":
                         continue
                     delta = event.delta
@@ -134,13 +136,16 @@ class ClaudeLLM:
         except anthropic.APIStatusError as exc:
             raise LLMError(f"Claude API error {exc.status_code}: {exc.message}") from exc
         except anthropic.APIConnectionError as exc:
+            # Since anthropic 2.17 the SDK also wraps a connection lost mid-stream this way.
+            if begun:
+                raise LLMError("Claude: the connection broke off mid-answer") from exc
             raise LLMError("Claude: cannot reach the API") from exc
         except anthropic.APIError as exc:  # e.g. a response that does not parse
             raise LLMError(f"Claude: {type(exc).__name__}") from exc
         # Failures the SDK does not turn into its own errors. Everything else that leaves
         # stream() is an LLMError, so the answer ends with an error event and the budget
         # reservation is settled, instead of the response breaking off mid-stream.
-        except httpx2.HTTPError as exc:  # the connection broke while the answer streamed
+        except httpx2.HTTPError as exc:  # the same, from SDKs before 2.17
             raise LLMError("Claude: the connection broke off mid-answer") from exc
         except AssertionError as exc:  # get_final_message(): the stream had no message
             raise LLMError("Claude: the answer stream ended before the message") from exc
