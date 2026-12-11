@@ -27,6 +27,9 @@ CADDYFILE = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 DEPLOY_DOC = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+AGENT_CI = yaml.safe_load(
+    (ROOT / ".github" / "workflows" / "agent.yml").read_text(encoding="utf-8")
+)
 UPTIME = yaml.safe_load((ROOT / ".github" / "workflows" / "uptime.yml").read_text(encoding="utf-8"))
 DEPENDABOT = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -48,9 +51,9 @@ def runtime_stage() -> str:
     return DOCKERFILE.split("\nFROM ${PYTHON_IMAGE}\n")[1]  # the final, unnamed stage
 
 
-def commands(job: str) -> str:
-    """Every shell command of one CI job."""
-    return "\n".join(step.get("run", "") for step in CI["jobs"][job]["steps"])
+def commands(job: str, workflow: dict = CI) -> str:
+    """Every shell command of one job of a workflow (ci.yml unless told otherwise)."""
+    return "\n".join(step.get("run", "") for step in workflow["jobs"][job]["steps"])
 
 
 def service(name: str) -> str:
@@ -103,11 +106,7 @@ def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
         assert command in commands("test"), command
     assert "swift" not in commands("test")  # the Mac part cannot break the Linux job
 
-    agent = CI["jobs"]["agent"]
-    assert agent["runs-on"].startswith("macos-")
-    assert agent["defaults"]["run"]["working-directory"] == "agent"
-    for command in ("swift build -c release", "swift test", "mc-agent --help"):
-        assert command in commands("agent"), command
+    assert set(CI["jobs"]) == {"test", "demo-image"}  # the agent has its own workflow
 
     image = commands("demo-image")
     assert "docker build" in image
@@ -115,6 +114,18 @@ def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
     # a WebSocket upgrade to the agent path on the running demo must get 404
     assert "Upgrade: websocket" in image and "/api/live/agent" in image
     assert 'test "$code" = 404' in image
+
+
+def test_the_mac_agent_is_built_on_macos_when_it_changes():
+    triggers = AGENT_CI[True]  # YAML reads the key "on" as true
+    own_files = ["agent/**", ".github/workflows/agent.yml"]
+    assert triggers["push"]["paths"] == own_files and triggers["pull_request"]["paths"] == own_files
+    assert "workflow_dispatch" in triggers
+    agent = AGENT_CI["jobs"]["agent"]
+    assert agent["runs-on"].startswith("macos-")
+    assert agent["defaults"]["run"]["working-directory"] == "agent"
+    for command in ("swift build -c release", "swift test", "mc-agent --help"):
+        assert command in commands("agent", AGENT_CI), command
 
 
 def test_the_public_demo_is_checked_from_outside_every_hour():

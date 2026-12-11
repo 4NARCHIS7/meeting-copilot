@@ -2,9 +2,9 @@
 # - test: lint, tests and the package build on Linux. pytest's addopts already deselect the
 #   mlx and models markers and block the network, so nothing is downloaded beyond the locked
 #   dependencies (the mlx extra is not installed);
-# - agent: the Mac capture agent (Swift, agent/) builds and its tests pass on macOS;
 # - demo-image: the public demo's Docker image builds, holds nothing of the agent or the
 #   VAD model, and the running demo has no audio intake.
+# The Mac capture agent (Swift) has its own workflow, agent.yml, run when agent/ changes.
 name: CI
 
 on:
@@ -55,27 +55,6 @@ jobs:
             echo "::error::uv build printed a warning"
             exit 1
           fi
-
-  agent:
-    runs-on: macos-15
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: agent
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Swift version
-        run: swift --version
-
-      - name: Build
-        run: swift build -c release
-
-      - name: Tests
-        run: swift test
-
-      - name: The binary runs
-        run: .build/release/mc-agent --help
 
   demo-image:
     runs-on: ubuntu-latest

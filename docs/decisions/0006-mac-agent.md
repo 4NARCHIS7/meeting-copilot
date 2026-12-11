@@ -95,8 +95,9 @@ index built. Neither the agent nor the server writes audio.
 it came from the agent. It tests the whole server path without a microphone and prints the
 word error rate against a reference text and the latency.
 
-**CI.** The Linux job is unchanged. A `macos-15` job builds the agent in release and runs
-`swift test` (wire format, timeline, options, level meter). A Docker job builds the demo
+**CI.** The Linux job is unchanged. A `macos-15` workflow builds the agent in release and
+runs `swift test` (wire format, timeline, options, level meter) whenever `agent/` changes;
+Python-only changes do not wait for a macOS runner. A Docker job builds the demo
 image, checks that nothing of the agent or Silero is inside, starts it and expects 404 for
 a WebSocket upgrade on `/api/live/agent`.
 

@@ -1,0 +1,44 @@
+# The Mac capture agent (Swift, agent/): release build and tests on macOS. Runs only when the
+# agent or this file changes: a macOS runner can take a while to get, and Python-only
+# changes (Dependabot's weekly updates among them) need none. Can also be started by hand
+# (Actions -> Agent -> Run workflow).
+name: Agent
+
+on:
+  push:
+    branches: [main]
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+  pull_request:
+    paths: ["agent/**", ".github/workflows/agent.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent:
+    runs-on: macos-15
+    # The build takes about a minute; the rest is room for a wait in the macOS queue, which
+    # once used up a 15-minute limit before the job got a runner.
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Tests
+        run: swift test
+
+      - name: The binary runs
+        run: .build/release/mc-agent --help
