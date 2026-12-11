@@ -1,27 +1,25 @@
-"""Helpers for the extraction and connected-folder tests: PDFs written by code (typed
-pages and image-only "scanned" pages, no fonts or Mac needed), a worker whose text
-recogniser is a stand-in, and a folder of generated Office files."""
+"""Helpers for the extraction and connected-folder tests: a worker whose text recogniser
+is a stand-in, and a folder of generated Office files."""
 
 from __future__ import annotations
 
-import io
 import os
 import time
 from datetime import date
 from pathlib import Path
 
-from pypdf import PdfWriter
-from pypdf.generic import (
-    ArrayObject,
-    DecodedStreamObject,
-    DictionaryObject,
-    NameObject,
-    NumberObject,
+from meeting_copilot.bench.office import (
+    Sheet,
+    Slide,
+    docx_bytes,
+    pdf_bytes,
+    pptx_bytes,
+    xlsx_bytes,
 )
-
-from meeting_copilot.bench.office import Sheet, Slide, docx_bytes, pptx_bytes, xlsx_bytes
 from meeting_copilot.extract import ExtractError
 from meeting_copilot.extract.worker import Extractor
+
+__all__ = ["OLD", "FakeOcrExtractor", "make_office_folder", "pdf_bytes", "settle"]
 
 OLD = time.time() - 3600  # files written by tests are "settled" when dated an hour back
 
@@ -29,59 +27,6 @@ OLD = time.time() - 3600  # files written by tests are "settled" when dated an h
 def settle(*paths: Path, at: float = OLD) -> None:
     for path in paths:
         os.utime(path, (at, at), follow_symlinks=False)
-
-
-def _escape_pdf(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-
-
-def pdf_bytes(pages: list[str | None]) -> bytes:
-    """A PDF with one page per item: a string is a typed page (Helvetica, Latin text: the
-    standard fonts have no Cyrillic), None a page that is only an image (a scan)."""
-    writer = PdfWriter()
-    for text in pages:
-        page = writer.add_blank_page(width=595, height=842)
-        resources = DictionaryObject()
-        if text is None:
-            image = DecodedStreamObject()
-            image.set_data(b"\x00" * 16)
-            image.update(
-                {
-                    NameObject("/Type"): NameObject("/XObject"),
-                    NameObject("/Subtype"): NameObject("/Image"),
-                    NameObject("/Width"): NumberObject(4),
-                    NameObject("/Height"): NumberObject(4),
-                    NameObject("/ColorSpace"): NameObject("/DeviceGray"),
-                    NameObject("/BitsPerComponent"): NumberObject(8),
-                }
-            )
-            resources[NameObject("/XObject")] = DictionaryObject(
-                {NameObject("/Im0"): writer._add_object(image)}
-            )
-            content = b"q 500 0 0 700 40 60 cm /Im0 Do Q"
-        else:
-            font = DictionaryObject(
-                {
-                    NameObject("/Type"): NameObject("/Font"),
-                    NameObject("/Subtype"): NameObject("/Type1"),
-                    NameObject("/BaseFont"): NameObject("/Helvetica"),
-                }
-            )
-            resources[NameObject("/Font")] = DictionaryObject(
-                {NameObject("/F1"): writer._add_object(font)}
-            )
-            lines = " ".join(f"({_escape_pdf(line)}) Tj 0 -16 Td" for line in text.split("\n"))
-            content = f"BT /F1 12 Tf 72 760 Td {lines} ET".encode()
-        stream = DecodedStreamObject()
-        stream.set_data(content)
-        page[NameObject("/Contents")] = writer._add_object(stream)
-        page[NameObject("/Resources")] = resources
-        page[NameObject("/MediaBox")] = ArrayObject(
-            [NumberObject(0), NumberObject(0), NumberObject(595), NumberObject(842)]
-        )
-    buf = io.BytesIO()
-    writer.write(buf)
-    return buf.getvalue()
 
 
 class FakeOcrExtractor(Extractor):

@@ -120,3 +120,15 @@ def test_cli_refuses_folders_in_the_demo(monkeypatch, isolated_env, capsys):
     monkeypatch.setenv("MC_DEMO_SECRET", SECRET)
     assert main(["folders", "add", str(isolated_env)]) != 0
     assert "local" in capsys.readouterr().err.lower()
+
+
+def test_folder_benchmark_runs_offline(isolated_env, capsys):
+    from meeting_copilot.bench.folders import run_folder_bench
+
+    bench = run_folder_bench(FakeEmbedder(), sets=2, scans=0)
+    first, unchanged, edited, renamed, deleted = bench.passes
+    assert first.report["added"] == 10 and first.report["failed"] == 0
+    assert unchanged.read == 0 and edited.report["updated"] == 1
+    assert renamed.report["linked"] == 1 and deleted.report["removed"] == 1
+    assert main(["bench-folders", "--sets", "1", "--scans", "0", "--embedding", "fake"]) == 0
+    assert "Unchanged folder" in capsys.readouterr().out

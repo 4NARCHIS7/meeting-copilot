@@ -79,6 +79,8 @@ def write_scanned_pdf(pages: list[list[str]], path: Path, *, dpi: int = DPI) -> 
     url = CoreFoundation.CFURLCreateWithFileSystemPath(None, str(path), 0, False)
     box = Quartz.CGRectMake(0, 0, *PAGE_PT)
     ctx = Quartz.CGPDFContextCreateWithURL(url, box, None)
+    if ctx is None:  # Quartz returns NULL rather than raising (a missing folder, say)
+        raise OSError(f"cannot write {path}")
     for paragraphs in pages:
         image = render_page(paragraphs, dpi=dpi)
         Quartz.CGContextBeginPage(ctx, box)

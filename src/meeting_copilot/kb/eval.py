@@ -17,10 +17,11 @@ from datetime import datetime
 from pathlib import Path
 
 from meeting_copilot.db import open_db
+from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.search import Mode, SearchHit, VectorIndex, search
-from meeting_copilot.kb.store import SUPPORTED_SUFFIXES, import_transcript, ingest_document
+from meeting_copilot.kb.store import EXTENDED_SUFFIXES, import_transcript, ingest_document
 
 TOP_K = 10
 RECALL_TARGET = 0.8
@@ -117,9 +118,17 @@ def build_corpus(
 ) -> dict[str, int]:
     for path in sorted((corpus / "meetings").glob("*.md")):
         import_transcript(conn, embedder, path, glossary=glossary, max_bytes=CORPUS_MAX_BYTES)
-    for path in sorted((corpus / "docs").iterdir()):
-        if path.suffix.lower() in SUPPORTED_SUFFIXES:
-            ingest_document(conn, embedder, path, max_bytes=CORPUS_MAX_BYTES)
+    # Office files and scans go through the same isolated worker as connected folders;
+    # scans are read only where the system recogniser is (macOS with the ocr extra).
+    with Extractor() as extractor:
+        docs = corpus / "docs"
+        scans = docs / "scans"  # image-only files (the demo, without OCR, skips them)
+        paths = sorted(docs.iterdir()) + (sorted(scans.iterdir()) if scans.is_dir() else [])
+        for path in paths:
+            if path.is_file() and path.suffix.lower() in EXTENDED_SUFFIXES:
+                ingest_document(
+                    conn, embedder, path, max_bytes=CORPUS_MAX_BYTES, extractor=extractor
+                )
     count = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
     return {
         "meetings": count("SELECT COUNT(*) FROM meetings"),

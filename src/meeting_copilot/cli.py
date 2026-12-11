@@ -174,6 +174,20 @@ def cmd_kb_eval(settings: Settings, args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def cmd_bench_folders(settings: Settings, args: argparse.Namespace) -> int:
+    from meeting_copilot.bench.folders import render_markdown, run_folder_bench, save_report
+
+    bench = run_folder_bench(
+        create_embedder(args.embedding or settings.embedding_model),
+        sets=args.sets,
+        scans=args.scans,
+    )
+    md_path, json_path = save_report(bench, settings.data_dir / "bench" / "reports")
+    print(render_markdown(bench))
+    print(f"Report: {md_path}\nRaw data: {json_path}")
+    return 0
+
+
 def cmd_bench(settings: Settings, args: argparse.Namespace) -> int:
     from meeting_copilot.bench.runner import render_markdown, run_bench, save_report
 
@@ -693,6 +707,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_kb_eval)
 
     providers = [p.value for p in LLMProviderName]
+
+    p = sub.add_parser(
+        "bench-folders", help="indexing speed of a connected folder of generated documents"
+    )
+    p.add_argument("--sets", type=int, default=20, help="groups of one file of each kind")
+    p.add_argument("--scans", type=int, default=3, help="scanned pages (macOS only)")
+    p.add_argument("--embedding", choices=["e5-small", "fake"])
+    p.set_defaults(func=cmd_bench_folders)
 
     p = sub.add_parser("ask", help="answer a question from the knowledge base, with citations")
     p.add_argument("question")
