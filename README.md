@@ -52,6 +52,12 @@ Preact + htm without a build step, strict CSP, no HTML from the server is ever r
 
 ## Live from the Mac
 
+![A call on the Mac, live: the other side as Собеседник, the microphone as Я, saved to the archive at the end](docs/media/live-capture.gif)
+
+*A call recorded on a MacBook, in real time; the other side is a synthetic voice reading a
+script. Each phrase shows up as a draft while it is spoken and settles once it ends;
+Ctrl+C in the agent saves the call to the archive.*
+
 ```bash
 uv run mc serve                                   # terminal 1
 cd agent && swift build -c release && cd ..       # once: Command Line Tools are enough
