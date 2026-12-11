@@ -88,6 +88,11 @@ docker compose run --rm app mc seed-demo --yes   # after changing the corpus or 
 - **Caddyfile:** `git pull` writes a changed `deploy/Caddyfile` as a new file, and the
   running Caddy keeps the old one (a single mounted file stays the file it was at start).
   When an update changes it, run `docker compose restart caddy` as well.
+- **Monitoring:** `.github/workflows/uptime.yml` checks the demo from outside every hour:
+  `/healthz` in demo mode, the page, a non-empty archive, and 404 on the Mac agent's path.
+  A failed run is the alarm: GitHub emails it to whoever last changed the schedule. GitHub
+  switches scheduled workflows off after 60 days without activity in the repository;
+  merged Dependabot updates count as activity.
 - **Budget:** `MC_LLM_DAILY_BUDGET_USD` in `deploy/app.env` is a hard cap per UTC day.
   After changing it, run `docker compose up -d` to restart the app.
 - **Visitors' data:** deleted automatically 24 hours after upload. The archive is rebuilt

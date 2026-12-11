@@ -1,0 +1,34 @@
+# Dependency updates as pull requests, once a week. CI runs on each one; nothing is merged
+# automatically. Minor and patch updates of one ecosystem come as one pull request, major
+# ones each on its own. A release is proposed only after it has been out for a week: a
+# broken or malicious version is usually caught and pulled within days.
+version: 2
+updates:
+  - package-ecosystem: "uv"  # pyproject.toml + uv.lock
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+      include: "scope"
+
+  - package-ecosystem: "github-actions"  # .github/workflows/*.yml
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"

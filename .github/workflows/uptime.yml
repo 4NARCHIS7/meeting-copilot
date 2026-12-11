@@ -1,0 +1,59 @@
+# The public demo, checked from outside every hour. A failed run is the alarm: GitHub sends
+# an email about a failed scheduled run to whoever last changed this schedule. Can also be
+# started by hand (Actions -> Demo uptime -> Run workflow).
+name: Demo uptime
+
+on:
+  schedule:
+    - cron: "23 * * * *"  # every hour; GitHub may start it a few minutes late
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # -eo pipefail
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SITE: https://217-30-10-236.sslip.io
+    steps:
+      - name: The demo answers
+        run: |
+          # Three tries a minute apart: one lost connection is not an outage.
+          for try in 1 2 3; do
+            health=$(curl --silent --fail --max-time 15 "$SITE/healthz") && break
+            if [ "$try" = 3 ]; then
+              echo "::error::$SITE/healthz did not answer three times"
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "$health"
+          echo "$health" | jq --exit-status '.status == "ok" and .mode == "demo"' > /dev/null \
+            || { echo "::error::unexpected /healthz answer"; exit 1; }
+
+      - name: The page and the archive load
+        run: |
+          curl --silent --fail --max-time 15 --output /dev/null "$SITE/"
+          meetings=$(curl --silent --fail --max-time 15 "$SITE/api/meetings" | jq '.meetings | length')
+          echo "meetings in the archive: $meetings"
+          test "$meetings" -ge 1 || { echo "::error::the demo archive is empty"; exit 1; }
+
+      - name: The agent endpoint does not exist on the demo (404)
+        run: |
+          code=$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --http1.1 \
+            --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
+            --header 'Sec-WebSocket-Version: 13' \
+            --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            --header 'X-MC-Client: agent' \
+            "$SITE/api/live/agent")
+          echo "WebSocket upgrade to /api/live/agent: HTTP $code"
+          test "$code" = 404

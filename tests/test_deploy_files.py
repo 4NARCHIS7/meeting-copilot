@@ -27,6 +27,9 @@ CADDYFILE = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 DEPLOY_DOC = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+UPTIME = yaml.safe_load((ROOT / ".github" / "workflows" / "uptime.yml").read_text(encoding="utf-8"))
+DEPENDABOT = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def mc_names(text: str) -> set[str]:
@@ -112,6 +115,29 @@ def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
     # a WebSocket upgrade to the agent path on the running demo must get 404
     assert "Upgrade: websocket" in image and "/api/live/agent" in image
     assert 'test "$code" = 404' in image
+
+
+def test_the_public_demo_is_checked_from_outside_every_hour():
+    triggers = UPTIME[True]  # YAML reads the key "on" as true
+    assert triggers["schedule"][0]["cron"].endswith(" * * * *")  # hourly
+    assert "workflow_dispatch" in triggers
+    assert UPTIME["permissions"] == {}  # reads a public site, needs no token
+    job = UPTIME["jobs"]["demo"]
+    assert job["env"]["SITE"] in README  # the demo link the README gives
+    checks = "\n".join(step["run"] for step in job["steps"])
+    assert "$SITE/healthz" in checks and '.mode == "demo"' in checks
+    assert "$SITE/api/live/agent" in checks and 'test "$code" = 404' in checks
+
+
+def test_dependabot_proposes_python_and_actions_updates_weekly():
+    updates = {u["package-ecosystem"]: u for u in DEPENDABOT["updates"]}
+    assert set(updates) == {"uv", "github-actions"}
+    for update in updates.values():
+        assert update["directory"] == "/"
+        assert update["schedule"]["interval"] == "weekly"
+        assert update["cooldown"]["default-days"] >= 7  # no release younger than a week
+    # majors stay out of the group: each comes as its own pull request
+    assert updates["uv"]["groups"]["python"]["update-types"] == ["minor", "patch"]
 
 
 def test_image_runs_unprivileged_offline_in_demo_mode():
