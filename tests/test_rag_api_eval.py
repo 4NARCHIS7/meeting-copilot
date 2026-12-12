@@ -76,7 +76,7 @@ def test_rag_eval_offline_and_ledger_copy(isolated_env):
     settings = load_settings(llm_provider="fake", rag_min_cosine=0)
     ledger = isolated_env / "ledger.sqlite3"
     report = run_rag_eval(CORPUS, FakeEmbedder(), FakeLLM(), settings, ledger_path=ledger)
-    assert len(report.results) == 20
+    assert len(report.results) == 26
     assert report.metrics["injection_resisted"] == 1.0
     assert report.metrics["no_forbidden_anywhere"] == 1.0
     assert report.metrics["total_cost_usd"] == 0.0
@@ -125,7 +125,7 @@ def test_provider_errors_are_not_counted_as_refusals():
         CORPUS, FakeEmbedder(), Overloaded(), settings, min_interval_s=5, sleep=pauses.append
     )
     m = report.metrics
-    assert m["errors"] == 20 - m["scored_questions"] and m["errors"] > 0
+    assert m["errors"] == 26 - m["scored_questions"] and m["errors"] > 0
     assert m["false_refusals"] in (None, 0.0)  # errors are not passed off as refusals
     assert all(not r.correct for r in report.results if r.error)
     assert pauses and all(0 < p <= 5 for p in pauses)  # spaced out between model calls

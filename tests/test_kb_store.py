@@ -289,3 +289,28 @@ def test_import_transcript_creates_an_indexed_meeting(conn, embedder):
     speakers = {r[0] for r in conn.execute("SELECT DISTINCT speaker FROM segments")}
     assert {"Олег", "Ирина", None} <= speakers
     assert chunks == counts(conn)[0]
+
+
+def test_an_upload_racing_the_same_content_returns_the_stored_document(tmp_path):
+    """Two uploads of one file (or an upload and a folder pass) may both pass the "already
+    there?" check while embedding: the second one gets the first one's document."""
+    from meeting_copilot.kb.store import ingest_document
+
+    db = tmp_path / "kb.sqlite3"
+    conn, other = open_db(db), open_db(db)
+    path = tmp_path / "note.md"
+    path.write_text("# Заметка\n\nТекст для гонки двух загрузок.\n", encoding="utf-8")
+
+    class RacingEmbedder(FakeEmbedder):
+        raced = False
+
+        def embed_passages(self, texts):
+            if not RacingEmbedder.raced:
+                RacingEmbedder.raced = True
+                ingest_document(other, FakeEmbedder(), path, max_bytes=10**6)
+            return super().embed_passages(texts)
+
+    result = ingest_document(conn, RacingEmbedder(), path, max_bytes=10**6)
+    assert RacingEmbedder.raced and result.created is False
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1
+    assert result.chunks == conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0

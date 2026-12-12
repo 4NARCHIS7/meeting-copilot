@@ -60,6 +60,7 @@ class SearchHit:
     fts_rank: int | None  # 1-based position in the full-text list, None if not there
     vector_rank: int | None
     vector_score: float | None
+    document_kind: str | None = None  # "pdf", "pptx", ...: says what ``page`` counts
 
     @property
     def citation(self) -> str:
@@ -73,7 +74,10 @@ class SearchHit:
                     span += f"–{format_timestamp(self.t_end)}"
             return f"{self.source_title}{date}{span}"
         if self.page is not None:
-            return f"{self.source_title}, стр. {self.page}"
+            unit = "слайд" if self.document_kind == "pptx" else "стр."
+            where = f"{self.source_title}, {unit} {self.page}"
+            # A slide's title says more than its number; a PDF page has no section.
+            return f"{where} › {self.section}" if self.section else where
         if self.section:
             return f"{self.source_title} › {self.section}"
         return self.source_title
@@ -182,7 +186,7 @@ def _fts_top(
 _HYDRATE_SQL = (
     "SELECT c.id, c.text, c.meeting_id, c.document_id, c.t_start, c.t_end, c.page,"
     " c.section, m.title AS meeting_title, m.started_at AS meeting_date,"
-    " d.name AS document_name"
+    " d.name AS document_name, d.kind AS document_kind"
     " FROM chunks c LEFT JOIN meetings m ON m.id = c.meeting_id"
     " LEFT JOIN documents d ON d.id = c.document_id"
 )
@@ -353,6 +357,7 @@ def search_detailed(
                 fts_rank=fts_rank.get(cid),
                 vector_rank=vec_rank.get(cid),
                 vector_score=vec_score.get(cid),
+                document_kind=None if is_meeting else r["document_kind"],
             )
         )
     best_vector = vec[0][1] if vec else None

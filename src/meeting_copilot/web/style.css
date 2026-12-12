@@ -139,3 +139,12 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 }
 .example:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
 @media (max-width: 900px) { .banner { margin: 12px 12px 0; } }
+
+/* Connected folders */
+.folders { list-style: none; padding: 0; margin: 0 0 8px; }
+.folder { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.folder-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.folder-path { overflow-wrap: anywhere; margin: 2px 0; }
+.folder p { margin: 2px 0; }
+.problems { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; }

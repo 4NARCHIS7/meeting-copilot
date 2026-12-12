@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from meeting_copilot.extract import Part
 from meeting_copilot.transcripts import StoredSegment, format_timestamp
 
 TARGET_WORDS = 150
@@ -230,6 +231,31 @@ def chunk_pages(pages: list[str], *, context: str) -> list[Chunk]:
                     text=block,
                     search_text=f"{context}, стр. {page_no}\n{block}",
                     page=page_no,
+                )
+            )
+    return chunks
+
+
+def chunk_parts(parts: list[Part], *, context: str, unit: str = "стр.") -> list[Chunk]:
+    """Extracted documents (``extract.Part``): chunks never cross a part, so every
+    citation names one page, slide, range of rows or section. ``unit`` names what
+    ``Part.page`` counts: "стр." for PDF pages, "слайд" for slides."""
+    chunks: list[Chunk] = []
+    for part in parts:
+        section = clip(part.section, MAX_SECTION_CHARS) if part.section else None
+        where = context
+        if part.page is not None:
+            where += f", {unit} {part.page}"
+        if section:
+            where += f" › {section}"
+        for block in pack(_paragraphs(part.text)):
+            chunks.append(
+                Chunk(
+                    ordinal=len(chunks),
+                    text=block,
+                    search_text=f"{where}\n{block}",
+                    page=part.page,
+                    section=section,
                 )
             )
     return chunks
