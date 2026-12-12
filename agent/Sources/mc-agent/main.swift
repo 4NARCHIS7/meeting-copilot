@@ -311,6 +311,24 @@ func run() async -> Int32 {
     let names = options.channels.map(\.label).joined(separator: " + ")
     say("Идёт запись (\(names)). Ctrl+C — закончить звонок.")
     if options.microphone { say(inputLine()) }
+    // A switch of the default input restarts the capture on the new device. macOS sends a
+    // few changes in a row (AirPods connecting switch output and input): one restart, a
+    // second after the last of them.
+    let restarts = Debouncer(delay: 1)
+    let inputs = InputWatch {
+        guard options.microphone else { return }
+        restarts.call {
+            say("\nВход сменился. \(inputLine()). Перезапускаю захват звука…")
+            Task {
+                do {
+                    try await capture.restart()
+                    say("Захват звука идёт с нового входа.")
+                } catch {
+                    fail("Не удалось перезапустить захват звука: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
 
     // Every 10 s: a channel that stopped delivering sound is said at once, not found out
     // after the call; and again when it is back.
@@ -339,9 +357,15 @@ func run() async -> Int32 {
     // A level meter, so it is plain that both channels hear something.
     let meter = Task {
         let started = Date()
+        var formatsSeen = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
             let levels = capture.levels()
+            let formats = capture.health()[.me]?.formats ?? []
+            if formats.count > formatsSeen {
+                if formatsSeen > 0 { say("\nМикрофон: формат сменился на \(formats.last!)") }
+                formatsSeen = formats.count
+            }
             let time = Int(Date().timeIntervalSince(started))
             var line = String(format: "\r%02d:%02d", time / 60, time % 60)
             for channel in options.channels {
@@ -359,19 +383,20 @@ func run() async -> Int32 {
         }
         return nil
     }
-    let early = await withTaskGroup(of: ServerMessage?.self) { group in
-        group.addTask {
+    let early = await firstOf(
+        {
             await interrupts.wait()
             return nil
-        }
-        group.addTask { await serverEnded.value }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first
-    }
+        },
+        { await serverEnded.value })
     meter.cancel()
     watch.cancel()
+    inputs.stop()
     say("")
+    let health = capture.health()  // before stopping: a stuck stream must not hide it
+    for channel in options.channels {
+        say("Канал «\(channel.label)»: \(health[channel]?.report ?? "нет данных")")
+    }
     await capture.stop()
     var saved = early
     if saved == nil {

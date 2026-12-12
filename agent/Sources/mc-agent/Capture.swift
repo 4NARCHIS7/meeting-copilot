@@ -1,4 +1,11 @@
 // The call's audio and the microphone from one ScreenCaptureKit stream.
+//
+// A stream keeps the input device it was started with badly: when macOS switches the
+// default input mid-call (AirPods connecting, headphones unplugged), the microphone of a
+// running stream delivered only scraps of speech. So a switch starts a fresh stream on the
+// new device; the old one is stopped in the background and whatever it still hands out is
+// ignored. Both streams' buffers carry host-clock times, so the call's clock goes on
+// unchanged and the short gap is filled with silence by the timeline.
 import AgentCore
 import CoreMedia
 import ScreenCaptureKit
@@ -7,7 +14,11 @@ import ScreenCaptureKit
 /// serial queue, so the converters and timelines need no locks.
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "mc-agent.audio")
-    private var stream: SCStream?
+    private let lock = NSLock()
+    private var current: SCStream?  // the stream whose buffers count; under the lock
+    private var stopped = false  // under the lock: a restart racing the end starts nothing
+    private var system = true
+    private var microphone = true
     private var converters: [Channel: Converter] = [:]
     private var timelines: [Channel: Timeline] = [:]
     private var meters: [Channel: LevelMeter] = [:]
@@ -25,6 +36,31 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func start(system: Bool, microphone: Bool) async throws {
+        self.system = system
+        self.microphone = microphone
+        for channel in [Channel.me, .them] {
+            converters[channel] = Converter()
+            timelines[channel] = Timeline()
+            meters[channel] = LevelMeter()
+            healths[channel] = ChannelHealth()
+        }
+        try await open()
+    }
+
+    /// A fresh stream on the current default input; the old one, if any, is let go. If the
+    /// fresh one does not start, the old one goes on counting.
+    func restart() async throws {
+        let old = lock.withLock { current }
+        do {
+            try await open()
+        } catch {
+            lock.withLock { if !stopped { current = old } }
+            throw error
+        }
+        if let old { Task { await Capture.stop(old, within: 3) } }
+    }
+
+    private func open() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(
             false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else { throw AgentError.noDisplay }
@@ -43,31 +79,43 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.queueDepth = 3
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        for channel in [Channel.me, .them] {
-            converters[channel] = Converter()
-            timelines[channel] = Timeline()
-            meters[channel] = LevelMeter()
-            healths[channel] = ChannelHealth()
-        }
         if system { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
         if microphone {
             try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
         }
         // Frames nobody takes are logged as dropped; this output takes and ignores them.
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        let open = lock.withLock { () -> Bool in
+            if stopped { return false }
+            current = stream  // from now on only its buffers count
+            return true
+        }
+        guard open else { return }
         try await stream.startCapture()
-        self.stream = stream
     }
 
-    /// Stops capturing and hands out what is left of each channel.
+    /// Stops capturing and hands out what is left of each channel. Waits for the stream to
+    /// answer 3 s at most, so the end of a call never hangs on it.
     func stop() async {
-        try? await stream?.stopCapture()
-        stream = nil
+        let stream = lock.withLock { () -> SCStream? in
+            defer {
+                current = nil
+                stopped = true
+            }
+            return current
+        }
+        if let stream { await Capture.stop(stream, within: 3) }
         queue.sync {
             for channel in [Channel.me, .them] {
                 if let rest = timelines[channel]?.flush() { onFrame(channel, rest) }
             }
         }
+    }
+
+    private static func stop(_ stream: SCStream, within seconds: Double) async {
+        await firstOf(
+            { try? await stream.stopCapture() },
+            { try? await Task.sleep(for: .seconds(seconds)) })
     }
 
     /// What each channel delivered since the start (see ``ChannelHealth``).
@@ -96,7 +144,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         case .microphone: channel = .me
         default: return
         }
-        guard let converter = converters[channel] else { return }
+        guard lock.withLock({ stream === current }), let converter = converters[channel] else {
+            return  // a stream being let go after a device switch
+        }
         let samples = sample.isValid ? converter.convert(sample) : []
         healths[channel]?.record(
             format: converter.lastFormat, samples: samples,
@@ -113,7 +163,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onStop(error)
+        if lock.withLock({ stream === current }) { onStop(error) }
     }
 }
 

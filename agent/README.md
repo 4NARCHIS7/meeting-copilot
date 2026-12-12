@@ -26,7 +26,7 @@ saves only the text.
 ```bash
 cd agent
 swift build -c release      # -> agent/.build/release/mc-agent
-swift test                  # wire format, timeline, options, level meter, audio formats
+swift test                  # wire format, timeline, options, level meter, audio formats, timing
 ```
 
 ## Use
@@ -87,10 +87,14 @@ Audio, then one summary per channel (buffers, format, whether there was sound), 
 be pasted into a bug report. Play a video during the first part to check the call's audio
 too.
 
-Known case ([#8](https://github.com/4NARCHIS7/meeting-copilot/issues/8)): with AirPods as
-the input the «я» channel stayed empty. Until it is fixed, pick the Mac's built-in
-microphone in *System Settings → Sound → Input* and keep the AirPods as the output: the
-other side's voice then does not reach the microphone, so there is no echo either.
+**Switching the microphone mid-call** (AirPods connecting after the call started,
+headphones unplugged, a choice in *System Settings → Sound → Input*): the agent prints
+«Вход сменился» and restarts the capture on the new device; the call's clock goes on, the
+gap of a fraction of a second is silence. A ScreenCaptureKit stream that saw its input
+switch under it delivered only scraps of the microphone
+([#8](https://github.com/4NARCHIS7/meeting-copilot/issues/8)), so it is not kept. The agent
+also prints a line when the microphone's format changes, and at the end of the call one
+summary per channel, like `--test-audio`.
 
 ## When the server refuses
 
