@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from meeting_copilot.audio import Channel
+from meeting_copilot.capture.health import MicWatch
 from meeting_copilot.capture.pipeline import LiveCapture
 from meeting_copilot.capture.protocol import StartMessage
 from meeting_copilot.capture.vad import VADModel
@@ -72,6 +73,7 @@ class AgentCall:
             glossary=glossary,
             on_final=self.summarizer.maybe_run if self.summarizer else None,
         )
+        self.mic_watch = MicWatch(start.channel_list())
         self.session.publish(
             "status", {"state": "live", "title": self.session.title, "source": "agent"}
         )
@@ -82,6 +84,9 @@ class AgentCall:
 
     def feed(self, channel: Channel, samples: np.ndarray) -> None:
         self.capture.feed(channel, samples)
+        notice = self.mic_watch.feed(channel, samples)
+        if notice is not None:  # the user's side is being lost, or is back
+            self.session.publish("notice", {"level": "warning", "message": notice})
 
     def finish(self, db_path: Path, embedder: Callable[[], Embedder]) -> dict[str, Any]:
         """The last phrases, the final summary, then the meeting is saved and the session

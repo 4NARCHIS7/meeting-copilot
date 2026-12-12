@@ -36,7 +36,7 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 | `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session. An agent call's `ended` carries `meeting_id`, the meeting it was saved as |
 | `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
 | `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items) |
-| `notice` | `{"level": "warning", "message"}` | Something the user should know (summary failed, budget reached) |
+| `notice` | `{"level": "warning", "message"}` | Something the user should know (summary failed, budget reached; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return) |
 
 `channel` is `me` (microphone), `them` (system audio) or `mixed` (one-track recording).
 `speaker` is a name inside the channel when known (diarization, later), else `null`.

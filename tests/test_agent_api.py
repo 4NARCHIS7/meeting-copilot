@@ -172,6 +172,24 @@ def test_a_call_with_no_speech_saves_nothing(isolated_env):
     assert open_db(settings.db_path).execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 0
 
 
+def test_a_silent_microphone_is_shown_on_the_live_screen_during_the_call(isolated_env):
+    """With AirPods as the input the agent once sent nothing usable for "me": the user's
+    side was lost and nobody knew until the call was over."""
+    _, app = local(isolated_env)
+    with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+        session = app.state.hub.get(start(ws)["session"])
+        quiet = np.zeros(11 * 16_000, dtype=np.float32)
+        for me, them in zip(frames(Channel.ME, quiet), frames(Channel.THEM, quiet), strict=True):
+            ws.send_bytes(me)
+            ws.send_bytes(them)
+        stop(ws)  # the server has taken every frame by its answer
+    notices = [e for e in session.events if e.type == "notice"]
+    assert len(notices) == 1 and notices[0].data["level"] == "warning"
+    assert notices[0].data["message"].startswith("Микрофон («Я») присылает полную тишину")
+    # said while the call was on, not after it
+    assert notices[0].id < next(e.id for e in session.events if e.data.get("state") == "ended")
+
+
 def test_the_call_is_saved_when_the_agent_vanishes(isolated_env):
     settings, app = local(isolated_env)
     with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:

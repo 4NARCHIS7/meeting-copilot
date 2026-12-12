@@ -45,6 +45,23 @@ saving and indexing a meeting. The constraints set for this stage:
   API on a second clock. Virtual devices (BlackHole) need a driver and rerouted output. The
   agent's output would stay the same with taps, so they can replace ScreenCaptureKit later.
 
+**A switch of the input restarts the stream** (v0.3.1, issue #8). When macOS changed the
+default input under a running stream (AirPods connecting after the call started), the
+stream kept running but its microphone delivered only scraps of speech. The agent
+therefore listens for `kAudioHardwarePropertyDefaultInputDevice` and starts a fresh stream
+on the new device a second after the last change; the old one is stopped in the background
+and its buffers are ignored. Timestamps are host time in both streams, so the timeline goes
+on and the gap (a fraction of a second) becomes silence. Stopping a stream never waits more
+than 3 s. With AirPods already connected at the start, the microphone works (24 kHz mono
+Float32, converted like any other format). A microphone that still sends nothing or only
+zeros for 10 s is reported in the terminal and on the Live screen (`capture/health.py`);
+`mc-agent --test-audio` checks the sound without the server.
+
+**The first Ctrl+C ends the call** (v0.3.1). It used to hang until a second Ctrl+C, which
+left without the agent's summary: the wait for Ctrl+C and the wait for the server's end sat
+in a task group, and a group waits for all its children. Now whichever comes first ends the
+call (`firstOf`), and the agent prints a summary per channel.
+
 **One timeline per channel.** The first buffer of the call is time zero. Each buffer is
 placed by its timestamp: a gap of more than 50 ms is filled with silence (at most 10 s, so a
 broken timestamp cannot add hours), smaller jitter is not, and no sample is dropped. A
