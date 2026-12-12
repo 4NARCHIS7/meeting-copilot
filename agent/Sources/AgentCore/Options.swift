@@ -8,6 +8,7 @@ public struct Options: Equatable, Sendable {
     public var system = true
     public var summarize = true
     public var check = false  // only test the connection: no audio, no permissions
+    public var testAudio = false  // only test the sound on this Mac: no server, nothing sent
 
     public var channels: [Channel] {
         (microphone ? [Channel.me] : []) + (system ? [Channel.them] : [])
@@ -25,6 +26,8 @@ public struct Options: Equatable, Sendable {
           --no-system        without the call's audio ("собеседник")
           --no-summary       no rolling summary (no language model calls)
           --check            only check the connection to the server (records nothing)
+          --test-audio       only check the sound on this Mac, without the server: 2 x 6 s
+                             of levels, then what each channel delivered (nothing is sent)
           --help             this text
 
         Ctrl+C ends the call: the server finishes the last phrases and saves the transcript.
@@ -70,6 +73,7 @@ public struct Options: Equatable, Sendable {
             case "--no-system": options.system = false
             case "--no-summary": options.summarize = false
             case "--check": options.check = true
+            case "--test-audio": options.testAudio = true
             default: throw .unknown(arg)
             }
         }

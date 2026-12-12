@@ -26,7 +26,7 @@ saves only the text.
 ```bash
 cd agent
 swift build -c release      # -> agent/.build/release/mc-agent
-swift test                  # wire format, timeline, options, level meter
+swift test                  # wire format, timeline, options, level meter, audio formats
 ```
 
 ## Use
@@ -53,6 +53,7 @@ still saves what it received). **Остановить** on the Live tab ends the
 | `--no-summary` | no rolling summary, so no language model calls |
 | `--server URL` | another port: `ws://127.0.0.1:PORT/api/live/agent` |
 | `--check` | only check the connection: records nothing, needs no permission |
+| `--test-audio` | only check the sound of this Mac, without the server: see below |
 
 Headphones give the cleanest transcript. With speakers the microphone also hears the other
 side; the server recognises such echoes and drops them (they are counted in the final
@@ -73,6 +74,24 @@ terminal of your editor), not for `mc-agent` itself:
 No video is recorded: ScreenCaptureKit always produces a video stream, so the agent asks
 for a 2×2 pixel picture once a second and drops it.
 
+## When your side is missing
+
+A working microphone always hears some noise. If the «я» channel sends nothing, or only
+exact zeros, for 10 s during a call, the agent prints a warning in the terminal with the
+input device it uses, and the Live tab shows the same warning, so a call is not recorded
+without your side unnoticed. Both say so again when the sound is back.
+
+`mc-agent --test-audio` checks the sound without the server and sends nothing anywhere:
+6 s through ScreenCaptureKit, as in a call, then 6 s of the microphone straight from Core
+Audio, then one summary per channel (buffers, format, whether there was sound), meant to
+be pasted into a bug report. Play a video during the first part to check the call's audio
+too.
+
+Known case ([#8](https://github.com/4NARCHIS7/meeting-copilot/issues/8)): with AirPods as
+the input the «я» channel stayed empty. Until it is fixed, pick the Mac's built-in
+microphone in *System Settings → Sound → Input* and keep the AirPods as the output: the
+other side's voice then does not reach the microphone, so there is no echo either.
+
 ## When the server refuses
 
 | Message | Why |
@@ -91,7 +110,8 @@ ScreenCaptureKit stream ── .audio ──────▶ Converter ──▶ 
 
 - `Converter`: AVAudioConverter from the stream's format (48 kHz stereo for system audio,
   the device's own format for the microphone) to 16 kHz mono Int16. Rebuilt if the input
-  format changes mid-call.
+  format changes mid-call. A buffer that gives no samples is counted with its reason in
+  `ChannelHealth`, which the warnings and `--test-audio` read.
 - `Timeline`: places each buffer by its presentation time; the first buffer of the call is
   time zero. A gap of more than 50 ms is filled with silence (up to 10 s), smaller jitter is
   not, and no sample is ever dropped. So a phrase said at 01:23 has the same time in both

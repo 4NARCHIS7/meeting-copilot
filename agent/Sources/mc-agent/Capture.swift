@@ -11,6 +11,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var converters: [Channel: Converter] = [:]
     private var timelines: [Channel: Timeline] = [:]
     private var meters: [Channel: LevelMeter] = [:]
+    private var healths: [Channel: ChannelHealth] = [:]
     private var zero: CMTime?  // the first buffer's time: the call's time zero
     private let onFrame: (Channel, ArraySlice<Int16>) -> Void
     private let onStop: (Error) -> Void
@@ -46,6 +47,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             converters[channel] = Converter()
             timelines[channel] = Timeline()
             meters[channel] = LevelMeter()
+            healths[channel] = ChannelHealth()
         }
         if system { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
         if microphone {
@@ -66,6 +68,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let rest = timelines[channel]?.flush() { onFrame(channel, rest) }
             }
         }
+    }
+
+    /// What each channel delivered since the start (see ``ChannelHealth``).
+    func health() -> [Channel: ChannelHealth] {
+        queue.sync { healths }
     }
 
     /// dBFS per channel since the last call, for the level meter.
@@ -89,8 +96,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         case .microphone: channel = .me
         default: return
         }
-        guard sample.isValid, let converter = converters[channel] else { return }
-        let samples = converter.convert(sample)
+        guard let converter = converters[channel] else { return }
+        let samples = sample.isValid ? converter.convert(sample) : []
+        healths[channel]?.record(
+            format: converter.lastFormat, samples: samples,
+            failure: sample.isValid ? converter.lastFailure : "буфер повреждён")
         guard !samples.isEmpty else { return }
         let time = sample.presentationTimeStamp
         if zero == nil { zero = time }
