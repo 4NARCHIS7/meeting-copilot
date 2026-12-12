@@ -76,11 +76,16 @@ curl -fsS "https://$(grep SITE_ADDRESS deploy/caddy.env | cut -d= -f2)/healthz"
 ```bash
 docker compose logs -f app                       # logs (no question or answer text)
 docker compose exec app mc usage                 # model calls and spending today
-git pull && docker compose up -d --build --wait  # update to the latest main...
+git pull && docker compose build --pull && docker compose pull caddy && docker compose up -d --wait  # update...
 docker image prune -f && docker builder prune -f --max-used-space 2GB  # ...then free the disk
 docker compose run --rm app mc seed-demo --yes   # after changing the corpus or examples
 ```
 
+- **Security updates:** `build --pull` fetches the newest `python:3.12-slim-bookworm`
+  (Debian and Python fixes) and `pull caddy` the newest Caddy 2; `up -d` then restarts
+  whatever changed. Without them the base layer stays as old as the first build, because
+  the build cache reuses it, and unattended-upgrades patches only the host. So run the
+  update line at least once a month, even when main has not changed.
 - **Disk:** every update leaves the previous image and some build cache behind, and on a
   small disk they add up. The prune line removes the old image and trims the build cache
   to 2 GB. The cache keeps the most recently used layers (the dependencies and the e5

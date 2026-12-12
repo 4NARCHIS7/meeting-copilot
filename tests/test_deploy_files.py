@@ -216,8 +216,21 @@ def test_runtime_gets_the_package_and_every_command():
     assert re.search(r"^RUN .*import meeting_copilot\.api.*mc --help", runtime_stage(), re.M)
 
 
+def test_updates_bring_the_base_images_security_fixes():
+    # The build cache would otherwise keep the first build's Debian, Python and Caddy.
+    update = re.search(r"^git pull && (.+?)  #", DEPLOY_DOC, re.M).group(1).split(" && ")
+    assert update == [
+        "docker compose build --pull",  # the newest python:3.12-slim-bookworm
+        "docker compose pull caddy",  # the newest caddy:2-alpine
+        "docker compose up -d --wait",  # restarts what changed
+    ]
+    # Tags, not digests: --pull is what moves them.
+    assert "@sha256" not in DOCKERFILE and "@sha256" not in service("caddy")
+    assert "image: caddy:2-alpine" in service("caddy")
+
+
 def test_update_instructions_free_the_disk():
-    update = re.search(r"^git pull && docker compose up -d --build.*\n(.*)$", DEPLOY_DOC, re.M)
+    update = re.search(r"^git pull && docker compose build --pull.*\n(.*)$", DEPLOY_DOC, re.M)
     assert "docker image prune -f" in update.group(1)  # the previous image
     assert re.search(r"docker builder prune -f --max-used-space \d+GB", update.group(1))
 
