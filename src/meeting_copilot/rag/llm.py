@@ -11,6 +11,7 @@ forms end up in the same server-side verification (``rag.citations``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -93,7 +94,16 @@ def token_upper_bound(text: str) -> int:
 
 
 OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434/v1"
-CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"  # fastest Claude: live answers; others in eval
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"  # fastest and cheapest Claude; others: MC_LLM_MODEL
+_DATE_SUFFIX = re.compile(r"-\d{8}$")
+
+
+def claude_name(model: str) -> str:
+    """Anthropic's model name, also for OpenRouter's "anthropic/claude-haiku-5.5" and for
+    pinned snapshots such as "claude-haiku-4-5-20251001"."""
+    return _DATE_SUFFIX.sub("", model.removeprefix("anthropic/").replace(".", "-"))
+
+
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 # Measured on bench/kb (docs/decisions/0003): fast and stable; gemini-3.8-flash hit free-tier
 # quota and overload (HTTP 429 / 503) during the same tests. Override with MC_LLM_MODEL.

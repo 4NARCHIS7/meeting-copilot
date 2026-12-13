@@ -6,9 +6,12 @@ so quotes are checkable by construction (we still verify them, see ``rag.citatio
 ``cited_text`` is not billed as output tokens.
 
 Live answers need a fast first token, so thinking is switched off where the model allows
-it (Haiku 5.5: "disabled"; Sonnet 5.5: "between_tools", i.e. no up-front thinking) and
-effort is "low"; Opus 5.5 cannot turn thinking off, only lower effort. Server-side refusal
-fallbacks are enabled for Sonnet 5.5 and Opus 5.5 (Haiku 5.5 has none).
+it (Haiku 5.5 and Sonnet 5: "disabled"; Sonnet 5.5: "between_tools", i.e. no up-front
+thinking) and effort is "low". Fable and Opus 5.5 cannot turn thinking off, only lower
+effort; Opus 4.x and Sonnet 4.6 do not think unless asked. Server-side refusal fallbacks are
+enabled where the API offers them (Fable 5.1/5.2, Opus 5/5.5, Sonnet 5.5). Every model the
+API serves gets options here, so models can be compared on equal terms (``mc rag-eval
+--model``); an unlisted one is called with the API's defaults.
 """
 
 from __future__ import annotations
@@ -27,20 +30,33 @@ from meeting_copilot.rag.llm import (
     LLMRequest,
     TextDelta,
     Usage,
+    claude_name,
 )
 from meeting_copilot.rag.prompt import SUSPICIOUS_NOTE, SYSTEM_NATIVE_CITATIONS
 
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
-# Per-model request options for low-latency answers.
+# Per-model request options for low-latency answers (platform.claude.com, checked 2026-12-13).
+_LOW: dict[str, Any] = {"output_config": {"effort": "low"}}
+_LOW_FALLBACK: dict[str, Any] = {**_LOW, "fallbacks": "default"}
 _MODEL_OPTIONS: dict[str, dict[str, Any]] = {
-    "claude-haiku-5-5": {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}},
-    "claude-sonnet-5-5": {
-        "thinking": {"type": "between_tools"},
-        "output_config": {"effort": "low"},
-        "fallbacks": "default",
-    },
-    "claude-opus-5-5": {"output_config": {"effort": "low"}, "fallbacks": "default"},
+    "claude-fable-5-2": _LOW_FALLBACK,
+    "claude-mythos-5-2": _LOW_FALLBACK,
+    "claude-fable-5-1": _LOW_FALLBACK,
+    "claude-mythos-5-1": _LOW_FALLBACK,
+    "claude-fable-5": _LOW,
+    "claude-mythos-5": _LOW,
+    "claude-opus-5-5": _LOW_FALLBACK,
+    "claude-opus-5": _LOW_FALLBACK,
+    "claude-opus-4-8": _LOW,
+    "claude-opus-4-7": _LOW,
+    "claude-opus-4-6": _LOW,
+    "claude-opus-4-5": _LOW,
+    "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}, **_LOW_FALLBACK},
+    "claude-sonnet-5": {"thinking": {"type": "disabled"}, **_LOW},
+    "claude-sonnet-4-6": _LOW,
+    "claude-haiku-5-5": {"thinking": {"type": "disabled"}, **_LOW},
+    # claude-haiku-4-5: no options. It rejects `effort` and does not think unless asked.
 }
 
 
@@ -89,7 +105,7 @@ class ClaudeLLM:
         return bool(c.api_key or c.auth_token or c.credentials is not None)
 
     def stream(self, request: LLMRequest) -> Iterator[LLMEvent]:
-        options = dict(_MODEL_OPTIONS.get(self.model, {}))
+        options = dict(_MODEL_OPTIONS.get(claude_name(self.model), {}))
         fallbacks = options.pop("fallbacks", None)
         params: dict[str, Any] = {
             "model": self.model,

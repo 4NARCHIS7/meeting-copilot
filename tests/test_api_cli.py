@@ -134,6 +134,19 @@ def test_demo_with_a_custom_price_or_a_free_model_starts(monkeypatch, no_server)
     assert main(["serve"]) == 0 and len(no_server) == 2
 
 
+def test_local_serve_warns_when_the_budget_cannot_cap_the_model(monkeypatch, no_server, capsys):
+    """C3: a local server still starts, but says that the model's cost goes uncounted."""
+    monkeypatch.setenv("MC_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("MC_OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("MC_LLM_MODEL", "some-vendor/unpriced-model")
+    monkeypatch.setenv("MC_FOLDERS_WATCH", "false")
+    assert main(["serve"]) == 0 and no_server == ["app"]
+    err = capsys.readouterr().err
+    assert "no known price" in err and "MC_LLM_PRICE_INPUT_PER_MTOK" in err
+    monkeypatch.delenv("MC_LLM_MODEL")  # Haiku 5.5: priced, nothing to say
+    assert main(["serve"]) == 0 and "no known price" not in capsys.readouterr().err
+
+
 def test_demo_without_a_key_stops_before_serving(monkeypatch, no_server, capsys):
     for key, value in DEMO_ENV.items():
         monkeypatch.setenv(key, value)

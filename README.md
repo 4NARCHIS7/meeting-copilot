@@ -36,11 +36,11 @@ mode only. A folder of 1,000 files is indexed in 56 s and re-checked in 14 ms wh
 changed; search recall@5 on the extended corpus 96%:
 [docs/decisions/0007-connected-folders.md](docs/decisions/0007-connected-folders.md).
 
-**Answers: every claim cites a verified quote, or the assistant refuses.** Works with Gemini,
-Claude (native citations), OpenRouter, Ollama locally or any OpenAI-compatible API; each
-provider has its own key in `.env`, switching is one setting. Links are never
-passed through, planted instructions are flagged, every model call is costed and capped by a
-daily budget: [docs/decisions/0003-grounded-answers.md](docs/decisions/0003-grounded-answers.md).
+**Answers: every claim cites a verified quote, or the assistant refuses.** Works with Claude
+(native citations, Haiku 5.5 by default), Gemini, OpenRouter, Ollama locally or any
+OpenAI-compatible API; each provider has its own key in `.env`, switching is one setting.
+Links are never passed through, planted instructions are flagged, every model call is costed
+and capped by a daily budget: [docs/decisions/0003-grounded-answers.md](docs/decisions/0003-grounded-answers.md).
 
 ## Web UI
 
@@ -159,7 +159,12 @@ uv run mc serve              # web UI + API at http://127.0.0.1:8765
 ```
 
 `ask`, `rag-eval`, `seed-demo` and summaries call the model provider set in `.env`
-(Gemini by default), so they need its key; `MC_LLM_PROVIDER=ollama` runs a local model.
+(Claude Haiku 5.5 by default), so they need its key or `ant auth login`;
+`MC_LLM_MODEL` picks another model, `MC_LLM_PROVIDER=ollama` runs a local model.
+To compare models on price and quality, run the same eval with each one, e.g.
+`uv run mc rag-eval --model claude-sonnet-5-5 --yes`: the report has accuracy, refusals,
+latency and cost. Every Claude model has a built-in price; for others set
+`MC_LLM_PRICE_INPUT_PER_MTOK` and `MC_LLM_PRICE_OUTPUT_PER_MTOK`.
 Every command and its options: `uv run mc --help`, `uv run mc <command> --help`
 (also `import-transcript`, `bench`, `bench-tts`, `db-init`, `live-feed`).
 

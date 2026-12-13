@@ -16,6 +16,7 @@ from meeting_copilot.demo.sandbox import COOKIE, new_visitor_id, sign_visitor, s
 from meeting_copilot.demo.seed import import_corpus
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.rag.answer import ask
+from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.summary import MeetingSummary
 from meeting_copilot.workspace import SHARED
@@ -58,6 +59,16 @@ class PricedLLM(CountingLLM):
     provider = "openai-compatible"
     model = "priced"
     local = False
+
+
+class FailingLLM(CountingLLM):
+    """Every call fails, as when the provider is overloaded: nothing is billed."""
+
+    def stream(self, request):
+        with self._lock:
+            self.calls += 1
+        raise LLMError("Claude API error 529: overloaded")
+        yield  # a generator, like a real provider's stream
 
 
 def demo_settings(root: Path, **overrides):
@@ -346,6 +357,26 @@ def test_question_quota_per_visitor_and_per_ip(demo):
     assert llm.calls == 6
 
 
+def test_questions_that_cost_nothing_do_not_use_the_quota(isolated_env):
+    """C7: refused before the model is called (no budget left), or the call failed."""
+    priced = {"llm_price_input_per_mtok": 1.0, "llm_price_output_per_mtok": 1.0}
+    settings = demo_settings(isolated_env, llm_daily_budget_usd=0.0, **priced)
+    seed(settings)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=PricedLLM())
+    client = visitor(app)
+    for _ in range(3):
+        assert ask_events(client, "Кто берёт регресс?")["answer"]["reason"] == "budget_exhausted"
+    assert client.get("/api/config").json()["demo"]["questions_left"] == 2
+
+    failing = FailingLLM()
+    app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=failing)
+    client = visitor(app)
+    for _ in range(3):
+        assert "overloaded" in ask_events(client, "Кто берёт регресс?")["error"]["message"]
+    assert failing.calls == 3
+    assert client.get("/api/config").json()["demo"]["questions_left"] == 2
+
+
 def test_rate_limit_per_ip(isolated_env):
     settings = demo_settings(isolated_env, demo_requests_per_minute=3)
     app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
@@ -439,6 +470,27 @@ def test_parallel_audio_uploads_cannot_pass_the_meeting_limit(isolated_env, ster
     assert (refused["state"], refused["message"]) == ("error", MEETINGS_FULL)
     meetings = client.get("/api/meetings").json()["meetings"]
     assert len([m for m in meetings if not m["shared"]]) == 1
+
+
+def test_a_visitors_meeting_is_summarized_once(isolated_env, stereo_wav):
+    """S1: asking again returns the stored summary; the model is not paid twice."""
+    from meeting_copilot.stt.fake import FakeSTT
+
+    settings = demo_settings(isolated_env, demo_audio_upload=True)
+    llm = CountingLLM()
+    app = create_app(settings, embedder=FakeEmbedder(), llm=llm, stt=FakeSTT(["реплика"]))
+    client = visitor(app)
+    with open(stereo_wav, "rb") as fh:
+        r = client.post(
+            "/api/meetings/upload", headers=WEB, files={"file": ("call.wav", fh, "audio/wav")}
+        )
+    app.state.jobs.wait_idle()
+    job = client.get(f"/api/jobs/{r.json()['job']['id']}").json()["job"]
+    mid = job["result"]["meeting_id"]
+    first, again = (
+        client.post(f"/api/meetings/{mid}/summary", headers=WEB).json() for _ in range(2)
+    )
+    assert first == again and llm.calls == 1
 
 
 def test_audio_upload_is_off_in_the_demo(demo):
@@ -574,6 +626,17 @@ def test_daily_uploads_are_limited_per_address(isolated_env):
     replies = [upload(visitor(app), f"{i}.txt", f"Документ номер {i}.") for i in range(3)]
     assert [r.status_code for r in replies] == [200, 200, 429]
     assert "загрузок" in replies[2].json()["detail"]
+
+
+def test_turned_down_uploads_do_not_use_the_daily_quota(isolated_env):
+    """C7: a file that is too large or unreadable is not one of the day's uploads."""
+    settings = demo_settings(isolated_env, demo_uploads_per_day=1, max_document_mb=1)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+    client = visitor(app)
+    assert upload(client, "big.txt", "слово " * 2**18).status_code == 413
+    assert upload(client, "empty.txt", "").status_code == 422
+    assert upload(client, "ok.txt", "Документ.").status_code == 200
+    assert upload(client, "more.txt", "Ещё документ.").status_code == 429
 
 
 def test_visitors_together_cannot_fill_the_database(isolated_env):

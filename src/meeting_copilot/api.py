@@ -61,7 +61,13 @@ from meeting_copilot.capture.vad import SileroVAD, VADError, VADModel
 from meeting_copilot.config import Mode, Settings
 from meeting_copilot.db import connect, open_db, read_snapshot, schema_version
 from meeting_copilot.demo import cache
-from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_quota
+from meeting_copilot.demo.limits import (
+    RateLimiter,
+    StreamLimiter,
+    give_back_quota,
+    questions_left,
+    take_quota,
+)
 from meeting_copilot.demo.sandbox import (
     COOKIE,
     Sweeper,
@@ -363,11 +369,16 @@ def create_app(
         if not upload_slots.acquire(timeout=UPLOAD_WAIT_S):
             raise HTTPException(503, UPLOADS_BUSY, headers={"Retry-After": "30"})
         try:
+            quota = [(f"up:{client_ip(request)}", settings.demo_uploads_per_day)]
             with db() as conn:
-                quota = (f"up:{client_ip(request)}", settings.demo_uploads_per_day)
-                if not take_quota(conn, [quota]):
+                if not take_quota(conn, quota):
                     raise HTTPException(429, UPLOADS_USED)
-            yield
+            try:
+                yield
+            except HTTPException:  # turned down (too large, unreadable, no room): not a use
+                with db() as conn:
+                    give_back_quota(conn, quota)
+                raise
         finally:
             upload_slots.release()
 
@@ -535,6 +546,11 @@ def create_app(
         with db() as conn:
             workspace = owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
             require_change(scope, workspace)
+            # Demo: one summary per meeting. Asking again returns it instead of paying again,
+            # so summaries are bounded by the daily upload quota.
+            existing = stored_summary(conn, meeting_id) if demo else None
+        if existing is not None:
+            return {"summary": summary_payload(existing)}
         try:
             llm = models.llm()
             with db() as conn:
@@ -896,23 +912,25 @@ def create_app(
                 cached = cache.cached_answer(conn, body.question)
         stream_key = open_stream(request)
 
+        quotas = [
+            (f"v:{scope.own}", settings.demo_questions_per_day),
+            (f"ip:{ip}", settings.demo_questions_per_day * IP_QUESTION_FACTOR),
+        ]
+
         def events() -> Iterator[str]:
             if cached is not None:
                 for event in cached:
                     yield sse(event.type, event.data)
                 return
+            taken = False  # a question of the visitor's daily quota, given back if unused
             try:
                 with db() as conn:
-                    if demo and not take_quota(
-                        conn,
-                        [
-                            (f"v:{scope.own}", settings.demo_questions_per_day),
-                            (f"ip:{ip}", settings.demo_questions_per_day * IP_QUESTION_FACTOR),
-                        ],
-                    ):
-                        event = refusal("visitor_limit")
-                        yield sse(event.type, event.data)
-                        return
+                    if demo:
+                        if not take_quota(conn, quotas):
+                            event = refusal("visitor_limit")
+                            yield sse(event.type, event.data)
+                            return
+                        taken = True
                     llm = models.llm()
                     for event in ask(
                         conn,
@@ -924,8 +942,14 @@ def create_app(
                         context_hits=context,
                         workspaces=scope.visible,
                     ):
+                        if taken and event.spent_nothing:
+                            give_back_quota(conn, quotas)
+                            taken = False
                         yield sse(event.type, event.data)
-            except LLMError as exc:
+            except LLMError as exc:  # e.g. no key: the model was never called
+                if taken:
+                    with db() as conn:
+                        give_back_quota(conn, quotas)
                 yield sse("error", {"message": str(exc)})
             except Exception:  # never leak internals (paths, SQL) to the client
                 log.exception("ask failed")

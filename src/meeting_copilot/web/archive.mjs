@@ -31,7 +31,7 @@ export function ArchiveList({ demo }) {
     </section>`;
 }
 
-export function MeetingView({ id, at }) {
+export function MeetingView({ id, at, demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState("");
@@ -103,8 +103,9 @@ export function MeetingView({ id, at }) {
           ${m.source_name ? ` · ${m.source_name}` : ""} · ${m.stt_engine}</p>
         ${m.editable ? html`
         <div class="actions">
+          ${demo && data.summary ? null : html`
           <button type="button" disabled=${!!busy} onClick=${summarize}>
-            ${busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари"}</button>
+            ${busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари"}</button>`}
           <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
             title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">Переиндексировать</button>
           <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>Удалить</button>
