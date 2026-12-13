@@ -102,8 +102,8 @@ def _norm(text: str) -> str:
 
 
 def is_relevant(hit: SearchHit, question: Question) -> bool:
-    if not question.has_answer:
-        return False
+    if not question.has_answer or question.source is None or question.needle is None:
+        return False  # load_questions makes answerable questions carry both
     kind, _, name = question.source.partition(":")
     return (
         hit.kind == kind and hit.source_title == name and _norm(question.needle) in _norm(hit.text)

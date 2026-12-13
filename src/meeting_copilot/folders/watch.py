@@ -21,13 +21,16 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from meeting_copilot.db import connect
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.folders import list_folders
 from meeting_copilot.folders.sync import SyncOptions, SyncReport, sync_folder
 from meeting_copilot.kb.embeddings import Embedder
+
+if TYPE_CHECKING:
+    from watchdog.observers.api import BaseObserver, ObservedWatch
 
 log = logging.getLogger(__name__)
 
@@ -70,8 +73,8 @@ class FolderWatcher:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
-        self._observer = None
-        self._watches: dict[int, object] = {}
+        self._observer: BaseObserver | None = None
+        self._watches: dict[int, ObservedWatch] = {}
 
     # -- control
 
@@ -147,8 +150,8 @@ class FolderWatcher:
         with closing(connect(self.db_path)) as conn:
             self._reload(conn)
             with self._lock:  # catch-up: what changed while nothing was running
-                for fid in self._roots:
-                    self._due.setdefault(fid, time.monotonic())
+                for root_id in self._roots:
+                    self._due.setdefault(root_id, time.monotonic())
             reloaded = time.monotonic()
             while not self._stop.is_set():
                 if time.monotonic() - reloaded > RELOAD_FOLDERS_S:
@@ -228,12 +231,13 @@ class FolderWatcher:
             from watchdog.observers import Observer
         except ImportError:  # pragma: no cover - a declared dependency
             return
-        if self._observer is None:
-            self._observer = Observer()
-            self._observer.daemon = True
-            self._observer.start()
+        observer = self._observer
+        if observer is None:
+            observer = self._observer = Observer()
+            observer.daemon = True
+            observer.start()
         for fid in set(self._watches) - set(folders):
-            self._observer.unschedule(self._watches.pop(fid))
+            observer.unschedule(self._watches.pop(fid))
         watcher = self
 
         class Handler(FileSystemEventHandler):
@@ -257,8 +261,6 @@ class FolderWatcher:
             if fid in self._watches or not Path(root).is_dir():
                 continue
             try:
-                self._watches[fid] = self._observer.schedule(
-                    Handler(fid, root), root, recursive=True
-                )
+                self._watches[fid] = observer.schedule(Handler(fid, root), root, recursive=True)
             except OSError as exc:  # inotify limits, a folder gone: periodic passes remain
                 log.warning("cannot watch %s: %s", root, exc)

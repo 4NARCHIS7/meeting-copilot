@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from meeting_copilot.db import inserted_id
+
 # Never connected: the whole disk, system locations, and folders that hold everything.
 _SYSTEM_PREFIXES = (
     "/System",
@@ -96,7 +98,7 @@ def add_folder(conn: sqlite3.Connection, path: Path, *, data_dir: Path) -> Folde
             raise FolderError(f"{resolved} overlaps connected folder #{other.id} {other.path}")
     with conn:
         cur = conn.execute("INSERT INTO folders (path) VALUES (?)", (str(resolved),))
-    return get_folder(conn, int(cur.lastrowid))
+    return get_folder(conn, inserted_id(cur))
 
 
 def list_folders(conn: sqlite3.Connection) -> list[Folder]:

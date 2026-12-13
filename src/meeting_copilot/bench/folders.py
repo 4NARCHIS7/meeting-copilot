@@ -91,10 +91,12 @@ def make_folder(root: Path, sets: int, scans: int) -> dict[str, int]:
                 [
                     Sheet(
                         "Расходы",
-                        [["Статья", "Сумма", "Дата"]]
-                        + [
-                            [f"статья {i}-{r}", 1000 * (i + r), date(2027, 1 + r % 12, 1)]
-                            for r in range(25)
+                        [
+                            ["Статья", "Сумма", "Дата"],
+                            *(
+                                [f"статья {i}-{r}", 1000 * (i + r), date(2027, 1 + r % 12, 1)]
+                                for r in range(25)
+                            ),
                         ],
                     )
                 ]

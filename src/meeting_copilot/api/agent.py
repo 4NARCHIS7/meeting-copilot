@@ -140,8 +140,8 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
             if call.session.stopped:  # the Stop button on the Live screen
                 return None
             if call.too_long:
-                message = "Звонок дольше 4 часов: запись остановлена"
-                call.session.publish("notice", {"level": "warning", "message": message})
+                notice = "Звонок дольше 4 часов: запись остановлена"
+                call.session.publish("notice", {"level": "warning", "message": notice})
                 return None
 
     @router.websocket(AGENT_PATH)

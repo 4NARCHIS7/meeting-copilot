@@ -284,8 +284,8 @@ class _Pass:
             return
         except ExtractError as exc:
             status = "skipped" if exc.code == "too_large" else "failed"
-            same_content = old is not None and old["sha256"] == sha256
-            before = old["attempts"] if same_content and old["status"] == "failed" else 0
+            same = old if old is not None and old["sha256"] == sha256 else None
+            before = same["attempts"] if same is not None and same["status"] == "failed" else 0
             attempts, reason = _attempt(exc, before)
             with self.conn:
                 _upsert(
@@ -295,7 +295,7 @@ class _Pass:
                     status=status,
                     sha256=sha256,
                     # Same content read again (a retry): what was searchable stays so.
-                    document_id=old["document_id"] if same_content else None,
+                    document_id=same["document_id"] if same is not None else None,
                     reason=reason,
                     attempts=attempts,
                 )

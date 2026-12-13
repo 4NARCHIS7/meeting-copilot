@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -31,7 +32,7 @@ class NemotronMLX(STTEngine):
 
     def __init__(self, repo: str = DEFAULT_REPO):
         self.repo = repo
-        self._model = None
+        self._model: Any = None  # mlx-audio's model, set by load()
 
     def load(self) -> None:
         if self._model is None:

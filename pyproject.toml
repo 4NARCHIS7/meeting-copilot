@@ -51,6 +51,8 @@ dev = [
     "pytest-socket>=0.7",
     "ruff>=0.6",
     "pyyaml>=6",  # tests read the CI workflow
+    "mypy>=2.4.1",
+    "pytest-cov>=7.1.0",
 ]
 
 [build-system]
@@ -83,3 +85,12 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # Cyrillic text in strings and comments
 # Prompt texts: a line break inside a prompt changes what the model reads; keep lines as written.
 "src/meeting_copilot/rag/prompt.py" = ["E501"]
 "src/meeting_copilot/rag/summary.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+check_untyped_defs = true  # bodies of functions without annotations are checked too
+warn_unused_ignores = true
+warn_redundant_casts = true
+# Libraries without type information (onnxruntime, mlx, pyobjc...): their names are Any.
+ignore_missing_imports = true
