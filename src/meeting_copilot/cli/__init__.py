@@ -17,8 +17,10 @@ from meeting_copilot.cli.common import cleanup
 from meeting_copilot.cli.folders import FolderCommandError
 from meeting_copilot.cli.serve import server_options
 from meeting_copilot.config import ConfigError, load_settings
+from meeting_copilot.kb.embeddings import EmbeddingModelError
 from meeting_copilot.kb.store import KnowledgeBaseError
 from meeting_copilot.rag.llm import LLMError
+from meeting_copilot.stt.base import EngineUnavailableError
 
 __all__ = ["build_parser", "main", "server_options"]
 
@@ -50,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
         FileNotFoundError,
         ValueError,
         FolderCommandError,
+        EngineUnavailableError,  # no MLX here, or the speech model download failed
+        EmbeddingModelError,  # the search model download failed
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

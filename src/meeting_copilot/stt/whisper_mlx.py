@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import httpx2
 import numpy as np
 
-from meeting_copilot.stt.base import Segment, STTEngine, is_hallucination, release_mlx_memory
+from meeting_copilot.stt.base import (
+    Segment,
+    STTEngine,
+    is_hallucination,
+    mlx_missing,
+    release_mlx_memory,
+    weights_unavailable,
+)
 
 DEFAULT_REPO = "mlx-community/whisper-large-v3-turbo"
 
@@ -22,13 +30,19 @@ class WhisperMLX(STTEngine):
 
     def _load(self):
         if self._transcribe is None:
-            import mlx.core as mx  # imported lazily: the packages exist only on Apple Silicon
-            import mlx_whisper
-            from mlx_whisper.transcribe import ModelHolder
+            try:  # imported lazily: the packages exist only on Apple Silicon
+                import mlx.core as mx
+                import mlx_whisper
+                from mlx_whisper.transcribe import ModelHolder
+            except ImportError as exc:
+                raise mlx_missing(self.name) from exc
 
             # Fill the same model cache transcribe() reads (fp16 is its default dtype),
             # so the weights are loaded once, not once here and again on first use.
-            ModelHolder.get_model(self.repo, mx.float16)
+            try:
+                ModelHolder.get_model(self.repo, mx.float16)
+            except (httpx2.HTTPError, OSError) as exc:
+                raise weights_unavailable(self.name, self.repo, exc) from exc
             self._transcribe = mlx_whisper.transcribe
         return self._transcribe
 

@@ -153,7 +153,7 @@ workflows без `pull_request_target` и секретов.
 |---|---|---|---|---|---|
 | B1 | medium | `README.md` Quick start | Нет пути для Linux/Intel-Mac: fake-движки не описаны, `uv sync --extra mlx` на Linux молча ничего не ставит. | Раздел «Без Mac и без ключей». | исправлено |
 | B2 | medium | `README.md`, `.env.example` | Не сказано, что скачивается при первом запуске (e5-small, Silero VAD, Whisper). | Перечислить в README. | исправлено |
-| B3 | medium | `cli.py`, `stt/whisper_mlx.py:25` | На Linux `mc transcribe` с дефолтным движком падает голым `ModuleNotFoundError: No module named 'mlx'`; без доступа к HF `mc ingest` — длинный traceback httpx. | Понятное сообщение: нужен Apple Silicon или `MC_STT_ENGINE=fake`; не удалось скачать модель. | нужно решение (меняет поведение CLI при ошибках) |
+| B3 | medium | `cli.py`, `stt/whisper_mlx.py:25` | На Linux `mc transcribe` с дефолтным движком падает голым `ModuleNotFoundError: No module named 'mlx'`; без доступа к HF `mc ingest` — длинный traceback httpx. | Понятное сообщение: нужен Apple Silicon или `MC_STT_ENGINE=fake`; не удалось скачать модель. | исправлено (PR «ошибки CLI») |
 | B4 | low | `.env.example` | `cp .env.example .env` на Linux сразу ставит whisper-mlx и gemini без ключа. | Комментарий; README. | исправлено (README) |
 | B5 | low | `.env.example:23` / `config.py` | В примере `MC_GLOSSARY_PATH=bench/glossary.toml`, в коде дефолт `None`. | Выбрать один дефолт. | нужно решение |
 | B6 | low | `deploy/app.env.example:22` | Комментарий «defaults shown» неверен: `MC_MAX_DOCUMENT_MB=2` при дефолте 20. | Поправить комментарий. | исправлено |
@@ -272,7 +272,7 @@ workflows без `pull_request_target` и секретов.
 6. **Язык (Q9, Q10, U25, D7).** Рекомендую: код и документация по-английски, весь текст UI
    по-русски, коды ошибок API переводятся на границе. Вкладку «Live» переименовать в «Звонок».
 7. **CLI-сообщения об ошибках окружения (B3).** Рекомендую: понятный текст вместо traceback при
-   отсутствии MLX или недоступной модели.
+   отсутствии MLX или недоступной модели. *Сделано (PR «ошибки CLI»).*
 8. **Мелочи:** единые константы лимитов (Q8, Q15), дефолт глоссария (B5), пиннинг actions и образов
    по SHA (S4, B8), таймауты Caddy (S5), счётчики без читателей (A8), DTZ (Q16), кнопки «Повторить»
    и «Отменить» в UI (U7, U11), индикатор связи (U15, U26), опрос на скрытой вкладке (P5), тесты CLI

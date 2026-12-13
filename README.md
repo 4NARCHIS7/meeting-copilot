@@ -177,7 +177,8 @@ binds loopback only).
 Downloaded on first use, then cached: the e5-small embedding model from Hugging Face
 (first `ingest`, `search` or `serve` with a question, ~470 MB into the Hugging Face cache),
 Silero VAD from GitHub (first live call, 2 MB into `data/models`), Whisper large-v3-turbo
-weights (first transcription, ~1.6 GB). Without network access these steps fail.
+weights (first transcription, ~1.6 GB). Without network access these steps fail, and the
+error names the fake engine that lets you go on without the model.
 
 ### Without a Mac or model keys
 

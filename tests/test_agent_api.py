@@ -31,7 +31,7 @@ from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.stt.base import Segment, STTEngine
+from meeting_copilot.stt.base import EngineUnavailableError, Segment, STTEngine
 from meeting_copilot.transcripts import load_segments
 
 URL = f"ws://127.0.0.1{AGENT_PATH}"
@@ -489,3 +489,15 @@ def test_the_demo_server_speaks_no_websocket(isolated_env):
     with Server(app, settings) as address, pytest.raises(InvalidStatus) as refused:
         connect(f"ws://{address}{AGENT_PATH}", additional_headers=AGENT)
     assert refused.value.response.status_code == 404
+
+
+def test_an_engine_that_cannot_run_tells_the_agent_why(isolated_env):
+    class Unavailable(LevelSTT):
+        def load(self) -> None:
+            raise EngineUnavailableError("whisper-mlx runs only on Apple Silicon")
+
+    _, app = local(isolated_env, stt=Unavailable())
+    with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+        reply = start(ws, channels=["me"])
+    assert reply == {"type": "error", "message": "whisper-mlx runs only on Apple Silicon"}
+    assert app.state.hub.list() == []

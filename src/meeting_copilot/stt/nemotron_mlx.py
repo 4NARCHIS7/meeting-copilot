@@ -11,10 +11,17 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+import httpx2
 import numpy as np
 
 from meeting_copilot.audio import SAMPLE_RATE
-from meeting_copilot.stt.base import Segment, STTEngine, release_mlx_memory
+from meeting_copilot.stt.base import (
+    Segment,
+    STTEngine,
+    mlx_missing,
+    release_mlx_memory,
+    weights_unavailable,
+)
 
 DEFAULT_REPO = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
 
@@ -36,9 +43,14 @@ class NemotronMLX(STTEngine):
 
     def load(self) -> None:
         if self._model is None:
-            from mlx_audio.stt import load  # Apple Silicon only, imported lazily
-
-            self._model = load(self.repo)
+            try:
+                from mlx_audio.stt import load  # Apple Silicon only, imported lazily
+            except ImportError as exc:
+                raise mlx_missing(self.name) from exc
+            try:
+                self._model = load(self.repo)
+            except (httpx2.HTTPError, OSError) as exc:
+                raise weights_unavailable(self.name, self.repo, exc) from exc
 
     def unload(self) -> None:
         if self._model is not None:
@@ -64,9 +76,9 @@ class NemotronMLX(STTEngine):
         prompt: str | None = None,  # noqa: ARG002 - STTEngine's signature; no prompt support
         timestamps: bool = True,  # noqa: ARG002 - sentence times come for free here
     ) -> list[Segment]:
+        self.load()  # first: on a machine without MLX it says so instead of ImportError
         import mlx.core as mx
 
-        self.load()
         result = self._model.generate(
             mx.array(samples.astype(np.float32, copy=False)), language=self.locale(language)
         )
