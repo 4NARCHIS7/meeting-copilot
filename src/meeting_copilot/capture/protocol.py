@@ -1,4 +1,4 @@
-"""The Mac agent's WebSocket protocol (docs/live-protocol.md, "Mac agent").
+"""The Mac agent's WebSocket protocol (docs/live-protocol.md, "The Mac agent's WebSocket").
 
 Text messages are JSON objects with a ``type``; binary messages are audio frames:
 one byte of channel code, then 16 kHz mono PCM, signed 16-bit little-endian.

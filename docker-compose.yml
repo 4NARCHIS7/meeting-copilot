@@ -10,6 +10,7 @@ services:
     environment:
       # Port 8000 is not published: only Caddy on this network can reach it, so the
       # client address it forwards (X-Forwarded-For) can be trusted for the rate limits.
+      # Never publish port 8000 to the host: anyone could then fake that address.
       MC_FORWARDED_ALLOW_IPS: "*"
     expose:
       - "8000"
