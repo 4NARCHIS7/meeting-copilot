@@ -163,3 +163,17 @@ def parse_transcript(text: str, *, default_title: str) -> ParsedTranscript:
         end = rows[i + 1][0] if i + 1 < len(rows) else t + LAST_SEGMENT_S
         segments.append(StoredSegment(channel, t, max(t, end), body, body, name))
     return ParsedTranscript(title, date, segments)
+
+
+def format_transcript(title: str, segments: list[StoredSegment], *, date: str | None = None) -> str:
+    """The text format ``parse_transcript`` reads: ``mc import-transcript`` takes it back.
+    Times are rounded down to the second; each utterance ends where the next begins."""
+    lines = [f"# {title}"]
+    if date:
+        lines.append(f"date: {date}")
+    lines.append("")
+    for s in segments:
+        who = f"{s.label} ({s.speaker})" if s.speaker else s.label
+        text = " ".join(s.text.split())  # one line each: a newline would start a new one
+        lines.append(f"[{format_timestamp(s.t_start)}] {who}: {text}")
+    return "\n".join(lines) + "\n"

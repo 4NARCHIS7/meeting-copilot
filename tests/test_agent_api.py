@@ -9,6 +9,7 @@ exactly. No model, no microphone; the last tests run a real uvicorn on loopback.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -141,6 +142,39 @@ def test_a_call_from_the_agent_is_saved_as_a_live_meeting(isolated_env):
     # Only text was kept: no audio file anywhere in the data folder.
     assert not [p for p in settings.data_dir.rglob("*") if p.suffix in {".wav", ".pcm", ".raw"}]
     assert app.state.agent_call is not None and not app.state.agent_call.session.running
+
+
+def test_a_call_the_database_refuses_is_kept_as_a_file_to_import(isolated_env, monkeypatch):
+    """The transcript lives only in memory until it is saved: if the database refuses it,
+    it goes to data/unsaved in the format mc import-transcript reads, and both the agent
+    and the Live screen are told where."""
+    from meeting_copilot.capture import server
+    from meeting_copilot.transcripts import parse_transcript
+
+    def refuse(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(server, "save_meeting", refuse)
+    settings, app = local(isolated_env)
+    client = TestClient(app, client=LOOPBACK)
+    with client.websocket_connect(URL, headers=dict(AGENT)) as ws:
+        session = app.state.hub.get(start(ws)["session"])
+        for me in frames(Channel.ME, call_audio(0.3)):
+            ws.send_bytes(me)
+        ws.send_text(json.dumps({"type": "stop"}))
+        error, saved = ws.receive_json(), ws.receive_json()
+
+    (kept,) = (settings.data_dir / "unsaved").iterdir()
+    assert error["type"] == "error" and str(kept) in error["message"]
+    assert saved["type"] == "saved" and saved["meeting_id"] is None and saved["segments"] == 1
+    parsed = parse_transcript(kept.read_text(encoding="utf-8"), default_title="?")
+    assert parsed.title == "Планёрка"
+    assert [(s.channel, s.text) for s in parsed.segments] == [
+        (Channel.ME, "релиз переносим на пятницу")
+    ]
+    notices = [e.data for e in session.events if e.type == "notice"]
+    assert notices[-1] == {"level": "error", "message": error["message"]}
+    assert session.state == "ended"
 
 
 def test_the_rolling_summary_is_kept_with_the_meeting(isolated_env):

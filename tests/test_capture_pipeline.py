@@ -216,6 +216,29 @@ def test_a_phrase_that_fails_is_reported_and_the_rest_goes_on():
     assert capture.stats.failures == 1
 
 
+def test_a_final_that_fails_keeps_the_draft_on_screen_as_its_text():
+    """The draft is the best text there is for the phrase: it is saved, not lost."""
+
+    class FailsAfterDraft(LevelSTT):
+        def transcribe(self, samples, **kwargs):
+            if self.calls:
+                self.calls.append({})
+                raise RuntimeError("model crashed")
+            return super().transcribe(samples, **kwargs)
+
+    engine = FailsAfterDraft({0.3: "это длинная фраза"})
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, cat(wins(10), wins(70, 0.3)))  # 2 s in: a draft
+    wait_for(lambda: segment_events(session))
+    capture.feed(Channel.ME, wins(30))
+    result = capture.finish()
+    assert [s.text for s in result] == ["это длинная фраза"]
+    assert segment_events(session)[-1] == (1, True, "me", "это длинная фраза")
+    notices = [e.data["message"] for e in session.events if e.type == "notice"]
+    assert notices == ["Фраза распозналась не до конца: сохранён черновик"]
+    assert capture.stats.failures == 1
+
+
 def test_audio_for_a_channel_that_was_not_announced_is_refused():
     _, capture = make_capture(LevelSTT({}), channels=[Channel.ME])
     with pytest.raises(ValueError, match="them"):
