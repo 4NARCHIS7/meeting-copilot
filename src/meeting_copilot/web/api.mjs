@@ -21,14 +21,25 @@ async function failure(response) {
   return new Error(detail);
 }
 
+// fetch() rejects with a browser-made TypeError ("Failed to fetch") when the server cannot
+// be reached; say it in the UI's language. Aborts pass through unchanged.
+async function request(url, init) {
+  try {
+    return await fetch(url, init);
+  } catch (exc) {
+    if (exc instanceof TypeError) throw new Error("Нет связи с сервером");
+    throw exc;
+  }
+}
+
 export async function getJSON(url) {
-  const response = await fetch(url);
+  const response = await request(url);
   if (!response.ok) throw await failure(response);
   return response.json();
 }
 
 export async function send(method, url, body) {
-  const response = await fetch(url, {
+  const response = await request(url, {
     method,
     headers: { ...CLIENT, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -38,7 +49,7 @@ export async function send(method, url, body) {
 }
 
 export async function upload(url, form) {
-  const response = await fetch(url, { method: "POST", headers: CLIENT, body: form });
+  const response = await request(url, { method: "POST", headers: CLIENT, body: form });
   if (!response.ok) throw await failure(response);
   return response.json();
 }
@@ -62,7 +73,15 @@ export function createSSEParser(onEvent) {
       if (field === "event") event = value;
       else if (field === "data") data.push(value);
     }
-    if (data.length) onEvent(event, JSON.parse(data.join("\n")));
+    if (!data.length) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(data.join("\n"));
+    } catch {
+      console.warn("SSE: skipped an event that is not JSON:", event);
+      return;
+    }
+    onEvent(event, parsed);
   }
 
   function drain() {
@@ -90,7 +109,7 @@ export function createSSEParser(onEvent) {
 }
 
 export async function postStream(url, body, onEvent, signal) {
-  const response = await fetch(url, {
+  const response = await request(url, {
     method: "POST",
     headers: { ...CLIENT, "Content-Type": "application/json" },
     body: JSON.stringify(body),
