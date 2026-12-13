@@ -62,7 +62,8 @@ def _split_long(
     for sentence in _SENTENCE_END.split(text):
         current: list[str] = []
         chars = 0
-        for word in sentence.split():
+        for raw_word in sentence.split():
+            word = raw_word
             while len(word) > max_chars:
                 pieces.append(word[:max_chars])
                 word = word[max_chars:]

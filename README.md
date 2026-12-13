@@ -135,11 +135,15 @@ Design and trade-offs: [docs/decisions/0005-public-demo.md](docs/decisions/0005-
 
 ## Quick start
 
-Requirements: macOS on Apple Silicon (for local speech-to-text), [uv](https://docs.astral.sh/uv/).
+Requirements: [uv](https://docs.astral.sh/uv/). Speech-to-text (recordings and live calls)
+needs macOS on Apple Silicon. Everything else (tests, search, answers, the web UI, the demo)
+also runs on Linux and Intel Macs: see [Without a Mac](#without-a-mac-or-model-keys) below.
 
 ```bash
-uv sync --extra mlx          # Python 3.12 venv + dependencies (+ MLX engines on Apple Silicon)
-uv run pytest                # offline tests, network is blocked
+cp .env.example .env         # then put the key of your model provider into .env
+uv sync --extra mlx          # Python 3.12 venv + dependencies (+ MLX engines on Apple Silicon;
+                             # elsewhere the extra installs nothing, which is expected)
+uv run pytest                # offline tests, network is blocked; any OS
 uv run mc transcribe call.m4a --split-stereo   # left = me, right = them; also indexed
 uv run mc ingest docs/ notes.md deck.pptx      # documents into the knowledge base
 uv run mc folders add ~/Documents/Проект       # a folder kept in step (see above)
@@ -151,11 +155,47 @@ uv run mc ask "что решили по релизу?"          # streamed answe
 uv run mc usage                                # tokens and cost of model calls
 uv run mc rag-eval                             # answer quality, refusals, injection, cost
 uv run mc seed-demo                            # demo archive + zero-cost cache (asks before paying)
-uv run mc serve              # API: GET /healthz, POST /api/ask (SSE), GET /api/usage
+uv run mc serve              # web UI + API at http://127.0.0.1:8765
 ```
+
+`ask`, `rag-eval`, `seed-demo` and summaries call the model provider set in `.env`
+(Gemini by default), so they need its key; `MC_LLM_PROVIDER=ollama` runs a local model.
+Every command and its options: `uv run mc --help`, `uv run mc <command> --help`
+(also `import-transcript`, `bench`, `bench-tts`, `db-init`, `live-feed`).
 
 Configuration is read from `MC_*` environment variables or `.env` (see `.env.example`).
 Unknown `MC_*` names are rejected, so a typo cannot silently fall back to a default.
+`mc serve` has no `--port`: the address is `MC_API_HOST` / `MC_API_PORT` (local mode
+binds loopback only).
+
+Downloaded on first use, then cached: the e5-small embedding model from Hugging Face
+(first `ingest`, `search` or `serve` with a question, ~470 MB into the Hugging Face cache),
+Silero VAD from GitHub (first live call, 2 MB into `data/models`), Whisper large-v3-turbo
+weights (first transcription, ~1.6 GB). Without network access these steps fail.
+
+### Without a Mac or model keys
+
+Fake engines replace speech-to-text, embeddings and the model with deterministic stand-ins,
+so the whole app can be tried on any OS with no downloads and no keys. Put this into `.env`:
+
+```bash
+MC_STT_ENGINE=fake
+MC_EMBEDDING_MODEL=fake
+MC_LLM_PROVIDER=fake
+MC_GLOSSARY_PATH=
+```
+
+Then fill the base with the test corpus and open the UI:
+
+```bash
+uv run mc import-transcript bench/kb/meetings/*.md
+uv run mc ingest bench/kb/docs
+uv run mc serve              # http://127.0.0.1:8765: archive, search, answers, Live replay
+```
+
+Answers come from an extractive stand-in, not a model, and live calls need the Mac agent.
+The API refuses requests that change something unless they come from the web UI: with
+`curl`, send `Origin: http://127.0.0.1:8765` and `X-MC-Client: web`.
 
 ## Layout
 

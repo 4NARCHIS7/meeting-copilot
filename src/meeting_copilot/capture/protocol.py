@@ -1,4 +1,4 @@
-"""The Mac agent's WebSocket protocol (docs/live-protocol.md, "Mac agent").
+"""The Mac agent's WebSocket protocol (docs/live-protocol.md, "The Mac agent's WebSocket").
 
 Text messages are JSON objects with a ``type``; binary messages are audio frames:
 one byte of channel code, then 16 kHz mono PCM, signed 16-bit little-endian.
@@ -15,7 +15,7 @@ Any problem: ``{"type": "error", "message": "..."}`` and the server closes the s
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from meeting_copilot.audio import Channel
 from meeting_copilot.capture.vad import SAMPLE_RATE
 
-PROTOCOL = 1
+PROTOCOL: Final = 1
 AGENT_PATH = "/api/live/agent"
 AGENT_CLIENT = "agent"  # the X-MC-Client header of the native agent
 CHANNEL_CODES: dict[int, Channel] = {0: Channel.ME, 1: Channel.THEM, 2: Channel.MIXED}

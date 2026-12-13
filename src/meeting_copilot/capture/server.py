@@ -59,21 +59,25 @@ class AgentCall:
         self.engine = engine
         self.vad_name = vad.name
         self.session = hub.create(start.title.strip() or default_title(), "agent", owner=LOCAL.own)
-        self.summarizer = (
-            RollingSummarizer(self.session, settings.db_path, llm_factory, settings)
-            if llm_factory is not None and start.summarize
-            else None
-        )
-        self.capture = LiveCapture(
-            self.session,
-            engine,
-            vad,
-            channels=start.channel_list(),
-            language=settings.stt_language,
-            glossary=glossary,
-            on_final=self.summarizer.maybe_run if self.summarizer else None,
-        )
-        self.mic_watch = MicWatch(start.channel_list())
+        try:
+            self.summarizer = (
+                RollingSummarizer(self.session, settings.db_path, llm_factory, settings)
+                if llm_factory is not None and start.summarize
+                else None
+            )
+            self.capture = LiveCapture(
+                self.session,
+                engine,
+                vad,
+                channels=start.channel_list(),
+                language=settings.stt_language,
+                glossary=glossary,
+                on_final=self.summarizer.maybe_run if self.summarizer else None,
+            )
+            self.mic_watch = MicWatch(start.channel_list())
+        except BaseException:  # a session without a producer would hold its slot forever
+            self.session.end()
+            raise
         self.session.publish(
             "status", {"state": "live", "title": self.session.title, "source": "agent"}
         )

@@ -13,6 +13,16 @@ const AGENT_POLL_MS = 3000; // how often the screen looks for a call from the Ma
 // A segment event: the same id replaces the earlier version (draft -> final); a final with
 // no text takes the line back (an echo, or a draft that came out empty). Two channels may
 // finish out of order, so lines are kept in the order they were spoken.
+// One malformed event must not break the handler; it is skipped.
+function parseEvent(e) {
+  try {
+    return JSON.parse(e.data);
+  } catch {
+    console.warn("live: skipped an event that is not JSON:", e.type);
+    return null;
+  }
+}
+
 export function applySegment(all, seg) {
   const rest = all.filter((s) => s.id !== seg.id);
   if (seg.final && !seg.text) return rest;
@@ -34,6 +44,8 @@ export function LivePage({ demo }) {
   const [summary, setSummary] = useState(null);
   const [notices, setNotices] = useState([]);
   const [error, setError] = useState(null);
+  const [starting, setStarting] = useState(false); // a replay request is on its way
+  const [lost, setLost] = useState(false); // the event stream dropped and is reconnecting
   const refs = useRef(new Map());
   const list = useRef(null);
   const follow = useRef(true);
@@ -85,9 +97,12 @@ export function LivePage({ demo }) {
     setNotices([]);
     setSource(null);
     setSavedId(null);
+    setLost(false);
     const source = new EventSource(`/api/live/${session}/events`);
+    source.onopen = () => setLost(false);
     source.addEventListener("status", (e) => {
-      const data = JSON.parse(e.data);
+      const data = parseEvent(e);
+      if (!data) return;
       setState(data.state);
       if (data.title) setTitle(data.title);
       if (data.source) setSource(data.source);
@@ -95,15 +110,26 @@ export function LivePage({ demo }) {
       if (data.state === "ended") source.close();
     });
     source.addEventListener("segment", (e) => {
-      const seg = JSON.parse(e.data);
-      setSegments((all) => applySegment(all, seg));
+      const seg = parseEvent(e);
+      if (seg) setSegments((all) => applySegment(all, seg));
     });
-    source.addEventListener("summary", (e) => setSummary(JSON.parse(e.data)));
-    source.addEventListener("notice", (e) => setNotices((n) => [...n.slice(-4), JSON.parse(e.data)]));
+    source.addEventListener("summary", (e) => {
+      const data = parseEvent(e);
+      if (data) setSummary(data);
+    });
+    source.addEventListener("notice", (e) => {
+      const data = parseEvent(e);
+      if (data) setNotices((n) => [...n.slice(-4), data]);
+    });
     let received = false;
     source.addEventListener("status", () => { received = true; });
     source.onerror = () => {
-      if (source.readyState !== EventSource.CLOSED) return; // still reconnecting by itself
+      if (source.readyState !== EventSource.CLOSED) {
+        // Reconnecting by itself; say so, or a dead server looks like a quiet meeting.
+        if (received) setLost(true);
+        return;
+      }
+      setLost(false);
       if (!received) {
         // Unknown session (e.g. the server restarted): forget it instead of retrying.
         sessionStorage.removeItem("liveSession");
@@ -123,6 +149,8 @@ export function LivePage({ demo }) {
   }, [segments]);
 
   async function start() {
+    if (starting) return; // a double click must not start two replays
+    setStarting(true);
     setError(null);
     try {
       const { session: info } = await send("POST", "/api/live/replay", {
@@ -133,6 +161,8 @@ export function LivePage({ demo }) {
       attach(info);
     } catch (exc) {
       setError(exc);
+    } finally {
+      setStarting(false);
     }
   }
 
@@ -169,10 +199,11 @@ export function LivePage({ demo }) {
         <label class="check"><input type="checkbox" checked=${summarize}
           onChange=${(e) => setSummarize(e.currentTarget.checked)} />
           ${demo ? "скользящее саммари (для архива — заранее подготовленное)" : "скользящее саммари (LLM)"}</label>
-        <button type="button" disabled=${!meetingId || state === "live"} onClick=${start}>Запустить</button>
+        <button type="button" disabled=${!meetingId || state === "live" || starting} onClick=${start}>Запустить</button>
         <button type="button" class="secondary" disabled=${state !== "live"} onClick=${stop}>Остановить</button>
         <span class=${`state state-${state}`}>${{ idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state}</span>
         ${source === "agent" ? html`<span class="badge">звонок с Mac</span>` : null}
+        ${lost && state === "live" ? html`<span class="notice" role="status">Связь с сервером потеряна, переподключаюсь…</span>` : null}
         ${!demo ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится агент
           (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>` : null}
       </section>
@@ -197,7 +228,9 @@ export function LivePage({ demo }) {
           <section class="panel">
             <h3>Саммари</h3>
             ${summary ? html`<${SummaryView} summary=${summary} onJump=${jump} />`
-              : html`<p class="muted">${summarize ? "Появится, когда наберётся достаточно реплик." : "Выключено."}</p>`}
+              : html`<p class="muted">${!summarize ? "Выключено."
+                : state === "ended" ? "Сессия закончилась, саммари не получилось."
+                : "Появится, когда наберётся достаточно реплик."}</p>`}
             ${notices.map((n) => html`<p class=${`notice ${n.level}`}>${n.message}</p>`)}
           </section>
           <section class="panel">

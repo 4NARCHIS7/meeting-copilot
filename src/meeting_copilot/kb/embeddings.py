@@ -26,6 +26,8 @@ class Embedder(Protocol):
     name: str  # stored in the database; vectors from different models are never mixed
     dim: int
 
+    def load(self) -> None: ...  # fetch and open the model now, not on the first embed
+
     def embed_passages(self, texts: list[str]) -> np.ndarray: ...  # (n, dim) float32
 
     def embed_query(self, text: str) -> np.ndarray: ...  # (dim,) float32

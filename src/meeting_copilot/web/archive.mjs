@@ -16,7 +16,7 @@ export function ArchiveList({ demo }) {
   if (!meetings.length) return html`<${Empty}>Встреч пока нет.</${Empty}>`;
   return html`
     <section class="panel">
-      <table class="table">
+      <div class="table-wrap"><table class="table">
         <thead><tr><th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th></tr></thead>
         <tbody>${meetings.map((m) => html`
           <tr>
@@ -27,7 +27,7 @@ export function ArchiveList({ demo }) {
             <td>${m.segments}</td>
             <td>${m.has_summary ? "есть" : "—"}</td>
           </tr>`)}</tbody>
-      </table>
+      </table></div>
     </section>`;
 }
 
@@ -55,7 +55,9 @@ export function MeetingView({ id, at }) {
   }
 
   useEffect(() => {
-    if (data && at != null) setTimeout(() => jump(at), 50);
+    if (!data || at == null) return undefined;
+    const timer = setTimeout(() => jump(at), 50); // after the transcript is in the page
+    return () => clearTimeout(timer);
   }, [data, at]);
 
   async function run(label, action) {

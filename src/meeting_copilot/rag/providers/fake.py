@@ -41,8 +41,8 @@ class FakeLLM:
         wanted = set(stems(request.question))
         best: tuple[int, int, str] | None = None
         for source in request.sources:
-            for sentence in _SENTENCE.split(source.text):
-                sentence = _TIMESTAMP_PREFIX.sub("", sentence.strip())
+            for raw in _SENTENCE.split(source.text):
+                sentence = _TIMESTAMP_PREFIX.sub("", raw.strip())
                 score = len(wanted & set(stems(sentence)))
                 if sentence and (best is None or score > best[0]):
                     best = (score, source.number, sentence)

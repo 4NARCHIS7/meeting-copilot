@@ -8,6 +8,7 @@ import sqlite3
 import sys
 from contextlib import ExitStack, closing
 from pathlib import Path
+from typing import Any
 
 from meeting_copilot.audio import AudioDecodeError, load_tracks
 from meeting_copilot.config import (
@@ -216,7 +217,7 @@ def cmd_bench_tts(_settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _with_llm_overrides(settings: Settings, args: argparse.Namespace) -> Settings:
-    update = {}
+    update: dict[str, object] = {}
     if getattr(args, "provider", None):
         update["llm_provider"] = LLMProviderName(args.provider)
         update["llm_model"] = None  # a model name of one provider is meaningless for another
@@ -353,7 +354,7 @@ def cmd_seed_demo(settings: Settings, args: argparse.Namespace) -> int:
     return 1 if report.errors else 0
 
 
-def server_options(settings: Settings) -> dict[str, object]:
+def server_options(settings: Settings) -> dict[str, Any]:
     """uvicorn settings that depend on the mode."""
     if settings.mode is Mode.DEMO:
         # The public demo serves no WebSockets at all: the agent route is local-only, and

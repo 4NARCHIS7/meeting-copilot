@@ -8,7 +8,7 @@ import { CONFIG_STALE, getJSON } from "./api.mjs";
 import { ArchiveList, MeetingView } from "./archive.mjs";
 import { DocumentView, KnowledgePage } from "./kb.mjs";
 import { LivePage } from "./live.mjs";
-import { html } from "./ui.mjs";
+import { Empty, html } from "./ui.mjs";
 
 const TABS = [
   ["live", "Live"],
@@ -37,7 +37,11 @@ function useRoute() {
 function useConfig() {
   const [config, setConfig] = useState({ mode: "local", demo: null });
   useEffect(() => {
-    const load = () => getJSON("/api/config").then(setConfig).catch(() => {});
+    // Without /api/config the UI keeps its local-mode defaults; say why in the console.
+    const load = () =>
+      getJSON("/api/config")
+        .then(setConfig)
+        .catch((err) => console.warn("config not loaded:", err));
     load();
     addEventListener(CONFIG_STALE, load);
     return () => removeEventListener(CONFIG_STALE, load);
@@ -68,16 +72,35 @@ function DemoBanner({ demo }) {
     </div>`;
 }
 
+// A positive whole number from the address, or null: "#/archive/abc" is not a meeting.
+function idFrom(part) {
+  return /^[1-9]\d*$/.test(part || "") ? Number(part) : null;
+}
+
+function NotFound() {
+  return html`
+    <section class="panel">
+      <${Empty}>Такой страницы нет.</${Empty}>
+      <p><a href="#/live">На главную</a></p>
+    </section>`;
+}
+
 function Page({ route, config }) {
   const { tab, parts, params } = route;
-  if (tab === "archive" && parts[1]) {
-    const t = params.get("t");
-    return html`<${MeetingView} id=${Number(parts[1])} at=${t == null ? null : Number(t)} />`;
+  if (tab === "archive" && parts.length === 2) {
+    const id = idFrom(parts[1]);
+    if (id == null) return html`<${NotFound} />`;
+    const t = Number(params.get("t"));
+    return html`<${MeetingView} id=${id} at=${params.has("t") && Number.isFinite(t) ? t : null} />`;
   }
-  if (tab === "archive") return html`<${ArchiveList} demo=${config.demo} />`;
-  if (tab === "kb" && parts[1] === "doc" && parts[2]) return html`<${DocumentView} id=${Number(parts[2])} />`;
-  if (tab === "kb") return html`<${KnowledgePage} demo=${config.demo} />`;
-  return html`<${LivePage} demo=${config.demo} />`;
+  if (tab === "archive" && parts.length === 1) return html`<${ArchiveList} demo=${config.demo} />`;
+  if (tab === "kb" && parts[1] === "doc" && parts.length === 3) {
+    const id = idFrom(parts[2]);
+    return id == null ? html`<${NotFound} />` : html`<${DocumentView} id=${id} />`;
+  }
+  if (tab === "kb" && parts.length === 1) return html`<${KnowledgePage} demo=${config.demo} />`;
+  if (tab === "live" && parts.length <= 1) return html`<${LivePage} demo=${config.demo} />`;
+  return html`<${NotFound} />`;
 }
 
 function App() {
@@ -85,9 +108,10 @@ function App() {
   const config = useConfig();
   return html`
     <header class="top">
-      <span class="brand">Meeting Copilot</span>
-      <nav>${TABS.map(([id, label]) => html`
-        <a href=${`#/${id}`} class=${route.tab === id ? "active" : ""}>${label}</a>`)}</nav>
+      <h1 class="brand">Meeting Copilot</h1>
+      <nav aria-label="Разделы">${TABS.map(([id, label]) => html`
+        <a href=${`#/${id}`} class=${route.tab === id ? "active" : ""}
+          aria-current=${route.tab === id ? "page" : undefined}>${label}</a>`)}</nav>
       ${config.demo ? html`<span class="badge demo">демо</span>` : null}
     </header>
     ${config.demo ? html`<${DemoBanner} demo=${config.demo} />` : null}

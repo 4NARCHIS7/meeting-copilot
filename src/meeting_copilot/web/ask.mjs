@@ -2,7 +2,7 @@
 // Live text arrives as "delta" events and is shown greyed out (provisional); the final
 // "answer" event replaces it with the server-verified text and structured citations.
 
-import { useRef, useState } from "./vendor/preact-hooks.mjs";
+import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { configChanged, postStream } from "./api.mjs";
 import { ErrorBox, html, sourceHref } from "./ui.mjs";
 
@@ -51,6 +51,8 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
   const [error, setError] = useState(null);
   const [active, setActive] = useState(null);
   const abort = useRef(null);
+  // Leaving the page cancels an answer in flight: it would keep spending quota and budget.
+  useEffect(() => () => abort.current?.abort(), []);
 
   function submit(event) {
     event.preventDefault();
@@ -104,12 +106,17 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
     <section class="ask">
       <form onSubmit=${submit}>
         <textarea rows="2" maxlength="1000" placeholder=${placeholder || "Спросите базу знаний…"}
+          aria-label="Вопрос"
           value=${question} onInput=${(e) => setQuestion(e.currentTarget.value)}
-          onKeyDown=${(e) => { if (e.key === "Enter" && !e.shiftKey) submit(e); }}></textarea>
+          onKeyDown=${(e) => {
+            // Enter that confirms an IME composition is not a "send".
+            if (e.key === "Enter" && !e.shiftKey && !e.isComposing) submit(e);
+          }}></textarea>
         <button type="submit" disabled=${busy || !question.trim()}>${busy ? "Думаю…" : "Спросить"}</button>
       </form>
       <${Examples} examples=${examples} disabled=${busy} onPick=${pick} />
       <${ErrorBox} error=${error} />
+      <div aria-live="polite" aria-busy=${busy ? "true" : "false"}>
       ${busy && !answer && draft ? html`<p class="answer-text provisional">${draft}</p>` : null}
       ${busy && !answer && !draft ? html`<p class="muted">Ищу в базе…</p>` : null}
       ${answer && answer.refused ? html`
@@ -132,5 +139,6 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
           ${answer.usage.input_tokens}→${answer.usage.output_tokens} токенов ·
           ${answer.usage.cost_usd == null ? "цена неизвестна" : `$${answer.usage.cost_usd.toFixed(5)}`} ·
           первый токен ${answer.ttft_ms ?? "—"} мс</p>` : null}
+      </div>
     </section>`;
 }

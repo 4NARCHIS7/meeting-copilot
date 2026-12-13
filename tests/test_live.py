@@ -124,6 +124,33 @@ def test_summary_failure_becomes_a_notice_not_a_crash(db):
     assert len([e for e in session.events if e.type == "segment"]) == 13
 
 
+def test_a_replay_that_crashes_still_ends_and_frees_its_slot(db):
+    """A summarizer bug must not leave the session "live" forever: its stream would never
+    close and, in the demo, the visitor's address would stay out of slots."""
+
+    class Crashing:
+        def maybe_run(self, *, force=False):
+            return None
+
+        def finish(self, *, final=True, timeout=120.0):
+            raise RuntimeError("boom")
+
+    path, mid = db
+    hub = LiveHub(per_address=1)
+    session = start_replay(
+        hub,
+        path,
+        mid,
+        speed=60,
+        sleep=lambda s: None,
+        summarizer_factory=lambda s: Crashing(),
+        address="192.0.2.1",
+    )
+    wait_ended(session)
+    assert not session.running
+    hub.create("again", "replay", address="192.0.2.1")  # the slot is free again
+
+
 def test_context_window_is_recent_and_bounded():
     from meeting_copilot.audio import Channel
     from meeting_copilot.transcripts import StoredSegment

@@ -17,12 +17,13 @@ const AUDIO_TYPES = ".wav,.m4a,.mp3,.ogg,.opus,.flac,.aac,.webm";
 
 function DocumentUpload({ onDone, demo }) {
   const [results, setResults] = useState([]);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(null); // "файл i из n" while uploading
 
   async function handle(files) {
-    setBusy(true);
+    if (busy || !files.length) return; // one batch at a time: a second drop waits
     const out = [];
-    for (const file of files) {
+    for (const [i, file] of files.entries()) {
+      setBusy(files.length > 1 ? `Загружаю файл ${i + 1} из ${files.length}…` : "Загружаю…");
       const form = new FormData();
       form.append("file", file);
       try {
@@ -33,7 +34,7 @@ function DocumentUpload({ onDone, demo }) {
       }
     }
     setResults(out);
-    setBusy(false);
+    setBusy(null);
     onDone();
   }
 
@@ -42,11 +43,11 @@ function DocumentUpload({ onDone, demo }) {
       <label class="drop"
         onDragOver=${(e) => e.preventDefault()}
         onDrop=${(e) => { e.preventDefault(); handle([...e.dataTransfer.files]); }}>
-        <input type="file" multiple accept=${demo ? DOC_TYPES : LOCAL_DOC_TYPES}
+        <input type="file" multiple accept=${demo ? DOC_TYPES : LOCAL_DOC_TYPES} disabled=${Boolean(busy)}
           onChange=${(e) => { handle([...e.currentTarget.files]); e.currentTarget.value = ""; }} />
-        ${busy ? "Загружаю…" : demo
+        ${busy || (demo
           ? "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"
-          : "Перетащите .md / .txt / .pdf / .docx / .pptx / .xlsx / сканы или нажмите, чтобы выбрать"}
+          : "Перетащите .md / .txt / .pdf / .docx / .pptx / .xlsx / сканы или нажмите, чтобы выбрать")}
       </label>
       ${demo ? html`<p class="muted small">В демо: до ${demo.max_documents} файлов по ${demo.max_document_mb} МБ.
         Файлы попадают в вашу песочницу, их видите только вы, через ${demo.sandbox_ttl_hours} ч они удаляются.</p>` : null}
@@ -95,8 +96,9 @@ function AudioUpload() {
 
   return html`
     <form class="audio-form" onSubmit=${submit}>
-      <input type="file" name="audio" accept=${AUDIO_TYPES} required />
-      <input type="text" placeholder="Название встречи (необязательно)" maxlength="200"
+      <input type="file" name="audio" accept=${AUDIO_TYPES} required aria-label="Аудиофайл встречи" />
+      <input type="text" placeholder="Название (необязательно)" maxlength="200"
+        aria-label="Название встречи, необязательно"
         value=${title} onInput=${(e) => setTitle(e.currentTarget.value)} />
       <label class="check"><input type="checkbox" checked=${stereo}
         onChange=${(e) => setStereo(e.currentTarget.checked)} />
@@ -156,7 +158,13 @@ function FolderRow({ folder, onSync }) {
 function FoldersPanel() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
-  const load = () => getJSON("/api/folders").then(setData).catch(setError);
+  const load = () =>
+    getJSON("/api/folders")
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch(setError);
   useEffect(() => {
     load();
     const timer = setInterval(load, 4000); // passes run in the background
@@ -176,6 +184,7 @@ function FoldersPanel() {
   if (!data) return html`<${Spinner} />`;
   return html`
     <div>
+      <${ErrorBox} error=${error} />
       ${data.folders.length ? html`<ul class="folders">${data.folders.map((f) => html`
         <${FolderRow} key=${f.id} folder=${f} onSync=${sync} />`)}</ul>`
         : html`<${Empty}>Папок пока нет.</${Empty}>`}
@@ -188,17 +197,26 @@ function FoldersPanel() {
 export function KnowledgePage({ demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [removing, setRemoving] = useState(() => new Set()); // ids being deleted now
   const load = () => getJSON("/api/documents").then(setData).catch(setError);
   useEffect(() => { load(); }, []);
   const showAudio = !demo || demo.audio_upload; // the demo has no speech-to-text by default
 
   async function remove(doc) {
+    if (removing.has(doc.id)) return;
     if (!confirm(`Удалить «${doc.name}» из базы знаний?`)) return;
+    setRemoving((ids) => new Set(ids).add(doc.id));
     try {
       await send("DELETE", `/api/documents/${doc.id}`);
       load();
     } catch (exc) {
       setError(exc);
+    } finally {
+      setRemoving((ids) => {
+        const next = new Set(ids);
+        next.delete(doc.id);
+        return next;
+      });
     }
   }
 
@@ -214,8 +232,9 @@ export function KnowledgePage({ demo }) {
           <${DocumentUpload} onDone=${load} demo=${demo} />
           <${ErrorBox} error=${error} />
           ${!data ? html`<${Spinner} />` : data.documents.length ? html`
-            <table class="table">
-              <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th><th></th></tr></thead>
+            <div class="table-wrap"><table class="table">
+              <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th>
+                <th><span class="sr-only">Действия</span></th></tr></thead>
               <tbody>${data.documents.map((d) => html`
                 <tr>
                   <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a>
@@ -224,10 +243,11 @@ export function KnowledgePage({ demo }) {
                   <td>${d.chunks}</td>
                   <td>${formatDate(d.created_at)}</td>
                   <td>${d.in_folder ? html`<span class="muted small">из папки</span>` : d.editable
-                    ? html`<button type="button" class="danger small" onClick=${() => remove(d)}>Удалить</button>`
+                    ? html`<button type="button" class="danger small" disabled=${removing.has(d.id)}
+                        onClick=${() => remove(d)}>${removing.has(d.id) ? "Удаляю…" : "Удалить"}</button>`
                     : html`<span class="muted small">архив</span>`}</td>
                 </tr>`)}</tbody>
-            </table>` : html`<${Empty}>Документов пока нет.</${Empty}>`}
+            </table></div>` : html`<${Empty}>Документов пока нет.</${Empty}>`}
           ${data ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
             из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>` : null}
         </section>

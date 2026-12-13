@@ -152,7 +152,9 @@ class VectorIndex:
             rows = rows[np.isin(snap.workspaces, list(workspaces))]
         if not len(rows):
             return []
-        scores = snap.matrix[rows] @ query_vector.astype(np.float32)
+        # Score every row, then pick: indexing the matrix by rows first copies the matrix
+        # on each query (at 50k chunks ~8x slower); picking from the scores copies a vector.
+        scores = (snap.matrix @ query_vector.astype(np.float32))[rows]
         n = min(n, len(scores))
         best = np.argpartition(-scores, n - 1)[:n]
         best = best[np.argsort(-scores[best])]

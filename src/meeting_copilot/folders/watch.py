@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 TICK_S = 0.25
 RELOAD_FOLDERS_S = 5.0  # folders connected or disconnected from the CLI while we run
+RESTART_S = 5.0  # after an unexpected error (say, the database stayed locked): try again
 MAX_WAIT_S = 15.0  # events keep postponing a pass at most this long
 
 
@@ -132,31 +133,39 @@ class FolderWatcher:
     # -- the thread
 
     def _run(self) -> None:
-        try:
-            with closing(connect(self.db_path)) as conn:
-                self._reload(conn)
-                with self._lock:  # catch-up: what changed while nothing was running
-                    for fid in self._roots:
-                        self._due.setdefault(fid, time.monotonic())
-                reloaded = time.monotonic()
-                while not self._stop.is_set():
-                    if time.monotonic() - reloaded > RELOAD_FOLDERS_S:
-                        self._reload(conn)
-                        reloaded = time.monotonic()
-                    fid = self._next_due()
-                    if fid is None:
-                        self._wake.wait(TICK_S)
-                        self._wake.clear()
-                        continue
-                    if fid == -1:  # "every folder", asked before they were known
-                        self._reload(conn)
-                        with self._lock:
-                            for other in self._roots:
-                                self._due.setdefault(other, time.monotonic())
-                        continue
-                    self._sync(conn, fid)
-        except Exception:  # pragma: no cover - logged, the server keeps running
-            log.exception("folder watcher stopped")
+        # The thread must outlive any one failure: if it died, "sync now" and the periodic
+        # passes would stop silently until the server restarts, while start() still saw
+        # a thread and would not replace it.
+        while not self._stop.is_set():
+            try:
+                self._loop()
+            except Exception:
+                log.exception("folder watcher failed; starting again in %.0f s", RESTART_S)
+                self._stop.wait(RESTART_S)
+
+    def _loop(self) -> None:
+        with closing(connect(self.db_path)) as conn:
+            self._reload(conn)
+            with self._lock:  # catch-up: what changed while nothing was running
+                for fid in self._roots:
+                    self._due.setdefault(fid, time.monotonic())
+            reloaded = time.monotonic()
+            while not self._stop.is_set():
+                if time.monotonic() - reloaded > RELOAD_FOLDERS_S:
+                    self._reload(conn)
+                    reloaded = time.monotonic()
+                fid = self._next_due()
+                if fid is None:
+                    self._wake.wait(TICK_S)
+                    self._wake.clear()
+                    continue
+                if fid == -1:  # "every folder", asked before they were known
+                    self._reload(conn)
+                    with self._lock:
+                        for other in self._roots:
+                            self._due.setdefault(other, time.monotonic())
+                    continue
+                self._sync(conn, fid)
 
     def _next_due(self) -> int | None:
         now = time.monotonic()

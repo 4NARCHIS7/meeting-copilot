@@ -21,6 +21,7 @@
 }
 
 * { box-sizing: border-box; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body { margin: 0; line-height: 1.45; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -33,7 +34,7 @@ h4 { margin: 12px 0 4px; font-size: 0.85rem; text-transform: uppercase; letter-s
   display: flex; align-items: center; gap: 24px; padding: 10px 24px; flex-wrap: wrap;
   background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1;
 }
-.brand { font-weight: 700; }
+.brand { font-weight: 700; font-size: 1rem; margin: 0; }
 nav { display: flex; gap: 4px; }
 nav a { padding: 6px 12px; border-radius: 8px; color: var(--text); }
 nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -70,11 +71,11 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .state { font-size: 0.85rem; padding: 4px 10px; border-radius: 999px; background: var(--bg); }
 .state-live { background: #e7f6ee; color: var(--ok); }
-.badge { font-size: 0.85rem; padding: 4px 10px; border-radius: 999px; background: var(--bg); color: var(--muted); }
+.badge { font-size: 0.75rem; padding: 1px 6px; border-radius: 6px; margin-left: 6px; background: var(--bg); color: var(--muted); }
 
 .live-grid, .meeting-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 16px; align-items: start; }
 .kb-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 16px; align-items: start; }
-@media (max-width: 900px) { .live-grid, .meeting-grid, .kb-grid { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .live-grid, .meeting-grid, .kb-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .segments { list-style: none; margin: 0; padding: 0; max-height: 65vh; overflow-y: auto; }
 .segment { display: grid; grid-template-columns: 52px auto 1fr; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
@@ -86,6 +87,11 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .speaker-them { color: var(--them); }
 .speaker-mixed { color: var(--mixed); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Phones: time and speaker on one line, the text under them at full width. */
+@media (max-width: 600px) {
+  .segment { grid-template-columns: auto 1fr; }
+  .segment .text { grid-column: 1 / -1; }
+}
 
 .summary .items { margin: 0; padding-left: 18px; }
 .summary .items li { margin: 3px 0; }
@@ -103,10 +109,10 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .cite.active { border-color: var(--accent); background: var(--accent-soft); }
 .cite-num { font-weight: 700; margin-right: 6px; }
 .cite-title { font-weight: 600; }
-.badge { font-size: 0.75rem; padding: 1px 6px; border-radius: 6px; margin-left: 6px; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .warnings { margin: 8px 0; padding-left: 18px; color: var(--warn); font-size: 0.85rem; }
 
+.table-wrap { overflow-x: auto; position: relative; } /* wide tables scroll inside the panel on phones */
 .table { width: 100%; border-collapse: collapse; }
 .table th, .table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .table th { color: var(--muted); font-weight: 600; font-size: 0.82rem; }
@@ -114,10 +120,15 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .meeting-head .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .drop {
   display: block; border: 2px dashed var(--line); border-radius: var(--radius); padding: 18px; text-align: center;
-  color: var(--muted); cursor: pointer; margin-bottom: 10px;
+  color: var(--muted); cursor: pointer; margin-bottom: 10px; position: relative;
 }
-.drop:hover { border-color: var(--accent); }
-.drop input { display: none; }
+.drop:hover, .drop:focus-within { border-color: var(--accent); }
+.drop:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Hidden from sight, not from the keyboard or a screen reader (display:none would be). */
+.drop input, .sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
 .results { list-style: none; padding: 0; margin: 0 0 10px; font-size: 0.85rem; }
 .results li.error { padding: 4px 8px; }
 .audio-form { display: flex; flex-direction: column; gap: 10px; }

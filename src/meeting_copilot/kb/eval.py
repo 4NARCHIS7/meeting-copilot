@@ -166,6 +166,9 @@ def run_eval(corpus: Path, embedder: Embedder, *, glossary: Glossary | None = No
 
     for q in questions:
         ranks: dict[str, int | None] = {}
+        top_citation: str | None = None
+        top_cosine: float | None = None
+        fts_matches = 0
         for mode in Mode:
             hits = search(conn, embedder, q.text, k=TOP_K, mode=mode, index=index)
             ranks[mode.value] = first_relevant_rank(hits, q)
@@ -181,15 +184,15 @@ def run_eval(corpus: Path, embedder: Embedder, *, glossary: Glossary | None = No
 
     with_answer = [r for r in report.questions if r.type != "unanswerable"]
     for mode in Mode:
-        ranks = [r.rank[mode.value] for r in with_answer]
-        n = len(ranks) or 1
+        mode_ranks = [r.rank[mode.value] for r in with_answer]
+        n = len(mode_ranks) or 1
         report.metrics.append(
             ModeMetrics(
                 mode=mode.value,
-                recall_at_1=round(sum(1 for x in ranks if x and x <= 1) / n, 3),
-                recall_at_5=round(sum(1 for x in ranks if x and x <= 5) / n, 3),
-                recall_at_10=round(sum(1 for x in ranks if x and x <= 10) / n, 3),
-                mrr=round(sum(1 / x for x in ranks if x) / n, 3),
+                recall_at_1=round(sum(1 for x in mode_ranks if x and x <= 1) / n, 3),
+                recall_at_5=round(sum(1 for x in mode_ranks if x and x <= 5) / n, 3),
+                recall_at_10=round(sum(1 for x in mode_ranks if x and x <= 10) / n, 3),
+                mrr=round(sum(1 / x for x in mode_ranks if x) / n, 3),
             )
         )
 
