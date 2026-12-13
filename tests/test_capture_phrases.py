@@ -42,13 +42,23 @@ def finals(phrases: list[PhraseAudio]) -> list[PhraseAudio]:
 
 def test_a_phrase_is_cut_with_padding_on_both_sides():
     out = cut(cat(wins(10), wins(30, 0.9), wins(30)))
-    assert len(out) == 1
-    (p,) = out
+    assert len(out) == 2
+    settled, p = out
     assert (p.key, p.final) == (0, True)
     assert p.start == 4 * W  # 6 windows of padding before the speech at window 10
     assert p.speech_end == 40 * W
     assert len(p.samples) == (46 - 4) * W  # and 6 after it
     assert p.t_start == pytest.approx(4 * W / SR)
+    # 6 windows into the silence the final's audio was all there: handed out as a draft.
+    assert (settled.key, settled.final, settled.settled) == (0, False, True)
+    assert settled.start == p.start and np.array_equal(settled.samples, p.samples)
+
+
+def test_no_draft_is_handed_out_during_a_silence_but_the_settled_one():
+    # Speech in windows 10-63: the phrase (from window 4) is 62 windows long at window 65,
+    # in its silence. A draft there would hold the engine just before the final.
+    out = cut(cat(wins(10), wins(54, 0.9), wins(30)))
+    assert [(p.final, p.settled) for p in out] == [(False, True), (True, False)]
 
 
 def test_a_phrase_ends_after_enough_silence_not_at_the_first_pause():
@@ -74,7 +84,8 @@ def test_short_bursts_are_dropped():
 def test_drafts_grow_and_share_the_key_of_their_final():
     out = cut(cat(wins(10), wins(200, 0.9), wins(30)))
     drafts, (final,) = [p for p in out if not p.final], finals(out)
-    assert len(drafts) == 3 and all(d.key == final.key == 0 for d in drafts)
+    assert len(drafts) == 4 and all(d.key == final.key == 0 for d in drafts)
+    assert [d.settled for d in drafts] == [False, False, False, True]
     sizes = [len(d.samples) for d in drafts]
     assert sizes == sorted(sizes) and sizes[0] == 62 * W
     for d in drafts:  # a draft is the beginning of the same audio

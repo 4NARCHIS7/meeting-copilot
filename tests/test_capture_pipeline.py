@@ -266,15 +266,42 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     capture.finish()
     assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
     assert capture.stats.summary() == {
-        "drafts": 0,
+        "drafts": 1,  # the settled draft: the final took its text
         "finals": 1,
         "echoes_dropped": 0,
         "failures": 0,
+        "finals_ready_early": 1,
         "latency_p50_s": 3.8,
         "latency_p95_s": 3.8,
         "latency_max_s": 3.8,
     }
     assert finals_seen == [1]
+
+
+def test_a_settled_draft_gives_its_final_the_text_without_a_second_pass():
+    engine = LevelSTT({0.3: "привет"})
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, cat(wins(10), wins(30, 0.3), wins(6)))  # speech + its padding
+    wait_for(lambda: segment_events(session))  # transcribed while the silence goes on
+    capture.feed(Channel.ME, wins(30))  # the end of the phrase is confirmed
+    capture.finish()
+    assert len(engine.calls) == 1
+    assert segment_events(session) == [(1, False, "me", "привет"), (1, True, "me", "привет")]
+    assert capture.stats.summary()["finals_ready_early"] == 1
+
+
+def test_speech_after_a_settled_draft_makes_the_final_transcribe_again():
+    gate = threading.Event()
+    engine = LevelSTT({0.3: "раз"}, gate=gate)
+    session, capture = make_capture(engine, channels=[Channel.ME])
+    capture.feed(Channel.ME, cat(wins(10), wins(30, 0.3), wins(8)))
+    wait_for(lambda: len(engine.calls) == 1)  # the settled draft, held at the gate
+    capture.feed(Channel.ME, cat(wins(20, 0.3), wins(30)))  # the person went on
+    gate.set()
+    capture.finish()
+    assert len(engine.calls) == 2  # the first settled draft, then the longer final
+    assert capture.stats.ready_early == 0
+    assert segment_events(session)[-1] == (1, True, "me", "раз")
 
 
 def test_only_text_leaves_the_pipeline():

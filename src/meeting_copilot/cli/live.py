@@ -78,6 +78,8 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
         f"Phrases: {stats['finals']} final, {stats['drafts']} drafts,"
         f" {stats['echoes_dropped']} echoes dropped, {stats['failures']} failed"
     )
+    if stats.get("finals_ready_early") is not None:  # an older server does not report it
+        print(f"Finals transcribed during the pause before them: {stats['finals_ready_early']}")
     if stats["latency_p50_s"] is not None:
         print(
             f"Latency from end of speech to final text: p50 {stats['latency_p50_s']:.2f} s,"
