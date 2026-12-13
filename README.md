@@ -257,7 +257,8 @@ src/meeting_copilot/
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
   web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)
-  cli.py           `mc` command
+  cli/             `mc` command, one module per group: kb, bench, answers, folders,
+                   serve, live
 bench/
   texts/           reference texts to read aloud
   glossary.toml    project terms and their known misspellings
