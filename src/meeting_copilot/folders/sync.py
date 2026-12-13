@@ -31,11 +31,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from meeting_copilot.extract import ExtractError, kind_of, ocr
-from meeting_copilot.extract.reader import OcrCache, ReadResult, hash_fd, read_file
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.folders import Folder, get_folder
 from meeting_copilot.folders.scan import Scan, Seen, open_beneath, open_root, scan_folder
 from meeting_copilot.kb.embeddings import Embedder
+from meeting_copilot.kb.reader import OcrCache, ReadResult, hash_fd, read_file
 from meeting_copilot.kb.store import MAX_NAME_CHARS, save_folder_document
 from meeting_copilot.workspace import SHARED
 

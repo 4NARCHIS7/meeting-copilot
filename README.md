@@ -227,12 +227,12 @@ src/meeting_copilot/
     embeddings.py    multilingual-e5-small on ONNX Runtime (CPU), fake embedder for tests
     store.py         ingest_document, import_transcript, reindex_meeting, reindex_all
     search.py        full-text + vector search, RRF fusion, citations
+    reader.py        file -> parts -> chunks, OCR through its cache
     eval.py          recall@k / MRR / latency on bench/kb
   extract/         untrusted files to text: Office parsers with zip/XML limits, PDF
                    scanned-page detection, Vision OCR, the restricted worker process
     ooxml.py         Word / PowerPoint / Excel (what a reader sees: hidden parts left out)
     worker.py        the parsing process: file descriptors in, text out, CPU/time limits
-    reader.py        file -> parts -> chunks, OCR through its cache
   folders/         connected folders
     scan.py          the walk: no symlinks, hidden or system entries, same inode on open
     sync.py          one pass: unchanged / new / edited / renamed / removed, never on doubt
@@ -247,8 +247,9 @@ src/meeting_copilot/
     summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag;
                    Office / scan generators and the folder indexing benchmark
-  api.py           FastAPI: UI, meetings, documents, audio jobs, summaries, ask (SSE),
-                   live sessions (SSE); loopback/Origin/CSRF guard and security headers
+  api/             FastAPI, one module per part: meetings (summaries, audio jobs),
+                   documents, folders, ask (SSE), live sessions (SSE), the Mac agent's
+                   WebSocket; app.py: loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
   capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live Whisper
                    with drafts and echo suppression, the WebSocket protocol, `mc live-feed`
@@ -256,7 +257,8 @@ src/meeting_copilot/
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
   web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)
-  cli.py           `mc` command
+  cli/             `mc` command, one module per group: kb, bench, answers, folders,
+                   serve, live
 bench/
   texts/           reference texts to read aloud
   glossary.toml    project terms and their known misspellings

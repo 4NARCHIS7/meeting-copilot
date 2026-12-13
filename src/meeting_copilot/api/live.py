@@ -1,0 +1,124 @@
+"""Live sessions: replay of a stored meeting, stop, and the session's event stream."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from meeting_copilot.api.context import LIVE_PER_IP, AppContext, sse
+from meeting_copilot.demo import cache
+from meeting_copilot.live import (
+    LiveError,
+    LiveSession,
+    RollingSummarizer,
+    Summarizer,
+    start_replay,
+)
+from meeting_copilot.workspace import SHARED
+
+KEEPALIVE_S = 15.0
+
+
+class ReplayBody(BaseModel):
+    meeting_id: int = Field(ge=1)
+    speed: float = Field(default=10.0, ge=0.5, le=60.0)
+    summarize: bool = True
+
+
+def routes(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+    settings, demo, models, hub, db = ctx.settings, ctx.demo, ctx.models, ctx.hub, ctx.db
+    scope_of, owned_row, client_ip = ctx.scope_of, ctx.owned_row, ctx.client_ip
+    own_session, open_stream, stream_response = (
+        ctx.own_session,
+        ctx.open_stream,
+        ctx.stream_response,
+    )
+    replay_sleep = ctx.replay_sleep
+
+    @router.get("/api/live")
+    def list_live(request: Request) -> dict[str, Any]:
+        owner = scope_of(request).own if demo else None
+        return {"sessions": [s.info() for s in hub.list(owner)]}
+
+    @router.post("/api/live/replay")
+    def replay(body: ReplayBody, request: Request) -> dict[str, Any]:
+        scope = scope_of(request)
+        with db() as conn:
+            meeting = owned_row(conn, "meetings", body.meeting_id, scope, "Встреча")
+            # The demo archive replays with the summaries `mc seed-demo` stored: no model call.
+            checkpoints = (
+                cache.replay_summaries(conn, body.meeting_id)
+                if demo and meeting["workspace"] == SHARED
+                else None
+            )
+
+        def summarizer(session: LiveSession) -> Summarizer:
+            if checkpoints is not None:
+                return cache.CachedSummarizer(session, checkpoints)
+            return RollingSummarizer(session, settings.db_path, models.llm, settings)
+
+        try:
+            session = start_replay(
+                hub,
+                settings.db_path,
+                body.meeting_id,
+                speed=body.speed,
+                summarizer_factory=summarizer if body.summarize else None,
+                owner=scope.own,
+                workspace=meeting["workspace"],
+                address=client_ip(request) if demo else None,
+                sleep=replay_sleep,
+            )
+        except KeyError:
+            raise HTTPException(404, "Встреча не найдена") from None
+        except LiveError as exc:
+            if exc.per_address:
+                raise HTTPException(
+                    429,
+                    f"С вашего адреса уже идут {LIVE_PER_IP} воспроизведения:"
+                    " остановите одно из них",
+                ) from None
+            raise HTTPException(
+                503, "Сервер занят другими live-сессиями, попробуйте через минуту"
+            ) from None
+        return {"session": session.info()}
+
+    @router.post("/api/live/{session_id}/stop")
+    def stop_live(session_id: str, request: Request) -> dict[str, Any]:
+        session = own_session(request, session_id)
+        session.stop()
+        return {"session": session.info()}
+
+    @router.get("/api/live/{session_id}/events")
+    def live_events(session_id: str, request: Request, after: int = 0) -> Response:
+        session = own_session(request, session_id)
+        last = request.headers.get("last-event-id", "")
+        cursor = int(last) if last.isdigit() else max(0, after)
+        if session.state == "ended" and cursor >= len(session.events):
+            return Response(status_code=204)  # tells EventSource not to reconnect
+        stream_key = open_stream(request)
+
+        def events() -> Iterator[str]:
+            nonlocal cursor
+            yield "retry: 3000\n\n"
+            while True:
+                batch = session.events_after(cursor, timeout=KEEPALIVE_S)
+                if not batch:
+                    if session.state == "ended":
+                        return
+                    yield ": keep-alive\n\n"
+                    continue
+                for event in batch:
+                    yield sse(event.type, event.data, event.id)
+                    cursor = event.id
+                if session.state == "ended" and cursor >= len(session.events):
+                    return
+
+        return stream_response(events(), stream_key)
+
+    return router

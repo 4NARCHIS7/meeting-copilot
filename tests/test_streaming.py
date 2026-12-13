@@ -10,8 +10,8 @@ import time
 import anyio
 import pytest
 
-import meeting_copilot.api as api_module
 from meeting_copilot.api import create_app
+from meeting_copilot.api import live as live_routes
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.demo.sandbox import COOKIE, new_visitor_id, sign_visitor
@@ -124,7 +124,7 @@ def test_a_dropped_answer_closes_the_model_stream_at_once(isolated_env, no_gc):
 
 
 def test_a_dropped_live_stream_gives_its_demo_slot_back(isolated_env, no_gc, monkeypatch):
-    monkeypatch.setattr(api_module, "KEEPALIVE_S", 0.05)
+    monkeypatch.setattr(live_routes, "KEEPALIVE_S", 0.05)
     settings = load_settings(mode="demo", demo_secret=SECRET, llm_provider="fake")
     app = create_app(settings, embedder=FakeEmbedder(), llm=FakeLLM())
     visitor = new_visitor_id()

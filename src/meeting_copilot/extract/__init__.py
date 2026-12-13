@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import PurePath
 from typing import Any
 
+MAX_DOCUMENT_CHARS = 2_000_000  # text kept per document, whatever its kind
+
 # Kinds read in the main process (plain text), and kinds parsed in the worker.
 TEXT_KINDS = frozenset({"md", "txt"})
 BINARY_KINDS = frozenset({"pdf", "docx", "pptx", "xlsx", "image"})
@@ -80,13 +82,31 @@ class ExtractError(Exception):
         self.code = code
 
 
+def decode_text(data: bytes, max_chars: int = MAX_DOCUMENT_CHARS) -> str:
+    """The text of a plain-text file (UTF-8, or cp1251 from older Russian Windows files).
+    ExtractError("unsupported") for a binary file or one over ``max_chars``."""
+    if b"\x00" in data:
+        raise ExtractError("unsupported", "looks like a binary file, not text")
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:  # pragma: no cover - cp1251 decodes any byte sequence
+        raise ExtractError("unsupported", "unknown text encoding")
+    if len(text) > max_chars:
+        raise ExtractError("unsupported", f"more than {max_chars:,} characters")
+    return text
+
+
 @dataclass(frozen=True)
 class Limits:
     """How much of one file the parsers may read. Defaults suit documents a person writes;
     anything larger is far more likely an accident or an attack than a meeting note."""
 
     max_bytes: int = 50 * 2**20  # the file itself
-    max_chars: int = 2_000_000  # text kept per document (as ``kb.store``)
+    max_chars: int = MAX_DOCUMENT_CHARS  # text kept per document
     max_pdf_pages: int = 300
     max_slides: int = 1_000
     max_cells: int = 300_000  # non-empty spreadsheet cells, all sheets together
