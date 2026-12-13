@@ -17,9 +17,14 @@ import hashlib
 import threading
 from typing import Any, Protocol
 
+import httpx2
 import numpy as np
 
 from meeting_copilot.kb.text import stems
+
+
+class EmbeddingModelError(RuntimeError):
+    """The embedding model cannot be loaded, usually because its download failed."""
 
 
 class Embedder(Protocol):
@@ -75,8 +80,16 @@ class E5OnnxEmbedder:
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        model_path = hf_hub_download(self.repo, E5_MODEL_FILE, revision=self.revision)
-        tokenizer_path = hf_hub_download(self.repo, E5_TOKENIZER_FILE, revision=self.revision)
+        try:
+            model_path = hf_hub_download(self.repo, E5_MODEL_FILE, revision=self.revision)
+            tokenizer_path = hf_hub_download(self.repo, E5_TOKENIZER_FILE, revision=self.revision)
+        except (httpx2.HTTPError, OSError) as exc:
+            raise EmbeddingModelError(
+                f"cannot get the search model {self.repo} from Hugging Face:"
+                f" {type(exc).__name__}. It is downloaded once (about 470 MB) and then cached;"
+                " check the network connection, or set MC_EMBEDDING_MODEL=fake to try the"
+                " rest of the app."
+            ) from exc
         tokenizer = Tokenizer.from_file(tokenizer_path)
         tokenizer.enable_truncation(max_length=self.max_tokens)
         pad_id = tokenizer.token_to_id("<pad>")

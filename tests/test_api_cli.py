@@ -1,5 +1,7 @@
 import socket
+import sys
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -46,6 +48,31 @@ def test_cli_reports_bad_audio(monkeypatch, isolated_env, capsys):
     bad.write_bytes(b"nope")
     assert main(["transcribe", str(bad)]) == 1
     assert "cannot decode" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("engine", ["whisper-mlx", "nemotron-mlx"])
+def test_cli_explains_that_mlx_engines_need_apple_silicon(monkeypatch, mono_wav, capsys, engine):
+    for name in ("mlx", "mlx.core", "mlx_whisper", "mlx_audio", "mlx_audio.stt"):
+        monkeypatch.setitem(sys.modules, name, None)  # as on Linux: the import fails
+    monkeypatch.setenv("MC_STT_ENGINE", engine)
+    assert main(["transcribe", str(mono_wav), "--no-save"]) == 1
+    err = capsys.readouterr().err
+    assert f"Error: {engine} runs only on Apple Silicon" in err
+    assert "MC_STT_ENGINE=fake" in err
+
+
+def test_cli_explains_a_failed_search_model_download(monkeypatch, isolated_env, capsys):
+    import huggingface_hub
+
+    def offline(*args, **kwargs):
+        raise httpx2.ConnectError("403 Forbidden")
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", offline)
+    monkeypatch.setenv("MC_EMBEDDING_MODEL", "e5-small")
+    assert main(["search", "релиз"]) == 1
+    err = capsys.readouterr().err
+    assert "Error: cannot get the search model intfloat/multilingual-e5-small" in err
+    assert "ConnectError" in err and "MC_EMBEDDING_MODEL=fake" in err
 
 
 @pytest.mark.filterwarnings("ignore:A test tried to use socket")

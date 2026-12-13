@@ -1,11 +1,15 @@
+import sys
 import threading
 import time
+import types
 
+import httpx2
 import numpy as np
 import pytest
 
 from meeting_copilot.audio import SAMPLE_RATE
 from meeting_copilot.stt import SerialSTT, STTEngine, create_engine, is_hallucination
+from meeting_copilot.stt.base import EngineUnavailableError
 from meeting_copilot.stt.fake import FakeSTT
 
 
@@ -75,6 +79,47 @@ def test_whisper_segments_use_word_times_and_drop_hallucinations():
     assert seen["initial_prompt"] == "Термины: Jira."
     assert seen["word_timestamps"] is True
     assert seen["condition_on_previous_text"] is False
+
+
+def _stub_modules(monkeypatch, **modules):
+    """Stand-ins for the Apple Silicon packages, so the load path runs on any machine."""
+    for name, attrs in modules.items():
+        module = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(module, key, value)
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+def _offline(*args, **kwargs):
+    raise httpx2.ConnectError("403 Forbidden")
+
+
+def test_whisper_explains_a_failed_weights_download(monkeypatch):
+    from meeting_copilot.stt.whisper_mlx import WhisperMLX
+
+    holder = type("ModelHolder", (), {"get_model": staticmethod(_offline)})
+    _stub_modules(
+        monkeypatch,
+        **{
+            "mlx": {},
+            "mlx.core": {"float16": "float16"},
+            "mlx_whisper": {"transcribe": _offline},
+            "mlx_whisper.transcribe": {"ModelHolder": holder},
+        },
+    )
+    with pytest.raises(EngineUnavailableError, match=r"whisper-mlx weights .* ConnectError"):
+        WhisperMLX().load()
+
+
+def test_nemotron_explains_a_failed_weights_download(monkeypatch):
+    from meeting_copilot.stt.nemotron_mlx import NemotronMLX
+
+    def missing(repo):
+        raise OSError(f"{repo} is not in the cache")
+
+    _stub_modules(monkeypatch, **{"mlx_audio": {}, "mlx_audio.stt": {"load": missing}})
+    with pytest.raises(EngineUnavailableError, match=r"nemotron-mlx weights .* OSError"):
+        NemotronMLX().load()
 
 
 def test_serial_stt_lets_one_thread_at_a_time_into_the_engine():

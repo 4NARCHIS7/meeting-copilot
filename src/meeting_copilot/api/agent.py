@@ -38,6 +38,7 @@ from meeting_copilot.capture.protocol import (
 from meeting_copilot.capture.server import AgentCall
 from meeting_copilot.capture.vad import VADError
 from meeting_copilot.live import LiveError
+from meeting_copilot.stt.base import EngineUnavailableError
 
 log = logging.getLogger("meeting_copilot.api")
 
@@ -98,7 +99,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
             vad_model = await anyio.to_thread.run_sync(models.vad)
             engine = await anyio.to_thread.run_sync(models.stt)
             await anyio.to_thread.run_sync(engine.load)
-        except VADError as exc:
+        except (VADError, EngineUnavailableError) as exc:  # says what to fix; no traceback
             return str(exc)
         except Exception:
             log.exception("agent: loading the models failed")

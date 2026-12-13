@@ -10,6 +10,24 @@ from dataclasses import dataclass
 import numpy as np
 
 
+class EngineUnavailableError(RuntimeError):
+    """The engine cannot run here: its packages are missing or its weights cannot be fetched."""
+
+
+def mlx_missing(engine: str) -> EngineUnavailableError:
+    return EngineUnavailableError(
+        f"{engine} runs only on Apple Silicon, with the MLX extra installed"
+        " (uv sync --extra mlx). Elsewhere set MC_STT_ENGINE=fake to try the rest of the app."
+    )
+
+
+def weights_unavailable(engine: str, repo: str, exc: Exception) -> EngineUnavailableError:
+    return EngineUnavailableError(
+        f"cannot get the {engine} weights ({repo}) from Hugging Face: {type(exc).__name__}."
+        " They are downloaded once and then cached; check the network connection."
+    )
+
+
 @dataclass(frozen=True)
 class Segment:
     start: float  # seconds from the start of the track
