@@ -94,13 +94,13 @@ def create_app(
     async def guard(request: Request, call_next):
         host = request.headers.get("host", "")
         if settings.mode is Mode.LOCAL and host_name(host) not in LOOPBACK_HOSTS:
-            return JSONResponse({"detail": "Unexpected Host header"}, status_code=403)
+            return JSONResponse({"detail": "Неожиданный заголовок Host"}, status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc.lower() != host.lower():
-                return JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
+                return JSONResponse({"detail": "Запрос с другого сайта отклонён"}, status_code=403)
             if request.headers.get(CLIENT_HEADER) != "web":
-                return JSONResponse({"detail": f"Missing {CLIENT_HEADER} header"}, status_code=403)
+                return JSONResponse({"detail": f"Нет заголовка {CLIENT_HEADER}"}, status_code=403)
             if demo and not rate.allow(ctx.client_ip(request)):
                 return JSONResponse(
                     {"detail": "Слишком много запросов, подождите минуту"},

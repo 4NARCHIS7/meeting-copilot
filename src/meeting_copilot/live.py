@@ -30,6 +30,7 @@ from meeting_copilot.db import connect, read_snapshot
 from meeting_copilot.rag.llm import LLMError, LLMProvider
 from meeting_copilot.rag.summary import MeetingSummary, SummaryBudgetError, summarize_segments
 from meeting_copilot.transcripts import CHANNEL_LABELS, StoredSegment, load_segments
+from meeting_copilot.ui_text import user_message
 from meeting_copilot.workspace import SHARED
 
 log = logging.getLogger("meeting_copilot.live")
@@ -336,10 +337,9 @@ class RollingSummarizer:
                 self.words_at_last = words
                 self.session.summary = summary
                 self.session.publish("summary", summary_payload(summary))
-        except SummaryBudgetError as exc:
-            self.session.publish("notice", {"level": "warning", "message": str(exc)})
-        except LLMError as exc:
-            self.session.publish("notice", {"level": "warning", "message": f"Саммари: {exc}"})
+        except (SummaryBudgetError, LLMError) as exc:
+            message = f"Саммари не обновилось: {user_message(exc)}"
+            self.session.publish("notice", {"level": "warning", "message": message})
         except Exception:  # a summary failure must never kill the live transcript
             log.exception("rolling summary failed")
             self.session.publish("notice", {"level": "warning", "message": "Саммари не обновилось"})

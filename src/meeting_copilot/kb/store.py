@@ -68,11 +68,23 @@ class EmbeddingMismatchError(KnowledgeBaseError):
 
 
 class DocumentError(KnowledgeBaseError):
-    pass
+    """A file that cannot be added; the message reads "<name>: <why>".
+
+    ``code`` says why, so the web UI can word it (``ui_text``): an ``ExtractError`` code
+    (unsupported, too_large, encrypted, damaged, timeout, crashed, no_ocr) or one of
+    no_text, no_timestamps, not_a_file, quota.
+    """
+
+    def __init__(self, name: str, why: str, *, code: str) -> None:
+        super().__init__(f"{name}: {why}")
+        self.name, self.code = name, code
 
 
 class QuotaError(DocumentError):
     """The document would exceed the workspace's limit (demo sandboxes)."""
+
+    def __init__(self, name: str, why: str) -> None:
+        super().__init__(name, why, code="quota")
 
 
 # ------------------------------------------------------------------------ model guard
@@ -270,12 +282,14 @@ def import_transcript(
     from meeting_copilot.transcripts import parse_transcript, save_meeting
 
     if path.stat().st_size > max_bytes:
-        raise DocumentError(f"{_safe_name(path)}: larger than {max_bytes / 2**20:.0f} MB")
+        raise DocumentError(
+            _safe_name(path), f"larger than {max_bytes / 2**20:.0f} MB", code="too_large"
+        )
     parsed = parse_transcript(
         _decode_text(path.read_bytes(), _safe_name(path)), default_title=path.stem
     )
     if not parsed.segments:
-        raise DocumentError(f"{_safe_name(path)}: no timestamped lines found")
+        raise DocumentError(_safe_name(path), "no timestamped lines found", code="no_timestamps")
     segments = parsed.segments
     if glossary is not None:
         segments = [
@@ -320,7 +334,7 @@ def _decode_text(data: bytes, name: str) -> str:
     try:
         return decode_text(data, MAX_DOCUMENT_CHARS)
     except ExtractError as exc:
-        raise DocumentError(f"{name}: {exc}") from None
+        raise DocumentError(name, str(exc), code=exc.code) from None
 
 
 def _pdf_pages(data: bytes, name: str) -> list[str]:
@@ -340,7 +354,7 @@ def _pdf_pages(data: bytes, name: str) -> list[str]:
         else:
             cause = exc.__cause__.__class__.__name__ if exc.__cause__ else "error"
             message = f"cannot read PDF ({cause})"
-        raise DocumentError(f"{name}: {message}") from exc
+        raise DocumentError(name, message, code=exc.code) from exc
     return pages
 
 
@@ -390,17 +404,23 @@ def prepare_document(
     kind = SUPPORTED_SUFFIXES.get(Path(name).suffix.lower())
     if kind is None:
         raise DocumentError(
-            f"{name}: unsupported type; use {', '.join(sorted(SUPPORTED_SUFFIXES))}"
+            name,
+            f"unsupported type; use {', '.join(sorted(SUPPORTED_SUFFIXES))}",
+            code="unsupported",
         )
     size = path.stat().st_size
     if size > max_bytes:  # checked before reading anything into memory
         raise DocumentError(
-            f"{name}: {size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB"
+            name,
+            f"{size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB",
+            code="too_large",
         )
     data = path.read_bytes()
     chunks, pages = chunk_document(data, name, kind)
     if not chunks:
-        raise DocumentError(f"{name}: no text found (a scanned PDF needs OCR, not supported)")
+        raise DocumentError(
+            name, "no text found (a scanned PDF needs OCR, not supported)", code="no_text"
+        )
     return PreparedDocument(name, kind, hashlib.sha256(data).hexdigest(), size, pages, chunks)
 
 
@@ -412,30 +432,36 @@ def _prepare_extended(
 
     kind = kind_of(name)
     if kind is None:
-        raise DocumentError(f"{name}: unsupported type; use {', '.join(sorted(EXTENDED_SUFFIXES))}")
+        raise DocumentError(
+            name,
+            f"unsupported type; use {', '.join(sorted(EXTENDED_SUFFIXES))}",
+            code="unsupported",
+        )
     size = path.stat().st_size
     if size > max_bytes:
         raise DocumentError(
-            f"{name}: {size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB"
+            name,
+            f"{size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB",
+            code="too_large",
         )
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise DocumentError(f"{name}: not a regular file")
+            raise DocumentError(name, "not a regular file", code="not_a_file")
         sha256, size = hash_fd(fd, max_bytes)
         recognize = extractor.ocr_available()
         result = read_file(
             fd, kind, name, sha256, extractor=extractor, recognize=recognize, cache=ocr_cache
         )
     except ExtractError as exc:
-        raise DocumentError(f"{name}: {exc}") from exc
+        raise DocumentError(name, str(exc), code=exc.code) from exc
     finally:
         os.close(fd)
     if not result.chunks:
-        why = "no text found"
         if result.ocr_pending:
-            why += " (scanned pages need text recognition: macOS with the ocr extra)"
-        raise DocumentError(f"{name}: {why}")
+            why = "no text found (scanned pages need text recognition: macOS with the ocr extra)"
+            raise DocumentError(name, why, code="no_ocr")
+        raise DocumentError(name, "no text found", code="no_text")
     return PreparedDocument(name, kind, sha256, size, result.pages, result.chunks)
 
 
@@ -463,8 +489,8 @@ def store_document(
         return IngestResult(existing[0], existing[1], existing[2], created=False)
     if max_chunks is not None and len(doc.chunks) > max_chunks:
         raise QuotaError(
-            f"{doc.name}: {len(doc.chunks)} search fragments,"
-            f" only {max(0, max_chunks)} more allowed"
+            doc.name,
+            f"{len(doc.chunks)} search fragments, only {max(0, max_chunks)} more allowed",
         )
     check_embedding_model(conn, embedder)
     vectors = embedder.embed_passages([c.search_text for c in doc.chunks])

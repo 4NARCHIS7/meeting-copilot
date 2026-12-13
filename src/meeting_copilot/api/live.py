@@ -84,7 +84,7 @@ def routes(ctx: AppContext) -> APIRouter:
                     " остановите одно из них",
                 ) from None
             raise HTTPException(
-                503, "Сервер занят другими live-сессиями, попробуйте через минуту"
+                503, "Сервер занят другими звонками и воспроизведениями, попробуйте через минуту"
             ) from None
         return {"session": session.info()}
 

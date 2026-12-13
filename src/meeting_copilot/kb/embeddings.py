@@ -24,7 +24,11 @@ from meeting_copilot.kb.text import stems
 
 
 class EmbeddingModelError(RuntimeError):
-    """The embedding model cannot be loaded, usually because its download failed."""
+    """The embedding model ``repo`` cannot be loaded, usually because its download failed."""
+
+    def __init__(self, message: str, *, repo: str) -> None:
+        super().__init__(message)
+        self.repo = repo
 
 
 class Embedder(Protocol):
@@ -88,7 +92,8 @@ class E5OnnxEmbedder:
                 f"cannot get the search model {self.repo} from Hugging Face:"
                 f" {type(exc).__name__}. It is downloaded once (about 470 MB) and then cached;"
                 " check the network connection, or set MC_EMBEDDING_MODEL=fake to try the"
-                " rest of the app."
+                " rest of the app.",
+                repo=self.repo,
             ) from exc
         tokenizer = Tokenizer.from_file(tokenizer_path)
         tokenizer.enable_truncation(max_length=self.max_tokens)

@@ -65,8 +65,16 @@ class Job:
         }
 
 
+def _short(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, ValueError | RuntimeError) else "Ошибка"
+
+
 class JobQueue:
-    def __init__(self) -> None:
+    """``describe`` words a failed job's exception for the user (the API passes
+    ``ui_text.user_message``); the traceback goes to the log either way."""
+
+    def __init__(self, describe: Callable[[Exception], str] = _short) -> None:
+        self._describe = describe
         self._jobs: dict[str, Job] = {}
         self._queue: queue.Queue[tuple[Job, Callable[[Job], dict[str, Any]]]] = queue.Queue()
         self._lock = threading.Lock()
@@ -108,7 +116,7 @@ class JobQueue:
             except Exception as exc:  # reported to the user; details go to the log
                 log.exception("job %s failed", job.id)
                 job.state = "error"
-                job.message = str(exc) if isinstance(exc, ValueError | RuntimeError) else "Ошибка"
+                job.message = self._describe(exc)
             finally:
                 self._queue.task_done()
 

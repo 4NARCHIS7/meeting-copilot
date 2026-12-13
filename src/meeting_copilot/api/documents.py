@@ -19,6 +19,7 @@ from meeting_copilot.kb.store import (
     store_document,
     stored_embedding_model,
 )
+from meeting_copilot.ui_text import user_message
 from meeting_copilot.workspace import SHARED, Scope
 
 INGEST_WAIT_S = 60.0  # demo: one document is embedded at a time, the others wait this long
@@ -115,7 +116,7 @@ def routes(ctx: AppContext) -> APIRouter:
                     path, max_bytes=max_bytes, name=name, extractor=upload_extractor
                 )
             except KnowledgeBaseError as exc:
-                raise HTTPException(422, str(exc)) from None
+                raise HTTPException(422, user_message(exc)) from None
 
     @router.post("/api/documents")
     def upload_document(request: Request, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
@@ -151,7 +152,7 @@ def routes(ctx: AppContext) -> APIRouter:
                     " фрагментов поиска на посетителя. Возьмите файл поменьше.",
                 ) from None
             except KnowledgeBaseError as exc:
-                raise HTTPException(422, str(exc)) from None
+                raise HTTPException(422, user_message(exc)) from None
             finally:
                 if demo:
                     ingest_lock.release()

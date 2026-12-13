@@ -12,6 +12,7 @@ from meeting_copilot.kb.store import ingest_document
 from meeting_copilot.rag.eval import render_markdown, run_rag_eval, save_report, worst_case_cost
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.usage import CLAUDE_PRICES
+from meeting_copilot.ui_text import INTERNAL
 
 CORPUS = Path(__file__).parents[1] / "bench" / "kb"
 
@@ -62,7 +63,7 @@ def test_internal_errors_do_not_leak(isolated_env):
 
     client = make_client(isolated_env, llm=Broken())
     events = parse_sse(client.post("/api/ask", json={"question": "пятница деплой"}).text)
-    assert events[-1] == ("error", {"message": "internal error"})
+    assert events[-1] == ("error", {"message": INTERNAL})
 
 
 def test_usage_endpoint(isolated_env):

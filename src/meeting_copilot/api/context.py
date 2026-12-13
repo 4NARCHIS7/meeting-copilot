@@ -28,6 +28,7 @@ from meeting_copilot.live import LiveHub, LiveSession
 from meeting_copilot.rag.llm import LLMProvider, create_llm
 from meeting_copilot.streaming import ClosingStreamingResponse
 from meeting_copilot.stt import SerialSTT, STTEngine, create_engine
+from meeting_copilot.ui_text import user_message
 from meeting_copilot.workspace import SHARED, Scope
 
 CLIENT_HEADER = "x-mc-client"
@@ -141,7 +142,7 @@ class AppContext:
         self.demo = demo = settings.mode is Mode.DEMO
         self.models = models
         self.hub = LiveHub(one_per_owner=demo, per_address=LIVE_PER_IP if demo else None)
-        self.jobs = JobQueue()
+        self.jobs = JobQueue(describe=user_message)
         self.streams = StreamLimiter(settings.demo_max_streams)
         self.ingest_lock = threading.Lock()
         self.upload_slots = threading.BoundedSemaphore(UPLOAD_SLOTS)
@@ -201,7 +202,7 @@ class AppContext:
     def own_session(self, request: Request, session_id: str) -> LiveSession:
         session = self.hub.get(session_id)
         if session is None or (self.demo and session.owner != self.scope_of(request).own):
-            raise HTTPException(404, "Live-сессия не найдена")
+            raise HTTPException(404, "Звонок или воспроизведение не найдены")
         return session
 
     def open_stream(self, request: Request) -> str | None:
