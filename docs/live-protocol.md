@@ -36,7 +36,7 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 | `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session. An agent call's `ended` carries `meeting_id`, the meeting it was saved as |
 | `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
 | `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items) |
-| `notice` | `{"level": "warning", "message"}` | Something the user should know (summary failed, budget reached; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return) |
+| `notice` | `{"level": "warning" or "error", "message"}` | Something the user should know (summary failed, budget reached, a phrase that could not be recognised; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return). `error`: the call could not be saved, and the message names the file its text went to |
 
 `channel` is `me` (microphone), `them` (system audio) or `mixed` (one-track recording).
 `speaker` is a name inside the channel when known (diarization, later), else `null`.
@@ -64,7 +64,7 @@ with `403` unless all of these hold, and with `409` while another call is record
 | agent -> | binary frame | One byte of channel code (`0` me, `1` them, `2` mixed), then 16 kHz mono PCM, signed 16-bit little-endian: 1 to 16000 samples. The agent sends 100 ms frames, each channel in time order |
 | agent -> | `{"type": "stop"}` | End of the call |
 | -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` |
-| -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first |
+| -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first. Also sent just before `saved` when the database refused the call: its text is then in `data/unsaved/<time>-<session>.md`, which `mc import-transcript` adds to the archive, and `meeting_id` is `null` |
 
 The call also ends, and is saved, when the agent disconnects, when someone presses Stop on
 the Live screen (the next frame finds out) and after 4 hours.

@@ -217,7 +217,28 @@ class LiveCapture:
         with self._lock:
             self._finalized.add(key)
             self._drafts.pop(key, None)
-        text, raw = self._recognize(phrase.samples)
+        try:
+            text, raw = self._recognize(phrase.samples)
+        except Exception:
+            # The draft on screen (if any) is the best text there is for this phrase: keep
+            # it as the final rather than lose the phrase from the transcript.
+            log.exception("live transcription of a final phrase failed")
+            self.stats.failures += 1
+            with self._lock:
+                draft = self._on_screen.get(self._segment_id(key))
+            if draft is None:
+                self.session.publish(
+                    "notice", {"level": "warning", "message": "Фраза не распозналась"}
+                )
+                return
+            text, raw = draft.text, draft.text_raw
+            self.session.publish(
+                "notice",
+                {
+                    "level": "warning",
+                    "message": "Фраза распозналась не до конца: сохранён черновик",
+                },
+            )
         segment = self._segment(channel, phrase, text, raw)
         withdrawn: list[int] = []
         with self._lock:

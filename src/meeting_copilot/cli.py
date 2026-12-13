@@ -383,6 +383,9 @@ def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
+    from meeting_copilot.jobs import remove_orphan_uploads
+
+    remove_orphan_uploads(settings.data_dir)  # audio of jobs a crash took away
     # Local mode keeps connected folders in step while the server runs (ADR 0007).
     if not (settings.mode is Mode.LOCAL and settings.folders_watch):
         return _run_server(create_app(settings), settings)

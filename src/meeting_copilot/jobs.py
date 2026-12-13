@@ -14,11 +14,33 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("meeting_copilot.jobs")
 
 MAX_KEPT_JOBS = 50
+UPLOADS_DIR = "uploads"  # under the data directory: audio waiting for its job
+
+
+def remove_orphan_uploads(data_dir: Path) -> int:
+    """At server start: jobs live in memory, so any audio left in ``uploads`` belongs to a
+    job a crash or a kill took away. It will never be transcribed; audio is not kept.
+    Returns how many files were removed."""
+    removed = 0
+    folder = data_dir / UPLOADS_DIR
+    if not folder.is_dir():
+        return 0
+    for path in folder.iterdir():
+        if path.is_file():
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                log.exception("could not remove the leftover upload %s", path)
+    if removed:
+        log.warning("removed %d audio file(s) left by jobs that did not finish", removed)
+    return removed
 
 
 @dataclass

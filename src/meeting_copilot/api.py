@@ -80,7 +80,7 @@ from meeting_copilot.folders import (
 from meeting_copilot.folders.sync import extractor_from, options_from
 from meeting_copilot.folders.watch import FolderWatcher
 from meeting_copilot.glossary import Glossary
-from meeting_copilot.jobs import Job, JobQueue
+from meeting_copilot.jobs import UPLOADS_DIR, Job, JobQueue
 from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.kb.embeddings import Embedder, create_embedder
 from meeting_copilot.kb.search import SearchHit, VectorIndex
@@ -592,7 +592,7 @@ def create_app(
         suffix = Path(name).suffix.lower()
         if suffix not in AUDIO_SUFFIXES:
             raise HTTPException(415, f"Нужен аудиофайл: {', '.join(sorted(AUDIO_SUFFIXES))}")
-        uploads = settings.data_dir / "uploads"
+        uploads = settings.data_dir / UPLOADS_DIR
         uploads.mkdir(parents=True, exist_ok=True)
         stored = uploads / f"{uuid.uuid4().hex}{suffix}"
         with upload_slot(request):
@@ -1166,8 +1166,9 @@ def create_app(
                         call.finish, settings.db_path, models.embedder
                     )
                 app.state.agent_busy = False  # the call is over: a new one may start
-            if problem is not None:
-                await send_safe(ws, {"type": "error", "message": problem})
+            for message in (problem, call.save_problem):
+                if message is not None:
+                    await send_safe(ws, {"type": "error", "message": message})
             await send_safe(ws, saved)
             with suppress(*gone):
                 await ws.close()
