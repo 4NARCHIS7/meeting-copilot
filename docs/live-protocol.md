@@ -1,6 +1,6 @@
 # Live protocol
 
-How the Live screen receives a meeting while it happens. One protocol for every source:
+How the Live screen (the «Звонок» tab) receives a meeting while it happens. One protocol for every source:
 the replay of a stored meeting and a call recorded by the Mac capture agent (`agent/`).
 The UI cannot tell them apart.
 
