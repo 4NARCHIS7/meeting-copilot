@@ -78,29 +78,29 @@ def test_vector_index_reloads_after_new_chunks(tmp_path):
 
 
 def _hit(**overrides) -> SearchHit:
-    base = dict(
-        chunk_id=1,
-        score=1.0,
-        text="t",
-        kind="meeting",
-        source_id=1,
-        source_title="Планёрка",
-        source_date="2026-11-10T00:00:00",
-        t_start=75.0,
-        t_end=152.0,
-        page=None,
-        section=None,
-        fts_rank=1,
-        vector_rank=1,
-        vector_score=0.9,
-    )
+    base = {
+        "chunk_id": 1,
+        "score": 1.0,
+        "text": "t",
+        "kind": "meeting",
+        "source_id": 1,
+        "source_title": "Планёрка",
+        "source_date": "2026-11-10T00:00:00",
+        "t_start": 75.0,
+        "t_end": 152.0,
+        "page": None,
+        "section": None,
+        "fts_rank": 1,
+        "vector_rank": 1,
+        "vector_score": 0.9,
+    }
     return SearchHit(**{**base, **overrides})
 
 
 def test_citations():
     assert _hit().citation == "Планёрка (2026-11-10), 01:15–02:32"
     assert _hit(source_date=None, t_end=None).citation == "Планёрка, 01:15"
-    doc = dict(kind="document", source_date=None, t_start=None, t_end=None)
+    doc = {"kind": "document", "source_date": None, "t_start": None, "t_end": None}
     assert _hit(**doc, source_title="sla.pdf", page=2).citation == "sla.pdf, стр. 2"
     assert (
         _hit(**doc, source_title="a.md", section="Деплой › Откат").citation

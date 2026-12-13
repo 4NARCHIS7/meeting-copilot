@@ -457,7 +457,7 @@ def test_parallel_audio_uploads_cannot_pass_the_meeting_limit(isolated_env, ster
     app.state.jobs.submit("hold", "hold", lambda job: {"held": gate.wait(10)})
     ids = []
     for _ in range(2):
-        with open(stereo_wav, "rb") as fh:
+        with stereo_wav.open("rb") as fh:
             r = client.post(
                 "/api/meetings/upload", headers=WEB, files={"file": ("call.wav", fh, "audio/wav")}
             )
@@ -480,7 +480,7 @@ def test_a_visitors_meeting_is_summarized_once(isolated_env, stereo_wav):
     llm = CountingLLM()
     app = create_app(settings, embedder=FakeEmbedder(), llm=llm, stt=FakeSTT(["реплика"]))
     client = visitor(app)
-    with open(stereo_wav, "rb") as fh:
+    with stereo_wav.open("rb") as fh:
         r = client.post(
             "/api/meetings/upload", headers=WEB, files={"file": ("call.wav", fh, "audio/wav")}
         )

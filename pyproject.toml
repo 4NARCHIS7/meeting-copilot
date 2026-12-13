@@ -77,11 +77,20 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
-ignore = ["RUF001", "RUF002", "RUF003"]  # Cyrillic text in strings and comments is intentional
+select = [
+    "E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF",
+    "C4", "PERF", "PIE", "PTH", "BLE", "FURB", "PLW", "PT", "RET5", "TRY2", "TRY004", "ARG",
+]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # Cyrillic text in strings and comments is intentional
+    "PERF401",  # a loop that appends often reads better than a comprehension; no hot path
+    "PT018",  # `assert a and b` in tests: one line per fact checked
+]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S104"]  # pytest asserts; tests pass 0.0.0.0 to check it is refused
+# pytest asserts; tests pass 0.0.0.0 to check it is refused; fakes and fixtures take
+# arguments they do not use, to match what they stand in for.
+"tests/**" = ["S101", "S104", "ARG"]
 # Prompt texts: a line break inside a prompt changes what the model reads; keep lines as written.
 "src/meeting_copilot/rag/prompt.py" = ["E501"]
 "src/meeting_copilot/rag/summary.py" = ["E501"]

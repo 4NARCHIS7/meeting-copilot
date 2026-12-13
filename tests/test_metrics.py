@@ -19,7 +19,7 @@ def test_wer_values():
 
 
 def test_wer_needs_a_reference():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Reference text is empty"):
         wer("", "что-то")
 
 

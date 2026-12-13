@@ -42,7 +42,9 @@ def mc_names(text: str) -> set[str]:
 def stage(name: str) -> str:
     """One named build stage of the Dockerfile, up to the next FROM, with every instruction
     on one line (backslash continuations joined)."""
-    match = re.search(rf"^FROM \S+ AS {name}\n(.*?)(?=^FROM )", DOCKERFILE, re.M | re.S)
+    match = re.search(
+        rf"^FROM \S+ AS {name}\n(.*?)(?=^FROM )", DOCKERFILE, re.MULTILINE | re.DOTALL
+    )
     assert match, name
     return re.sub(r"\\\n\s*", " ", match.group(1))
 
@@ -58,7 +60,7 @@ def commands(job: str, workflow: dict = CI) -> str:
 
 def service(name: str) -> str:
     """The block of one service in docker-compose.yml (two-space indented keys)."""
-    match = re.search(rf"^  {name}:\n((?:    .*\n|\n)+)", COMPOSE, re.M)
+    match = re.search(rf"^  {name}:\n((?:    .*\n|\n)+)", COMPOSE, re.MULTILINE)
     assert match, name
     return match.group(1)
 
@@ -74,7 +76,7 @@ def test_every_mc_variable_in_the_deployment_is_a_real_setting():
 def test_app_env_example_has_no_values_for_secrets():
     example = (ROOT / "deploy" / "app.env.example").read_text(encoding="utf-8")
     for secret in ("MC_DEMO_SECRET", "MC_OPENROUTER_API_KEY"):
-        assert re.search(rf"^{secret}=$", example, re.M), secret
+        assert re.search(rf"^{secret}=$", example, re.MULTILINE), secret
 
 
 def test_build_context_is_an_allowlist_without_secrets():
@@ -82,7 +84,7 @@ def test_build_context_is_an_allowlist_without_secrets():
     assert rules[0] == "*"  # exclude everything first, then name what may go in
     included = {line[1:].rstrip("/") for line in DOCKERIGNORE if line.startswith("!")}
     assert included == {"pyproject.toml", "uv.lock", "README.md", "LICENSE", "src", "bench/kb"}
-    for copied in re.findall(r"^COPY (?!--from)(.+?) \S+$", DOCKERFILE, re.M):
+    for copied in re.findall(r"^COPY (?!--from)(.+?) \S+$", DOCKERFILE, re.MULTILINE):
         for source in copied.split():
             assert (ROOT / source).exists(), source
             assert source.split("/")[0] in {p.split("/")[0] for p in included}, source
@@ -153,11 +155,11 @@ def test_dependabot_proposes_python_and_actions_updates_weekly():
 
 def test_image_runs_unprivileged_offline_in_demo_mode():
     runtime = runtime_stage()
-    assert re.search(r"^USER mc$", runtime, re.M)
+    assert re.search(r"^USER mc$", runtime, re.MULTILINE)
     assert "HF_HUB_OFFLINE=1" in runtime  # the model is baked in, nothing is downloaded
     assert "MC_MODE=demo" in runtime
-    assert "uv" not in re.findall(r"^COPY --from=(\S+)", runtime, re.M)  # no build tools
-    assert re.search(r'^CMD \["mc", "serve"\]$', runtime, re.M)
+    assert "uv" not in re.findall(r"^COPY --from=(\S+)", runtime, re.MULTILINE)  # no build tools
+    assert re.search(r'^CMD \["mc", "serve"\]$', runtime, re.MULTILINE)
     port = re.search(r"MC_API_PORT=(\d+)", runtime).group(1)
     assert f"127.0.0.1:{port}/healthz" in runtime and f"EXPOSE {port}" in runtime
 
@@ -165,13 +167,15 @@ def test_image_runs_unprivileged_offline_in_demo_mode():
 def test_build_uses_the_lock_file_and_the_pinned_model():
     assert DOCKERFILE.count("uv sync --frozen --no-dev") == 2
     # the code loads the baked-in model with downloads off, or the build fails
-    assert re.search(r"^RUN HF_HUB_OFFLINE=1 .*E5OnnxEmbedder\(\)\.load\(\)", stage("build"), re.M)
+    assert re.search(
+        r"^RUN HF_HUB_OFFLINE=1 .*E5OnnxEmbedder\(\)\.load\(\)", stage("build"), re.MULTILINE
+    )
 
 
 def test_baked_in_model_is_the_one_the_code_pins():
     deps = stage("deps")
-    assert re.search(r"^ARG E5_REPO=(\S+)$", deps, re.M).group(1) == E5_SMALL_REPO
-    assert re.search(r"^ARG E5_REVISION=(\S+)$", deps, re.M).group(1) == E5_SMALL_REVISION
+    assert re.search(r"^ARG E5_REPO=(\S+)$", deps, re.MULTILINE).group(1) == E5_SMALL_REPO
+    assert re.search(r"^ARG E5_REVISION=(\S+)$", deps, re.MULTILINE).group(1) == E5_SMALL_REVISION
     for name in (E5_MODEL_FILE, E5_TOKENIZER_FILE):
         assert f'"{name}"' in deps, name
 
@@ -179,13 +183,18 @@ def test_baked_in_model_is_the_one_the_code_pins():
 def test_code_changes_rebuild_neither_dependencies_nor_the_model():
     deps, build = stage("deps"), stage("build")
     # deps sees only the lock files, so README.md or src/ changes leave its layers cached
-    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", deps, re.M) == ["pyproject.toml uv.lock"]
+    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", deps, re.MULTILINE) == [
+        "pyproject.toml uv.lock"
+    ]
     assert "--no-install-project" in deps and "hf_hub_download" in deps
-    assert re.search(r"^FROM deps AS build$", DOCKERFILE, re.M)
-    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", build, re.M) == ["README.md LICENSE", "src"]
+    assert re.search(r"^FROM deps AS build$", DOCKERFILE, re.MULTILINE)
+    assert re.findall(r"^COPY (?!--from)(.+?) \S+$", build, re.MULTILINE) == [
+        "README.md LICENSE",
+        "src",
+    ]
     # the runtime takes the dependencies and the model from deps and only the project's own
     # files from build: a code update adds one small layer, not a new copy of the venv
-    assert re.findall(r"^COPY --from=(\S+) (\S+)", runtime_stage(), re.M) == [
+    assert re.findall(r"^COPY --from=(\S+) (\S+)", runtime_stage(), re.MULTILINE) == [
         ("deps", "/app/.venv"),
         ("deps", "/opt/hf"),
         ("build", "/project/"),
@@ -195,7 +204,9 @@ def test_code_changes_rebuild_neither_dependencies_nor_the_model():
 def test_build_stage_has_every_file_the_package_metadata_names():
     """uv build fails when the readme or a license file is missing from the context."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    copied = " ".join(re.findall(r"^COPY (?!--from)(.+?) \S+$", stage("build"), re.M)).split()
+    copied = " ".join(
+        re.findall(r"^COPY (?!--from)(.+?) \S+$", stage("build"), re.MULTILINE)
+    ).split()
     for name in [project["readme"], *project["license-files"]]:
         assert name in copied, name
 
@@ -205,7 +216,9 @@ def test_runtime_gets_the_package_and_every_command():
     package = project["name"].replace("-", "_")
     site = "app/.venv/lib/python3.*/site-packages"  # relative to /
     copy = re.search(
-        r"^RUN mkdir /project && cd / && cp -a --parents (.+) /project$", stage("build"), re.M
+        r"^RUN mkdir /project && cd / && cp -a --parents (.+) /project$",
+        stage("build"),
+        re.MULTILINE,
     )
     assert set(copy.group(1).split()) == {
         f"{site}/{package}",
@@ -213,12 +226,14 @@ def test_runtime_gets_the_package_and_every_command():
         *(f"app/.venv/bin/{script}" for script in project["scripts"]),
     }
     # the image checks itself: the package imports and the command runs
-    assert re.search(r"^RUN .*import meeting_copilot\.api.*mc --help", runtime_stage(), re.M)
+    assert re.search(
+        r"^RUN .*import meeting_copilot\.api.*mc --help", runtime_stage(), re.MULTILINE
+    )
 
 
 def test_updates_bring_the_base_images_security_fixes():
     # The build cache would otherwise keep the first build's Debian, Python and Caddy.
-    update = re.search(r"^git pull && (.+?)  #", DEPLOY_DOC, re.M).group(1).split(" && ")
+    update = re.search(r"^git pull && (.+?)  #", DEPLOY_DOC, re.MULTILINE).group(1).split(" && ")
     assert update == [
         "docker compose build --pull",  # the newest python:3.12-slim-bookworm
         "docker compose pull caddy",  # the newest caddy:2-alpine
@@ -230,7 +245,9 @@ def test_updates_bring_the_base_images_security_fixes():
 
 
 def test_update_instructions_free_the_disk():
-    update = re.search(r"^git pull && docker compose build --pull.*\n(.*)$", DEPLOY_DOC, re.M)
+    update = re.search(
+        r"^git pull && docker compose build --pull.*\n(.*)$", DEPLOY_DOC, re.MULTILINE
+    )
     assert "docker image prune -f" in update.group(1)  # the previous image
     assert re.search(r"docker builder prune -f --max-used-space \d+GB", update.group(1))
 
@@ -273,7 +290,7 @@ def test_secret_env_files_are_ignored_by_git():
 def test_tmp_holds_uploads_in_progress_and_runs_nothing():
     """Security audit F08: /tmp is where uploads land; it must neither fill up from a few
     parallel uploads nor let anything written there be executed."""
-    options = re.search(r"^\s+- /tmp:(\S+)$", service("app"), re.M).group(1).split(",")
+    options = re.search(r"^\s+- /tmp:(\S+)$", service("app"), re.MULTILINE).group(1).split(",")
     assert {"noexec", "nosuid", "nodev", "mode=1777"} <= set(options)
     size_mb = int(next(o for o in options if o.startswith("size=")).removeprefix("size=")[:-1])
     assert size_mb >= 256
@@ -282,6 +299,6 @@ def test_tmp_holds_uploads_in_progress_and_runs_nothing():
 def test_caddy_refuses_bodies_just_above_the_largest_document():
     """Security audit F08: the proxy turns away a body that the app would refuse anyway."""
     example = (ROOT / "deploy" / "app.env.example").read_text(encoding="utf-8")
-    document_mb = int(re.search(r"^MC_MAX_DOCUMENT_MB=(\d+)$", example, re.M).group(1))
+    document_mb = int(re.search(r"^MC_MAX_DOCUMENT_MB=(\d+)$", example, re.MULTILINE).group(1))
     body_mb = int(re.search(r"max_size (\d+)MB", CADDYFILE).group(1))
     assert document_mb < body_mb <= document_mb + 1  # room for the multipart form only

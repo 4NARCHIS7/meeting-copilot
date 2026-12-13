@@ -61,8 +61,8 @@ class NemotronMLX(STTEngine):
         samples: np.ndarray,
         *,
         language: str,
-        prompt: str | None = None,
-        timestamps: bool = True,  # sentence times come for free here
+        prompt: str | None = None,  # noqa: ARG002 - STTEngine's signature; no prompt support
+        timestamps: bool = True,  # noqa: ARG002 - sentence times come for free here
     ) -> list[Segment]:
         import mlx.core as mx
 

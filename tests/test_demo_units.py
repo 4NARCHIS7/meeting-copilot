@@ -50,7 +50,7 @@ def test_scopes():
     assert scope.can_change(vid) and not scope.can_change(SHARED)
     assert LOCAL.sees("anything") and LOCAL.can_change(SHARED)
     assert LOCAL.where("w") == ("1", [])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="invalid visitor id"):
         sandbox_scope(SHARED)
 
 

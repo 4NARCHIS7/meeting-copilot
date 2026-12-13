@@ -120,7 +120,7 @@ def test_summary_endpoint_stores_and_returns_verified_items(app_env):
 
 def test_audio_upload_becomes_a_meeting(app_env, stereo_wav, isolated_env):
     client, app, *_ = app_env
-    with open(stereo_wav, "rb") as fh:
+    with stereo_wav.open("rb") as fh:
         job = client.post(
             "/api/meetings/upload",
             headers=WEB,

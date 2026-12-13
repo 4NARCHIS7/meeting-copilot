@@ -158,7 +158,7 @@ def test_migration_with_a_broken_foreign_key_is_rolled_back(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "table, insert",
+    ("table", "insert"),
     [
         (
             "meetings",

@@ -81,7 +81,7 @@ class EvalReport:
 
 
 def load_questions(path: Path) -> list[Question]:
-    with open(path, "rb") as fh:
+    with path.open("rb") as fh:
         data = tomllib.load(fh)
     questions = [
         Question(

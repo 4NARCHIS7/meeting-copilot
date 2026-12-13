@@ -227,7 +227,7 @@ def test_broken_and_encrypted_pdfs_are_rejected(conn, embedder, tmp_path):
         writer.add_page(page)
     writer.encrypt("secret")
     locked = tmp_path / "locked.pdf"
-    with open(locked, "wb") as fh:
+    with locked.open("wb") as fh:
         writer.write(fh)
     with pytest.raises(DocumentError, match="encrypted"):
         ingest_document(conn, embedder, locked, max_bytes=MB)

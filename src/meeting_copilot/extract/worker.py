@@ -170,7 +170,7 @@ class Extractor:
                     raise ExtractError("too_large", "the worker's answer is too large")
                 response = json.loads(_recv_exact(sock, size, deadline))
                 if not isinstance(response, dict):
-                    raise ValueError("the worker's answer is not an object")
+                    raise ValueError("the worker's answer is not an object")  # noqa: TRY004 - handled with json's ValueError
             except TimeoutError:
                 self.restarts += 1
                 self._stop(kill=True)
@@ -311,7 +311,7 @@ def _serve(sock: socket.socket) -> None:
                 response = {"ok": False, "code": "too_large", "error": "out of memory"}
             except RecursionError:
                 response = {"ok": False, "code": "damaged", "error": "nested too deeply"}
-            except Exception as exc:  # a parser bug on a hostile file is a bad file
+            except Exception as exc:  # noqa: BLE001 - a parser bug on a hostile file is a bad file
                 response = {"ok": False, "code": "damaged", "error": exc.__class__.__name__}
         finally:
             if fd is not None:

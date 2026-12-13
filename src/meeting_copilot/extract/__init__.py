@@ -161,11 +161,17 @@ _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # legacy .doc/.xls/.ppt and encrypte
 
 def _is_image(head: bytes) -> bool:
     return (
-        head.startswith(b"\x89PNG\r\n\x1a\n")
-        or head.startswith(b"\xff\xd8\xff")  # JPEG
-        or head.startswith((b"II*\x00", b"MM\x00*"))  # TIFF
-        or head.startswith((b"GIF87a", b"GIF89a"))
-        or head.startswith(b"BM")
+        head.startswith(
+            (
+                b"\x89PNG\r\n\x1a\n",
+                b"\xff\xd8\xff",  # JPEG
+                b"II*\x00",  # TIFF, little-endian
+                b"MM\x00*",  # TIFF, big-endian
+                b"GIF87a",
+                b"GIF89a",
+                b"BM",  # BMP
+            )
+        )
         or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
         or (head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"hevc"))
     )

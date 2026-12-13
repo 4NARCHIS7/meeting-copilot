@@ -29,7 +29,7 @@ def test_vector_index_snapshots_stay_consistent_under_concurrent_writes(tmp_path
                 doc = tmp_path / f"doc{i}.txt"
                 doc.write_text(f"Документ номер {i} про релиз и дежурства", encoding="utf-8")
                 ingest_document(conn, embedder, doc, max_bytes=MB)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's thread
             errors.append(exc)
         finally:
             stop.set()
@@ -45,7 +45,7 @@ def test_vector_index_snapshots_stay_consistent_under_concurrent_writes(tmp_path
                 for chunk_id, score in index.top(conn, query, 5):
                     assert chunk_id in set(snap.ids.tolist()) or chunk_id > 0
                     assert -1.0001 <= score <= 1.0001
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's thread
             errors.append(exc)
         finally:
             conn.close()
