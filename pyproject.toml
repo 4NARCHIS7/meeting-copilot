@@ -103,3 +103,13 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 # Libraries without type information (onnxruntime, mlx, pyobjc...): their names are Any.
 ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["meeting_copilot"]
+
+[tool.coverage.report]
+# CI runs `pytest --cov` and fails below this. Measured 90% on 2026-12-13; parts that need
+# a Mac (MLX, the Vision OCR, the Swift agent's side) cannot run on the Linux runner.
+fail_under = 88
+skip_covered = true
+show_missing = true

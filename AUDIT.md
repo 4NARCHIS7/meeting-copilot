@@ -101,7 +101,7 @@ workflows без `pull_request_target` и секретов.
 | ID | Sev | Где | Суть | Как исправить | Статус |
 |---|---|---|---|---|---|
 | Q1 | high | `kb/embeddings.py:25` | Protocol `Embedder` не объявляет `load()`, хотя `check_embedding_model` и `kb/store.py:586` его вызывают. | Добавить `load()` в Protocol. | исправлено |
-| Q2 | medium | CI, `pyproject.toml` | Типчекер не подключён. mypy: 47 ошибок в 16 файлах (~10 реальных, остальное шум вроде `lastrowid: int | None`). | mypy в dev и CI с `check_untyped_defs`, без `--strict`. | нужно решение (реальные ошибки исправлены, см. Q3–Q6; осталось 28, в основном ленивые атрибуты и `lastrowid`) |
+| Q2 | medium | CI, `pyproject.toml` | Типчекер не подключён. mypy: 47 ошибок в 16 файлах (~10 реальных, остальное шум вроде `lastrowid: int | None`). | mypy в dev и CI с `check_untyped_defs`, без `--strict`. | исправлено (PR «CI»): mypy с `check_untyped_defs` в dev и CI, ошибок 0, без `type: ignore` |
 | Q3 | medium | `api.py:399-409` | `fresh` определяется только в `if demo:`, работает лишь благодаря короткому замыканию. | `fresh = False` до ветки. | исправлено |
 | Q4 | medium | `kb/eval.py:168-192` | Переменные, возможно не связанные при изменении enum; `ranks` переиспользуется с другим типом (11 ошибок mypy). | Инициализация до цикла, переименование. | исправлено |
 | Q5 | low | `extract/ooxml.py:451/461,577/586` | Имя `notes` сначала XML-элемент, потом `list[str]`. | Переименовать элемент. | исправлено |
@@ -112,7 +112,7 @@ workflows без `pull_request_target` и секретов.
 | Q10 | low | `api.py:384-391,1030` | 403 по-английски («Cross-origin request refused»), соседний 429 — по-русски. | Один язык. | нужно решение (вместе с Q9) |
 | Q11 | low | `extract/worker.py:202-205` | Бесполезный `try/except TimeoutError: raise`. | Убрать. | исправлено |
 | Q12 | low | `kb/chunking.py:68`, `rag/providers/fake.py:45` | Переприсваивание переменной цикла (PLW2901). | Новое имя. | исправлено |
-| Q13 | low | ruff | Стоит расширить правила: C4, PERF, PIE, PTH, DTZ, BLE, FURB, PLW, PT (без PT018), RET5, TRY2/TRY004, ARG (кроме тестов) — ~60 нарушений, половина чинится автоматически. PLR2004, PLC0415, EM, D, ANN, T20 включать не стоит. | — | нужно решение |
+| Q13 | low | ruff | Стоит расширить правила: C4, PERF, PIE, PTH, DTZ, BLE, FURB, PLW, PT (без PT018), RET5, TRY2/TRY004, ARG (кроме тестов) — ~60 нарушений, половина чинится автоматически. PLR2004, PLC0415, EM, D, ANN, T20 включать не стоит. | — | исправлено (PR «CI»): правила включены, кроме DTZ (это Q16); PERF401 и PT018 выключены осознанно, в тестах выключен ARG |
 | Q14 | low | `web/*.mjs` | Нет линтера/форматтера JS; 68 строк >100 символов. Biome без `package.json` нашёл 1 error (идиома) и 6 warnings. | `biome.json` + шаг CI `npx @biomejs/biome ci`. | нужно решение |
 | Q15 | low | разные | Мелкие магические числа: `1 << 20`, `* 2**20` (~12 мест), `uuid4().hex[:12]`, интервалы опроса в JS (`1500`, `4000`, `50`). | Именованные константы. | нужно решение (вместе с Q8) |
 | Q16 | low | `bench/*`, `capture/server.py:42`, `kb/eval.py:159` | `datetime.now()` без зоны (DTZ). Для заголовков встреч локальное время, видимо, намеренно. | `noqa` или `.astimezone()`. | нужно решение |
@@ -138,7 +138,7 @@ workflows без `pull_request_target` и секретов.
 | T5 | low | `tests/test_live.py:185` | Негативная проверка через `sleep(0.5)`. | Event/join. | не трогаем |
 | T6 | low | 7 тестов | `sleep(0.01–0.1)` для окна гонок; стабильны в 3 прогонах. | Barrier/Event. | не трогаем |
 | T7 | low | `tests/test_budget_lock.py:176` | Слабый `assert rid is not None`. | Проверять содержимое записи. | не трогаем |
-| T8 | low | CI | Нет порога покрытия. | `pytest-cov --cov-fail-under=88`. | нужно решение |
+| T8 | low | CI | Нет порога покрытия. | `pytest-cov --cov-fail-under=88`. | исправлено (PR «CI»): `pytest --cov` в CI, порог 88% в `pyproject.toml` (сейчас 89,8%) |
 | T9 | low | CI | Маркеры `mlx`/`models` нигде не запускаются. | Nightly на Apple Silicon (платно) или вручную. | нужно решение |
 | T10 | low | `tests/test_folders_sync.py:225` | Тест пропускается под root (контейнеры). | monkeypatch `os.access`. | не трогаем |
 
@@ -268,7 +268,7 @@ workflows без `pull_request_target` и секретов.
    миграции. P4 станет важен при нескольких вкладках Live. Рекомендую P3 и P4 в рамках #4.
 5. **Инструменты качества (Q2, Q13, Q14, T1, T8).** Рекомендую: mypy с `check_untyped_defs` в CI
    (реальные ошибки уже исправлены, осталось 28 шумовых), расширенный набор правил ruff, порог
-   покрытия 88%. Biome и `node --test` — по желанию.
+   покрытия 88%. Biome и `node --test` — по желанию. *Сделано (PR «CI»), кроме Biome и `node --test`.*
 6. **Язык (Q9, Q10, U25, D7).** Рекомендую: код и документация по-английски, весь текст UI
    по-русски, коды ошибок API переводятся на границе. Вкладку «Live» переименовать в «Звонок».
 7. **CLI-сообщения об ошибках окружения (B3).** Рекомендую: понятный текст вместо traceback при
