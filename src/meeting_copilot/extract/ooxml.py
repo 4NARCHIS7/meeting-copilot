@@ -87,9 +87,6 @@ class SafeZip:
         self._by_name = {i.filename.lower(): i for i in infos}
         self._unpacked = 0
 
-    def has(self, name: str) -> bool:
-        return name.lstrip("/").lower() in self._by_name
-
     def read(self, name: str) -> bytes | None:
         info = self._by_name.get(name.lstrip("/").lower())
         if info is None:
@@ -442,11 +439,11 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
     for kind, path in rels.values():
         if not kind.endswith(("/footnotes", "/endnotes")) or budget.spent:
             continue
-        notes = z.xml(path)
-        if notes is None:
+        notes_xml = z.xml(path)
+        if notes_xml is None:
             continue
         texts = []
-        for note in notes:
+        for note in notes_xml:
             note_id = _attr(note, "id")
             if note_id is not None and note_id.lstrip("-").isdigit() and int(note_id) <= 0:
                 continue
@@ -574,8 +571,8 @@ def extract_pptx(data: bytes, limits: Limits) -> Extracted:
         title, body = _slide_text(slide)
         notes_text = ""
         for kind, notes_path in z.relationships(path).values():
-            if kind.endswith("/notesSlide") and (notes := z.xml(notes_path)) is not None:
-                _, notes_body = _slide_text(notes)
+            if kind.endswith("/notesSlide") and (notes_xml := z.xml(notes_path)) is not None:
+                _, notes_body = _slide_text(notes_xml)
                 notes_text = " ".join(notes_body)
         lines = ([title] if title else []) + body
         if notes_text:

@@ -55,6 +55,10 @@ class KnowledgeBaseError(RuntimeError):
     pass
 
 
+class NotFoundError(KnowledgeBaseError):
+    """The meeting or document does not exist (or is not in the caller's workspace)."""
+
+
 class EmbeddingMismatchError(KnowledgeBaseError):
     pass
 
@@ -128,7 +132,7 @@ def _replace_chunks(
     owner_sql = f"SELECT workspace FROM {table} WHERE id = ?"  # noqa: S608
     row = conn.execute(owner_sql, (owner_id,)).fetchone()
     if row is None or (expected_workspace is not None and row[0] != expected_workspace):
-        raise KnowledgeBaseError(f"{table[:-1].capitalize()} #{owner_id} does not exist")
+        raise NotFoundError(f"{table[:-1].capitalize()} #{owner_id} does not exist")
     workspace = row[0]
     conn.execute(f"DELETE FROM chunks WHERE {owner_column} = ?", (owner_id,))  # noqa: S608
     for chunk, vector in zip(chunks, vectors, strict=True):
@@ -186,7 +190,7 @@ def _plan_meeting(
             "SELECT title, started_at, workspace FROM meetings WHERE id = ?", (meeting_id,)
         ).fetchone()
         if meeting is None or (workspace is not None and meeting["workspace"] != workspace):
-            raise KnowledgeBaseError(f"Meeting #{meeting_id} does not exist")
+            raise NotFoundError(f"Meeting #{meeting_id} does not exist")
         rows = conn.execute(
             "SELECT id, channel, speaker, t_start, t_end, text, text_raw FROM segments"
             " WHERE meeting_id = ? ORDER BY t_start, channel, id",
@@ -238,7 +242,7 @@ def reindex_meeting(
     * a glossary update: pass ``glossary`` and every segment's ``text`` is recomputed from
       the untouched ``text_raw`` first, so new term fixes apply to old meetings too.
     Returns the number of chunks. Segments and chunks change in one transaction.
-    ``workspace``: the meeting must be in it (KnowledgeBaseError "does not exist" otherwise).
+    ``workspace``: the meeting must be in it (NotFoundError otherwise).
     """
     check_embedding_model(conn, embedder)
     plan = _plan_meeting(conn, embedder, meeting_id, glossary, workspace)

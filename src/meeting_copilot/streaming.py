@@ -16,8 +16,8 @@ cleanup (logging an abandoned answer's cost, releasing the slot), which may bloc
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from collections.abc import AsyncGenerator, Iterator
+from typing import Any, cast
 
 import anyio
 from starlette.responses import StreamingResponse
@@ -28,7 +28,7 @@ log = logging.getLogger("meeting_copilot.streaming")
 _DONE = object()
 
 
-async def iterate_closing(iterator: Iterator[str]) -> AsyncIterator[str]:
+async def iterate_closing(iterator: Iterator[str]) -> AsyncGenerator[str, None]:
     """Each ``next()`` in the thread pool (a generator may block), ``close()`` at the end."""
     try:
         while True:
@@ -37,7 +37,7 @@ async def iterate_closing(iterator: Iterator[str]) -> AsyncIterator[str]:
             chunk = await anyio.to_thread.run_sync(next, iterator, _DONE)
             if chunk is _DONE:
                 return
-            yield chunk
+            yield cast(str, chunk)
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:

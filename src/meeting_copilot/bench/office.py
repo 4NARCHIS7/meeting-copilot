@@ -90,7 +90,7 @@ def docx_bytes(blocks: list[tuple[str, object]], *, footnotes: list[str] | None 
                 "<w:tr>"
                 + "".join(f"<w:tc><w:p><w:r><w:t>{_t(c)}</w:t></w:r></w:p></w:tc>" for c in row)
                 + "</w:tr>"
-                for row in content  # type: ignore[union-attr]
+                for row in content  # type: ignore[attr-defined]
             )
             body.append(f"<w:tbl>{rows}</w:tbl>")
         else:

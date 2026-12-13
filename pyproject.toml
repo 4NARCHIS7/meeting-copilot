@@ -20,6 +20,8 @@ dependencies = [
     "snowballstemmer>=3.1.1",
     "pypdf>=7.2.0",
     "anthropic>=2.15.0",
+    # Imported directly by the Claude provider (its transport errors), not only via anthropic.
+    "httpx2>=2.17.0",
     "httpx>=0.29.0",
     "python-multipart>=0.0.34",
     "websockets>=16",
@@ -47,7 +49,6 @@ mc = "meeting_copilot.cli:main"
 dev = [
     "pytest>=8",
     "pytest-socket>=0.7",
-    "httpx>=0.27",
     "ruff>=0.6",
     "pyyaml>=6",  # tests read the CI workflow
 ]

@@ -88,6 +88,7 @@ from meeting_copilot.kb.store import (
     EXTENDED_SUFFIXES,
     SUPPORTED_SUFFIXES,
     KnowledgeBaseError,
+    NotFoundError,
     PreparedDocument,
     QuotaError,
     prepare_document,
@@ -395,6 +396,7 @@ def create_app(
                     headers={"Retry-After": "60"},
                 )
         visitor = None
+        fresh = False
         if demo:
             visitor = verify_visitor(secret, request.cookies.get(COOKIE))
             fresh = visitor is None
@@ -560,8 +562,10 @@ def create_app(
                     glossary=glossary() if apply_glossary else None,
                     workspace=workspace,
                 )
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from None
         except KnowledgeBaseError as exc:
-            raise HTTPException(404 if "does not exist" in str(exc) else 409, str(exc)) from None
+            raise HTTPException(409, str(exc)) from None
         return {"meeting_id": meeting_id, "chunks": chunks}
 
     def meetings_full(conn, workspace: str) -> bool:

@@ -37,7 +37,11 @@ function useRoute() {
 function useConfig() {
   const [config, setConfig] = useState({ mode: "local", demo: null });
   useEffect(() => {
-    const load = () => getJSON("/api/config").then(setConfig).catch(() => {});
+    // Without /api/config the UI keeps its local-mode defaults; say why in the console.
+    const load = () =>
+      getJSON("/api/config")
+        .then(setConfig)
+        .catch((err) => console.warn("config not loaded:", err));
     load();
     addEventListener(CONFIG_STALE, load);
     return () => removeEventListener(CONFIG_STALE, load);
