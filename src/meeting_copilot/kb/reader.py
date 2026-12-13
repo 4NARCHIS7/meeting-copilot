@@ -12,9 +12,16 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 
-from meeting_copilot.extract import TEXT_KINDS, Extracted, ExtractError, Part, sniff
+from meeting_copilot.extract import (
+    TEXT_KINDS,
+    Extracted,
+    ExtractError,
+    Part,
+    decode_text,
+    sniff,
+)
 from meeting_copilot.extract.worker import Extractor
-from meeting_copilot.kb.chunking import Chunk
+from meeting_copilot.kb.chunking import Chunk, chunk_markdown, chunk_parts, chunk_plain_text
 
 UNITS = {"pptx": "слайд"}  # what Part.page counts; PDF pages otherwise ("стр.")
 
@@ -69,19 +76,13 @@ class ReadResult:
 
 
 def _text_file(fd: int, kind: str, name: str, max_bytes: int) -> list[Chunk]:
-    from meeting_copilot.kb.chunking import chunk_markdown, chunk_plain_text
-    from meeting_copilot.kb.store import DocumentError, _decode_text
-
     data = bytearray()
     while chunk := os.pread(fd, 1 << 20, len(data)):
         data += chunk
         if len(data) > max_bytes:
             raise ExtractError("too_large", f"larger than {max_bytes // 2**20} MB")
     sniff(bytes(data[:1024]), kind)
-    try:
-        text = _decode_text(bytes(data), name)
-    except DocumentError as exc:
-        raise ExtractError("unsupported", str(exc).split(": ", 1)[-1]) from exc
+    text = decode_text(bytes(data))
     if kind == "md":
         return chunk_markdown(text, context=name)
     return chunk_plain_text(text, context=name)
@@ -101,8 +102,6 @@ def read_file(
     """Chunks of an opened file. ``name``: what the chunks cite. ``recognize``: run the
     recogniser on scanned pages now (slow); otherwise only cached pages are used and the
     rest is counted in ``ocr_pending``. ExtractError when the file cannot be read."""
-    from meeting_copilot.kb.chunking import chunk_parts
-
     if kind in TEXT_KINDS:
         chunks = _text_file(fd, kind, name, extractor.limits.max_bytes)
         return ReadResult(kind, chunks, None)

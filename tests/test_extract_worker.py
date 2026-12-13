@@ -15,8 +15,8 @@ from meeting_copilot.bench.office import Sheet, docx_bytes, xlsx_bytes
 from meeting_copilot.db import open_db
 from meeting_copilot.extract import ExtractError, Limits, extract_bytes, ocr
 from meeting_copilot.extract import worker as worker_module
-from meeting_copilot.extract.reader import OcrCache, hash_fd, read_file
 from meeting_copilot.extract.worker import Extractor
+from meeting_copilot.kb.reader import OcrCache, hash_fd, read_file
 
 
 @pytest.fixture

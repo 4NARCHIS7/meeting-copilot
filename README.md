@@ -227,12 +227,12 @@ src/meeting_copilot/
     embeddings.py    multilingual-e5-small on ONNX Runtime (CPU), fake embedder for tests
     store.py         ingest_document, import_transcript, reindex_meeting, reindex_all
     search.py        full-text + vector search, RRF fusion, citations
+    reader.py        file -> parts -> chunks, OCR through its cache
     eval.py          recall@k / MRR / latency on bench/kb
   extract/         untrusted files to text: Office parsers with zip/XML limits, PDF
                    scanned-page detection, Vision OCR, the restricted worker process
     ooxml.py         Word / PowerPoint / Excel (what a reader sees: hidden parts left out)
     worker.py        the parsing process: file descriptors in, text out, CPU/time limits
-    reader.py        file -> parts -> chunks, OCR through its cache
   folders/         connected folders
     scan.py          the walk: no symlinks, hidden or system entries, same inode on open
     sync.py          one pass: unchanged / new / edited / renamed / removed, never on doubt

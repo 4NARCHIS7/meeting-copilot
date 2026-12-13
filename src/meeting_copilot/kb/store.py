@@ -23,7 +23,12 @@ import numpy as np
 
 from meeting_copilot.audio import Channel
 from meeting_copilot.db import read_snapshot
-from meeting_copilot.extract import SUFFIX_KINDS, ExtractError
+from meeting_copilot.extract import (
+    MAX_DOCUMENT_CHARS,
+    SUFFIX_KINDS,
+    ExtractError,
+    decode_text,
+)
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.chunking import (
     Chunk,
@@ -38,8 +43,8 @@ from meeting_copilot.transcripts import StoredSegment
 from meeting_copilot.workspace import SHARED
 
 if TYPE_CHECKING:
-    from meeting_copilot.extract.reader import OcrCache
     from meeting_copilot.extract.worker import Extractor
+    from meeting_copilot.kb.reader import OcrCache
 
 # What the web upload takes (and the demo): parsed in this process, as before ADR 0007.
 SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pdf"}
@@ -47,7 +52,6 @@ SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pd
 # PowerPoint, Excel and pictures, parsed in the isolated worker, scans recognised.
 EXTENDED_SUFFIXES = frozenset(SUFFIX_KINDS)
 MAX_PDF_PAGES = 300
-MAX_DOCUMENT_CHARS = 2_000_000
 MAX_NAME_CHARS = 200
 
 
@@ -313,19 +317,10 @@ def _safe_name(path: Path) -> str:
 
 
 def _decode_text(data: bytes, name: str) -> str:
-    if b"\x00" in data:
-        raise DocumentError(f"{name}: looks like a binary file, not text")
-    for encoding in ("utf-8-sig", "cp1251"):  # cp1251: older Russian Windows files
-        try:
-            text = data.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:  # pragma: no cover - cp1251 decodes any byte sequence
-        raise DocumentError(f"{name}: unknown text encoding")
-    if len(text) > MAX_DOCUMENT_CHARS:
-        raise DocumentError(f"{name}: more than {MAX_DOCUMENT_CHARS:,} characters")
-    return text
+    try:
+        return decode_text(data, MAX_DOCUMENT_CHARS)
+    except ExtractError as exc:
+        raise DocumentError(f"{name}: {exc}") from None
 
 
 def _pdf_pages(data: bytes, name: str) -> list[str]:
@@ -413,7 +408,7 @@ def _prepare_extended(
     path: Path, name: str, max_bytes: int, extractor: Extractor, ocr_cache: OcrCache | None
 ) -> PreparedDocument:
     from meeting_copilot.extract import kind_of
-    from meeting_copilot.extract.reader import hash_fd, read_file
+    from meeting_copilot.kb.reader import hash_fd, read_file
 
     kind = kind_of(name)
     if kind is None:
@@ -514,7 +509,7 @@ def ingest_document(
     cache = None
     if extractor is not None:
         from meeting_copilot.extract import ocr
-        from meeting_copilot.extract.reader import OcrCache
+        from meeting_copilot.kb.reader import OcrCache
 
         cache = OcrCache(conn, ocr.engine_id(extractor.ocr_languages))
     doc = prepare_document(
