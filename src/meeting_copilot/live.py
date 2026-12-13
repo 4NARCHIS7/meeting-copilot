@@ -293,8 +293,12 @@ class RollingSummarizer:
         if not self._busy.acquire(blocking=False):
             return None  # one refresh at a time; the next trigger picks up the rest
         thread = threading.Thread(target=self._run, daemon=True)
+        try:
+            thread.start()
+        except BaseException:  # e.g. no threads left: do not keep the lock forever
+            self._busy.release()
+            raise
         self._thread = thread
-        thread.start()
         return thread
 
     def finish(self, *, final: bool = True, timeout: float = 120.0) -> None:
@@ -374,21 +378,26 @@ def start_replay(
     pause = sleep or session.pause
 
     def run() -> None:
-        session.publish("status", {"state": "live", "title": session.title, "source": "replay"})
-        previous = segments[0].t_start if segments else 0.0
-        for seg in segments:
-            if session.stopped:
-                break
-            pause(min(max(0.0, seg.t_start - previous) / speed, MAX_REPLAY_GAP_S))
-            if session.stopped:
-                break
-            previous = seg.t_start
-            session.add_segment(seg)
+        try:
+            session.publish("status", {"state": "live", "title": session.title, "source": "replay"})
+            previous = segments[0].t_start if segments else 0.0
+            for seg in segments:
+                if session.stopped:
+                    break
+                pause(min(max(0.0, seg.t_start - previous) / speed, MAX_REPLAY_GAP_S))
+                if session.stopped:
+                    break
+                previous = seg.t_start
+                session.add_segment(seg)
+                if summarizer:
+                    summarizer.maybe_run()
             if summarizer:
-                summarizer.maybe_run()
-        if summarizer:
-            summarizer.finish(final=not session.stopped)
-        session.end()
+                summarizer.finish(final=not session.stopped)
+        except Exception:
+            log.exception("replay %s failed", session.id)
+        finally:
+            # Always end: a session left "live" keeps its stream open and its slot taken.
+            session.end()
 
     threading.Thread(target=run, daemon=True, name=f"replay-{session.id}").start()
     return session

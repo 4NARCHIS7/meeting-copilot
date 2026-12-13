@@ -594,7 +594,7 @@ def create_app(
         with upload_slot(request):
             try:
                 _save_limited(file, stored, settings.max_audio_mb * 2**20)
-            except HTTPException:
+            except BaseException:  # too large, or the disk is full: no half-written file
                 stored.unlink(missing_ok=True)
                 raise
             finally:

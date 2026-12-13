@@ -88,7 +88,7 @@ def save_meeting(
 def load_segments(conn: sqlite3.Connection, meeting_id: int) -> list[StoredSegment]:
     rows = conn.execute(
         "SELECT channel, speaker, t_start, t_end, text, text_raw FROM segments"
-        " WHERE meeting_id = ? ORDER BY t_start, channel",
+        " WHERE meeting_id = ? ORDER BY t_start, channel, id",
         (meeting_id,),
     ).fetchall()
     return [

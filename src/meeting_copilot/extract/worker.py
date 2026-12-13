@@ -79,7 +79,7 @@ class Extractor:
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),  # noqa: S108
         }
         try:
-            self._proc = subprocess.Popen(  # noqa: S603 - our own interpreter and module
+            proc = subprocess.Popen(  # noqa: S603 - our own interpreter and module
                 [sys.executable, "-I", "-m", "meeting_copilot.extract.worker", str(child.fileno())],
                 pass_fds=[child.fileno()],
                 stdin=subprocess.DEVNULL,
@@ -88,8 +88,12 @@ class Extractor:
                 env=env,
                 start_new_session=True,  # Ctrl-C in a terminal goes to us, not to it
             )
+        except BaseException:  # no process: our end of the socket would leak
+            parent.close()
+            raise
         finally:
             child.close()
+        self._proc = proc
         self._sock = parent
         self._served = 0
 
@@ -199,10 +203,7 @@ def _recv_exact(sock: socket.socket, n: int, deadline: float) -> bytes:
         if left <= 0:
             raise TimeoutError
         sock.settimeout(left)
-        try:
-            chunk = sock.recv(min(n - len(buf), 1 << 20))
-        except TimeoutError:
-            raise
+        chunk = sock.recv(min(n - len(buf), 1 << 20))
         if not chunk:
             raise EOFError("worker closed the socket")
         buf += chunk

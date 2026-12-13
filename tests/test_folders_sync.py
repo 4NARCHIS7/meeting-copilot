@@ -460,6 +460,42 @@ def test_the_watcher_options_follow_settings():
 # ------------------------------------------------------- failures that may pass, races
 
 
+def test_the_watcher_survives_an_unexpected_error(tmp_path, monkeypatch):
+    """A locked database once must not end the watcher thread for good: "sync now" and the
+    periodic passes would stop until the server restarted."""
+    import sqlite3
+
+    from meeting_copilot.folders import watch
+
+    monkeypatch.setattr(watch, "RESTART_S", 0.01)
+    db = tmp_path / "w.sqlite3"
+    open_db(db).close()
+    calls = []
+
+    class NoExtractor:
+        def close(self):
+            pass
+
+    w = watch.FolderWatcher(db, FakeEmbedder, NoExtractor(), SyncOptions(), watch=False)
+    real_reload = w._reload
+
+    def flaky_reload(conn):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        real_reload(conn)
+
+    monkeypatch.setattr(w, "_reload", flaky_reload)
+    w.start()
+    try:
+        deadline = time.monotonic() + 5
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(calls) >= 2 and w._thread.is_alive()
+    finally:
+        w.stop()
+
+
 def test_a_timeout_is_retried_on_later_passes_up_to_a_limit(env, monkeypatch):
     """A worker too slow under load is not a damaged file: the next passes read it again
     without --retry-failed, and only after MAX_ATTEMPTS in a row does it wait for an edit."""
