@@ -48,7 +48,7 @@ and capped by a daily budget: [docs/decisions/0003-grounded-answers.md](docs/dec
 uv run mc serve          # then open http://127.0.0.1:8765
 ```
 
-- **Live** — a meeting as it happens: transcript split into Me / Them, a rolling summary
+- **Звонок** — a meeting as it happens (live): transcript split into Me / Them, a rolling summary
   and questions that can cite the last minutes of the meeting. The source is a call
   recorded by the Mac agent (it opens here by itself) or a replay of a stored meeting
   ([docs/live-protocol.md](docs/live-protocol.md)).
@@ -61,6 +61,10 @@ uv run mc serve          # then open http://127.0.0.1:8765
 
 Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
+
+Language: the web UI and the Mac agent speak Russian; code, logs, the `mc` command line and
+these docs are in English. Exceptions keep English messages; `ui_text.py` words the ones
+that reach a user in Russian, at the point where they leave the server.
 
 ## Live from the Mac
 
@@ -118,7 +122,7 @@ uv run mc folders remove 1               # disconnect: the index forgets, the fi
 
 **Live: [https://217-30-10-236.sslip.io/](https://217-30-10-236.sslip.io/)**. Open the
 fictional archive, click an example question (answered from the cache, free), replay a
-meeting on the Live tab or upload your own text file. Please do not upload private files.
+meeting on the Звонок tab or upload your own text file. Please do not upload private files.
 
 `MC_MODE=demo` turns the same app into a public demo, deployed with Docker and Caddy
 ([docs/deploy.md](docs/deploy.md)):
@@ -256,6 +260,7 @@ src/meeting_copilot/
   capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live Whisper
                    with drafts and echo suppression, the WebSocket protocol, `mc live-feed`
   jobs.py          background audio transcription, one job at a time
+  ui_text.py       Russian text for errors that reach the web UI or the Mac agent
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
   web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)

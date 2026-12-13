@@ -76,7 +76,7 @@ _NONE = {"нет", "нет.", "—", "-"}
 
 
 class SummaryBudgetError(RuntimeError):
-    pass
+    """A paid summary would go over the daily model budget (MC_LLM_DAILY_BUDGET_USD)."""
 
 
 @dataclass(frozen=True)
@@ -219,7 +219,7 @@ def summarize_segments(
         )
         reservation = ledger.reserve(conn, worst or 0.0, settings.llm_daily_budget_usd)
         if reservation is None:
-            raise SummaryBudgetError("Дневной лимит расходов на модель исчерпан")
+            raise SummaryBudgetError("the daily model budget is spent")
     try:
         return _summarize(conn, llm, request, segments, price, reservation)
     finally:

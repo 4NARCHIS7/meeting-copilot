@@ -120,7 +120,10 @@ def test_summary_failure_becomes_a_notice_not_a_crash(db):
     )
     wait_ended(session)
     notices = [e.data["message"] for e in session.events if e.type == "notice"]
-    assert any("503" in n for n in notices)
+    expected = (
+        "Саммари не обновилось: Не удалось получить ответ модели (gemini HTTP 503: high demand)"
+    )
+    assert expected in notices
     assert len([e for e in session.events if e.type == "segment"]) == 13
 
 

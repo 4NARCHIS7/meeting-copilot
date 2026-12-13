@@ -17,6 +17,7 @@ from meeting_copilot.kb.search import SearchHit
 from meeting_copilot.rag.answer import MAX_QUESTION_CHARS, AskEvent, ask, refusal
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
+from meeting_copilot.ui_text import INTERNAL, llm_failed, user_message
 
 log = logging.getLogger("meeting_copilot.api")
 
@@ -101,15 +102,18 @@ def routes(ctx: AppContext) -> APIRouter:
                         if taken and event.spent_nothing:
                             give_back_quota(conn, quotas)
                             taken = False
-                        yield sse(event.type, event.data)
+                        data = event.data
+                        if event.type == "error":  # the provider's failure, in English
+                            data = {"message": llm_failed(data["message"])}
+                        yield sse(event.type, data)
             except LLMError as exc:  # e.g. no key: the model was never called
                 if taken:
                     with db() as conn:
                         give_back_quota(conn, quotas)
-                yield sse("error", {"message": str(exc)})
+                yield sse("error", {"message": user_message(exc)})
             except Exception:  # never leak internals (paths, SQL) to the client
                 log.exception("ask failed")
-                yield sse("error", {"message": "internal error"})
+                yield sse("error", {"message": INTERNAL})
 
         return stream_response(events(), stream_key)
 

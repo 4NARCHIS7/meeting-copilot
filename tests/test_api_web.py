@@ -137,6 +137,19 @@ def test_audio_upload_becomes_a_meeting(app_env, stereo_wav, isolated_env):
     assert list((isolated_env / "data" / "uploads").iterdir()) == []
 
 
+def test_a_failed_audio_job_says_why_in_russian(app_env):
+    client, app, *_ = app_env
+    job = client.post(
+        "/api/meetings/upload",
+        headers=WEB,
+        files={"file": ("call.wav", b"not audio", "audio/wav")},
+    ).json()["job"]
+    app.state.jobs.wait_idle()
+    failed = client.get(f"/api/jobs/{job['id']}").json()["job"]
+    assert failed["state"] == "error"
+    assert failed["message"].startswith("Не удалось прочитать аудио (")
+
+
 def test_audio_upload_rejects_other_types(app_env):
     client, *_ = app_env
     r = client.post(
@@ -180,7 +193,8 @@ def test_document_upload_limits(app_env, monkeypatch):
         headers=WEB,
         files={"file": ("bad.pdf", b"%PDF-1.7 broken", "application/pdf")},
     )
-    assert r.status_code == 422 and "PDF" in r.json()["detail"]
+    assert r.status_code == 422
+    assert r.json()["detail"] == "bad.pdf: файл повреждён, прочитать его не удалось"
 
 
 # ------------------------------------------------------------------------- live

@@ -39,6 +39,7 @@ from meeting_copilot.capture.server import AgentCall
 from meeting_copilot.capture.vad import VADError
 from meeting_copilot.live import LiveError
 from meeting_copilot.stt.base import EngineUnavailableError
+from meeting_copilot.ui_text import user_message
 
 log = logging.getLogger("meeting_copilot.api")
 
@@ -56,13 +57,13 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
 
     def agent_refusal(ws: WebSocket) -> tuple[int, str] | None:
         if host_name(ws.headers.get("host", "")) not in LOOPBACK_HOSTS:
-            return 403, "Unexpected Host header"
+            return 403, "Неожиданный заголовок Host"
         if not is_loopback_ip(ws.client.host if ws.client else ""):
-            return 403, "Only this computer may connect"
+            return 403, "Подключаться можно только с этого компьютера"
         if "origin" in ws.headers:
-            return 403, "Web pages may not connect here"
+            return 403, "Веб-страницам сюда подключаться нельзя"
         if ws.headers.get(CLIENT_HEADER) != AGENT_CLIENT:
-            return 403, f"Missing {CLIENT_HEADER}: {AGENT_CLIENT} header"
+            return 403, f"Нет заголовка {CLIENT_HEADER}: {AGENT_CLIENT}"
         if state.agent_busy:
             return 409, AGENT_BUSY
         return None
@@ -72,7 +73,9 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
             response = JSONResponse({"detail": detail}, status_code=status)
             await ws.send_denial_response(response)
         else:  # the server cannot answer with a status: closing first means 403
-            await ws.close(code=1008, reason=detail[:120])
+            # A close reason may hold 123 bytes; Russian letters take two each.
+            reason = detail.encode()[:123].decode("utf-8", "ignore")
+            await ws.close(code=1008, reason=reason)
 
     gone = (WebSocketDisconnect, RuntimeError, OSError)  # the agent closed or vanished
 
@@ -86,7 +89,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
             with anyio.fail_after(AGENT_START_TIMEOUT_S):
                 message = await ws.receive()
         except TimeoutError:
-            return "no start message"
+            return "Агент не прислал сообщение start"
         if message["type"] == "websocket.disconnect":
             raise WebSocketDisconnect(message.get("code", 1000))
         try:
@@ -94,13 +97,13 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
         except ValidationError as exc:
             first = exc.errors()[0]
             where = ".".join(str(p) for p in first["loc"]) or "message"
-            return f"bad start message: {where}: {first['msg']}"
+            return f"Неверное сообщение start: {where}: {first['msg']}"
         try:
             vad_model = await anyio.to_thread.run_sync(models.vad)
             engine = await anyio.to_thread.run_sync(models.stt)
             await anyio.to_thread.run_sync(engine.load)
         except (VADError, EngineUnavailableError) as exc:  # says what to fix; no traceback
-            return str(exc)
+            return user_message(exc)
         except Exception:
             log.exception("agent: loading the models failed")
             return "Не удалось загрузить модели распознавания (подробности в логе сервера)"
@@ -115,7 +118,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
                 llm_factory=models.llm,
             )
         except LiveError:
-            return "Сервер занят другими live-сессиями"
+            return "Сервер занят другими звонками и воспроизведениями"
 
     async def record(ws: WebSocket, call: AgentCall) -> str | None:
         """Frames until stop, disconnect, a stop from the web or the length limit.
@@ -129,7 +132,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
                     channel, samples = decode_frame(message["bytes"])
                     await anyio.to_thread.run_sync(call.feed, channel, samples)
                 except (ProtocolError, ValueError) as exc:
-                    return str(exc)
+                    return f"Ошибка протокола: {exc}"
             else:
                 try:
                     kind = json.loads(message.get("text") or "").get("type")
@@ -137,7 +140,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
                     kind = None
                 if kind == "stop":
                     return None
-                return f"unexpected message {kind!r}"
+                return f"Неожиданное сообщение {kind!r}"
             if call.session.stopped:  # the Stop button on the Live screen
                 return None
             if call.too_long:

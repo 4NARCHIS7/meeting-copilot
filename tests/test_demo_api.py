@@ -372,7 +372,8 @@ def test_questions_that_cost_nothing_do_not_use_the_quota(isolated_env):
     app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=failing)
     client = visitor(app)
     for _ in range(3):
-        assert "overloaded" in ask_events(client, "Кто берёт регресс?")["error"]["message"]
+        message = ask_events(client, "Кто берёт регресс?")["error"]["message"]
+        assert message.startswith("Не удалось получить ответ модели (") and "overloaded" in message
     assert failing.calls == 3
     assert client.get("/api/config").json()["demo"]["questions_left"] == 2
 
@@ -743,4 +744,5 @@ def test_an_aes_encrypted_pdf_upload_is_refused_as_unreadable(demo, aes256_pdf):
     """F11: a bad file, not a server error."""
     app, _, _ = demo
     r = visitor(app).post("/api/documents", headers=WEB, files={"file": ("aes.pdf", aes256_pdf)})
-    assert r.status_code == 422 and "cannot read PDF" in r.json()["detail"]
+    assert r.status_code == 422
+    assert r.json()["detail"] == "aes.pdf: файл повреждён, прочитать его не удалось"

@@ -30,6 +30,7 @@ from meeting_copilot.transcripts import (
     save_meeting,
     transcribe_tracks,
 )
+from meeting_copilot.ui_text import UserError, user_message
 from meeting_copilot.workspace import SHARED, Scope
 
 AUDIO_SUFFIXES = frozenset({".wav", ".m4a", ".mp3", ".ogg", ".opus", ".flac", ".aac", ".webm"})
@@ -120,9 +121,9 @@ def routes(ctx: AppContext) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "Встреча не найдена") from None
         except SummaryBudgetError as exc:
-            raise HTTPException(429, str(exc)) from None
+            raise HTTPException(429, user_message(exc)) from None
         except LLMError as exc:
-            raise HTTPException(502, str(exc)) from None
+            raise HTTPException(502, user_message(exc)) from None
         return {"summary": summary_payload(summary)}
 
     @router.post("/api/meetings/{meeting_id}/reindex")
@@ -140,10 +141,10 @@ def routes(ctx: AppContext) -> APIRouter:
                     glossary=glossary() if apply_glossary else None,
                     workspace=workspace,
                 )
-        except NotFoundError as exc:
-            raise HTTPException(404, str(exc)) from None
+        except NotFoundError:
+            raise HTTPException(404, "Встреча не найдена") from None
         except KnowledgeBaseError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise HTTPException(409, user_message(exc)) from None
         return {"meeting_id": meeting_id, "chunks": chunks}
 
     def meetings_full(conn, workspace: str) -> bool:
@@ -198,9 +199,9 @@ def routes(ctx: AppContext) -> APIRouter:
                 # lock, so parallel uploads cannot all pass the check made at request time.
                 with ingest_lock if demo else nullcontext(), db() as conn:
                     if demo and meetings_full(conn, scope.own):
-                        raise ValueError(MEETINGS_FULL)  # the job's message
+                        raise UserError(MEETINGS_FULL)  # the job's message
                     if demo and visitors_chunks(conn) >= settings.demo_max_total_chunks:
-                        raise ValueError(DEMO_FULL)
+                        raise UserError(DEMO_FULL)
                     meeting_id = save_meeting(
                         conn,
                         title=meeting_title,

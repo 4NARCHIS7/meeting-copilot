@@ -11,7 +11,7 @@ import { LivePage } from "./live.mjs";
 import { Empty, html } from "./ui.mjs";
 
 const TABS = [
-  ["live", "Live"],
+  ["live", "Звонок"],
   ["archive", "Архив встреч"],
   ["kb", "База знаний"],
 ];

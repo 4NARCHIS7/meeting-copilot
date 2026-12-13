@@ -31,7 +31,7 @@ from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.stt.base import EngineUnavailableError, Segment, STTEngine
+from meeting_copilot.stt.base import Segment, STTEngine, mlx_missing
 from meeting_copilot.transcripts import load_segments
 
 URL = f"ws://127.0.0.1{AGENT_PATH}"
@@ -302,14 +302,14 @@ def test_a_second_agent_is_refused_while_the_first_loads_its_models(isolated_env
     ("url", "headers", "client_addr", "detail"),
     [
         # Every browser sends an Origin on a WebSocket handshake, even to its own server.
-        (URL, AGENT | {"Origin": "http://127.0.0.1:8765"}, LOOPBACK, "Web pages"),
-        (URL, AGENT | {"Origin": "https://evil.example"}, LOOPBACK, "Web pages"),
+        (URL, AGENT | {"Origin": "http://127.0.0.1:8765"}, LOOPBACK, "Веб-страницам"),
+        (URL, AGENT | {"Origin": "https://evil.example"}, LOOPBACK, "Веб-страницам"),
         (URL, {}, LOOPBACK, "x-mc-client"),
         (URL, {"X-MC-Client": "web"}, LOOPBACK, "x-mc-client"),
         # DNS rebinding: a loopback address under a foreign name.
         (f"ws://evil.example{AGENT_PATH}", dict(AGENT), LOOPBACK, "Host"),
-        (URL, dict(AGENT), ("192.168.1.20", 50000), "Only this computer"),
-        (URL, dict(AGENT), ("testclient", 50000), "Only this computer"),
+        (URL, dict(AGENT), ("192.168.1.20", 50000), "только с этого компьютера"),
+        (URL, dict(AGENT), ("testclient", 50000), "только с этого компьютера"),
     ],
     ids=["own-origin", "foreign-origin", "no-client", "web-client", "rebinding", "lan", "name"],
 )
@@ -335,12 +335,15 @@ def test_ipv4_mapped_loopback_is_loopback():
 @pytest.mark.parametrize(
     ("message", "error"),
     [
-        ({"type": "start", "channels": []}, "bad start message: channels"),
+        ({"type": "start", "channels": []}, "Неверное сообщение start: channels"),
         ({"type": "start", "channels": ["me", "me"]}, "channels must not repeat"),
-        ({"type": "start", "channels": ["left"]}, "bad start message: channels.0"),
-        ({"type": "start", "channels": ["me"], "protocol": 2}, "bad start message: protocol"),
-        ({"type": "start", "channels": ["me"], "extra": 1}, "bad start message: extra"),
-        ({"type": "hello"}, "bad start message: type"),
+        ({"type": "start", "channels": ["left"]}, "Неверное сообщение start: channels.0"),
+        (
+            {"type": "start", "channels": ["me"], "protocol": 2},
+            "Неверное сообщение start: protocol",
+        ),
+        ({"type": "start", "channels": ["me"], "extra": 1}, "Неверное сообщение start: extra"),
+        ({"type": "hello"}, "Неверное сообщение start: type"),
     ],
 )
 def test_a_bad_start_message_is_an_error(isolated_env, message, error):
@@ -358,7 +361,7 @@ def test_no_start_message_in_time_is_an_error(isolated_env, monkeypatch):
     monkeypatch.setattr(agent, "AGENT_START_TIMEOUT_S", 0.05)
     _, app = local(isolated_env)
     with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
-        assert ws.receive_json() == {"type": "error", "message": "no start message"}
+        assert ws.receive_json() == {"type": "error", "message": "Агент не прислал сообщение start"}
 
 
 @pytest.mark.parametrize(
@@ -494,10 +497,11 @@ def test_the_demo_server_speaks_no_websocket(isolated_env):
 def test_an_engine_that_cannot_run_tells_the_agent_why(isolated_env):
     class Unavailable(LevelSTT):
         def load(self) -> None:
-            raise EngineUnavailableError("whisper-mlx runs only on Apple Silicon")
+            raise mlx_missing("whisper-mlx")
 
     _, app = local(isolated_env, stt=Unavailable())
     with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
         reply = start(ws, channels=["me"])
-    assert reply == {"type": "error", "message": "whisper-mlx runs only on Apple Silicon"}
+    assert reply["type"] == "error"
+    assert reply["message"].startswith("whisper-mlx работает только на Mac с Apple Silicon")
     assert app.state.hub.list() == []

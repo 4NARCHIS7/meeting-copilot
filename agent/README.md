@@ -37,13 +37,13 @@ agent/.build/release/mc-agent --check              # terminal 2: is the server t
 agent/.build/release/mc-agent --title "Планёрка"   # record a call
 ```
 
-Open http://127.0.0.1:8765, tab **Live**: the call appears there by itself, with the badge
+Open http://127.0.0.1:8765, tab **Звонок**: the call appears there by itself, with the badge
 «звонок с Mac». Lines in grey italics are drafts that are still being spoken; they turn into
 final text when the phrase ends.
 
 **Ctrl+C** ends the call: the server transcribes the last phrases, saves the meeting to the
 archive, indexes it for search and prints a link. A second Ctrl+C leaves at once (the server
-still saves what it received). **Остановить** on the Live tab ends the call too.
+still saves what it received). **Остановить** on the Звонок tab ends the call too.
 
 | Option | |
 |---|---|
@@ -78,7 +78,7 @@ for a 2×2 pixel picture once a second and drops it.
 
 A working microphone always hears some noise. If the «я» channel sends nothing, or only
 exact zeros, for 10 s during a call, the agent prints a warning in the terminal with the
-input device it uses, and the Live tab shows the same warning, so a call is not recorded
+input device it uses, and the Звонок tab shows the same warning, so a call is not recorded
 without your side unnoticed. Both say so again when the sound is back.
 
 `mc-agent --test-audio` checks the sound without the server and sends nothing anywhere:
