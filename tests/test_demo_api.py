@@ -415,21 +415,21 @@ def test_sandbox_limits_on_documents(isolated_env):
 def test_parallel_uploads_cannot_pass_the_document_limit(isolated_env, monkeypatch):
     """Four uploads at once into a sandbox with room for two. All four pass the early
     check together; the check under the indexing lock lets exactly two in."""
-    from meeting_copilot import api
+    from meeting_copilot.api import context, documents
 
-    monkeypatch.setattr(api, "UPLOAD_SLOTS", 4)  # all four in progress at once
+    monkeypatch.setattr(context, "UPLOAD_SLOTS", 4)  # all four in progress at once
     settings = demo_settings(isolated_env, demo_max_documents=2)
     app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
     client = visitor(app)
     client.get("/api/config")  # one visitor: the cookie is set before the uploads start
     together = threading.Barrier(4, timeout=10)
-    save = api._save_limited
+    save = documents.save_limited
 
     def save_then_wait(*args):
         save(*args)
         together.wait()  # nobody reaches the lock before all four passed the early check
 
-    monkeypatch.setattr(api, "_save_limited", save_then_wait)
+    monkeypatch.setattr(documents, "save_limited", save_then_wait)
     codes: list[int] = []
 
     def send(i: int) -> None:
@@ -446,7 +446,7 @@ def test_parallel_uploads_cannot_pass_the_document_limit(isolated_env, monkeypat
 
 
 def test_parallel_audio_uploads_cannot_pass_the_meeting_limit(isolated_env, stereo_wav):
-    from meeting_copilot.api import MEETINGS_FULL
+    from meeting_copilot.api.context import MEETINGS_FULL
     from meeting_copilot.stt.fake import FakeSTT
 
     settings = demo_settings(isolated_env, demo_max_documents=1, demo_audio_upload=True)
@@ -550,7 +550,7 @@ class HandsOverAfterCheck:
 
 
 def _race(monkeypatch, table: str, hook) -> None:
-    import meeting_copilot.api as api_module
+    from meeting_copilot.api import context as api_module
 
     real = api_module.connect
     pending = [hook]
@@ -656,16 +656,16 @@ def test_visitors_together_cannot_fill_the_database(isolated_env):
 
 def test_uploads_wait_briefly_for_a_slot_then_get_503(isolated_env, monkeypatch):
     """F08: only a few uploads at once; the next one is refused before it is written to disk."""
-    from meeting_copilot import api
+    from meeting_copilot.api import context, documents
 
-    monkeypatch.setattr(api, "UPLOAD_WAIT_S", 0.1)
+    monkeypatch.setattr(context, "UPLOAD_WAIT_S", 0.1)
     app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=CountingLLM())
     client = visitor(app)
     saved = []
-    save = api._save_limited
-    monkeypatch.setattr(api, "_save_limited", lambda *args: saved.append(args) or save(*args))
+    save = documents.save_limited
+    monkeypatch.setattr(documents, "save_limited", lambda *args: saved.append(args) or save(*args))
     slots = app.state.upload_slots
-    taken = [slots.acquire(timeout=0) for _ in range(api.UPLOAD_SLOTS)]
+    taken = [slots.acquire(timeout=0) for _ in range(context.UPLOAD_SLOTS)]
     assert all(taken)
     r = upload(client, "a.txt", "Документ.")
     assert r.status_code == 503 and r.headers["retry-after"]
@@ -679,14 +679,14 @@ def test_uploads_wait_briefly_for_a_slot_then_get_503(isolated_env, monkeypatch)
 def test_documents_are_parsed_before_waiting_for_the_indexing_lock(isolated_env, monkeypatch):
     """F08: parsing and chunking need no lock, and the request's copy of the file is freed
     before the parsing starts. Only storing the document waits for the lock."""
-    from meeting_copilot import api
+    from meeting_copilot.api import documents
 
     app = create_app(demo_settings(isolated_env), embedder=FakeEmbedder(), llm=CountingLLM())
     client = visitor(app)
     client.get("/api/config")
     received, closed_when_parsed = [], []
     parsed = threading.Event()
-    save, prepare = api._save_limited, api.prepare_document
+    save, prepare = documents.save_limited, documents.prepare_document
 
     def save_spy(upload_file, *args):
         received.append(upload_file)
@@ -697,8 +697,8 @@ def test_documents_are_parsed_before_waiting_for_the_indexing_lock(isolated_env,
         parsed.set()
         return prepare(*args, **kwargs)
 
-    monkeypatch.setattr(api, "_save_limited", save_spy)
-    monkeypatch.setattr(api, "prepare_document", prepare_spy)
+    monkeypatch.setattr(documents, "save_limited", save_spy)
+    monkeypatch.setattr(documents, "prepare_document", prepare_spy)
     replies = []
     with app.state.ingest_lock:  # somebody else's document is being stored
         sender = threading.Thread(

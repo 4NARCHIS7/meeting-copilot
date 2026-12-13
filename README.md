@@ -247,8 +247,9 @@ src/meeting_copilot/
     summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag;
                    Office / scan generators and the folder indexing benchmark
-  api.py           FastAPI: UI, meetings, documents, audio jobs, summaries, ask (SSE),
-                   live sessions (SSE); loopback/Origin/CSRF guard and security headers
+  api/             FastAPI, one module per part: meetings (summaries, audio jobs),
+                   documents, folders, ask (SSE), live sessions (SSE), the Mac agent's
+                   WebSocket; app.py: loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
   capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live Whisper
                    with drafts and echo suppression, the WebSocket protocol, `mc live-feed`

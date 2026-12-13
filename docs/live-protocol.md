@@ -14,7 +14,7 @@ The UI cannot tell them apart.
 | `GET /api/live/{id}/events` | The event stream (Server-Sent Events) |
 | `POST /api/ask` `{"question": "...", "live_session_id": "<id>"}` | A question that may cite the last minutes of this meeting |
 
-Write requests need the `X-MC-Client: web` header (see `api.py`).
+Write requests need the `X-MC-Client: web` header (see `api/app.py`).
 
 ## Event stream
 

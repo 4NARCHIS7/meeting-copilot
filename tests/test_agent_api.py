@@ -21,8 +21,7 @@ from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
 from test_demo_api import demo_settings
 
-from meeting_copilot import api
-from meeting_copilot.api import create_app
+from meeting_copilot.api import agent, context, create_app
 from meeting_copilot.audio import Channel
 from meeting_copilot.capture import vad
 from meeting_copilot.capture.protocol import AGENT_PATH, encode_frame
@@ -328,8 +327,9 @@ def test_anything_but_the_local_agent_is_refused(isolated_env, url, headers, cli
 
 
 def test_ipv4_mapped_loopback_is_loopback():
-    assert api._is_loopback_ip("::ffff:127.0.0.1") and api._is_loopback_ip("::1")
-    assert not api._is_loopback_ip("::ffff:10.0.0.1") and not api._is_loopback_ip("localhost")
+    assert context.is_loopback_ip("::ffff:127.0.0.1") and context.is_loopback_ip("::1")
+    assert not context.is_loopback_ip("::ffff:10.0.0.1")
+    assert not context.is_loopback_ip("localhost")
 
 
 @pytest.mark.parametrize(
@@ -355,7 +355,7 @@ def test_a_bad_start_message_is_an_error(isolated_env, message, error):
 
 
 def test_no_start_message_in_time_is_an_error(isolated_env, monkeypatch):
-    monkeypatch.setattr(api, "AGENT_START_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(agent, "AGENT_START_TIMEOUT_S", 0.05)
     _, app = local(isolated_env)
     with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
         assert ws.receive_json() == {"type": "error", "message": "no start message"}
