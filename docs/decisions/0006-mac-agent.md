@@ -132,7 +132,8 @@ server path without the agent):
 - A call is transcribed live and lands in the archive and the search index like any other
   meeting; the Live tab opens it by itself.
 - The Mac needs two permissions, granted to the terminal that runs the agent (a command-line
-  tool has no bundle of its own). A signed `.app` would hold them itself: later.
+  tool has no bundle of its own). A signed `.app` would hold them itself: done in ADR 0008,
+  the menu bar app.
 - System audio is the whole Mac: a video with speech playing during the call ends up in
   «Собеседник». Everyone on the other side is one speaker.
 - Text appears 2–4 s after a phrase ends, because Whisper transcribes whole phrases. A

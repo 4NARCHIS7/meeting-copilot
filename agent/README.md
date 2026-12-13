@@ -1,8 +1,13 @@
-# mc-agent: live capture on the Mac
+# Live capture on the Mac: the menu bar app and mc-agent
 
-A small command-line tool that records a call on this Mac and streams it to the local
-Meeting Copilot server (`mc serve`). Speech recognition, the transcript and saving all
-happen on the server; the agent only captures, converts and sends.
+Records a call on this Mac and streams it to the local Meeting Copilot server
+(`mc serve`). Speech recognition, the transcript and saving all happen on the server; the
+agent only captures, converts and sends. Two front ends run the same call:
+
+- **Meeting Copilot in the menu bar**: one button starts and ends a call, and the app
+  starts the server itself when none is running. It holds the macOS permissions itself.
+- **`mc-agent`**, a command-line tool: the same call from a terminal, plus `--check` and
+  `--test-audio`.
 
 - **Собеседник** (`them`): the call's audio, i.e. everything the Mac plays (Zoom, Meet in a
   browser, Telegram, any app), except the agent's own sound.
@@ -21,15 +26,73 @@ saves only the text.
 - Swift 6: the Xcode Command Line Tools are enough (`xcode-select --install`), Xcode is not
   needed.
 
-## Build
+## The menu bar app
+
+### Build and install
+
+```bash
+agent/app/make-app.sh --install        # -> /Applications/Meeting Copilot.app
+open "/Applications/Meeting Copilot.app"
+```
+
+Without `--install` the app stays in `agent/.build/Meeting Copilot.app`. The script builds
+the `mc-menubar` product, wraps it in an app bundle (menu bar only, no Dock icon) and signs
+it ad hoc: no Apple Developer account is needed, but the app is for this Mac, not for
+handing out (not notarized).
+
+### Use
+
+Click the waveform in the menu bar: a meeting title (optional), which channels to record,
+and **Начать звонок**.
+
+- **The server.** If no server answers on `127.0.0.1:8765`, the app runs `uv run mc serve`
+  in the clone it was built from, waits until it answers and goes on with the call. Its
+  output goes to `~/Library/Logs/Meeting Copilot/server.log`. That server stops when the app
+  quits; a server you started in a terminal is never touched.
+- **During the call** the menu bar shows its time, the menu shows both channels' levels and
+  the same warnings as the terminal (a silent microphone, a switched input). **Закончить
+  звонок** ends it; **Остановить** on the web does too.
+- **At the end** the menu shows what the server saved and **Открыть встречу #N**. Quitting
+  the app mid-call ends the call properly first.
+- **Открыть вкладку «Звонок»** opens the web UI (and starts the server if needed).
+
+### Permissions
+
+They belong to the app, «Meeting Copilot», not to a terminal:
+
+1. **Microphone**: a system dialog on the first call.
+2. **Screen & System Audio Recording**: on the first call macOS shows its request and the
+   menu says what is missing. Turn on Meeting Copilot in *System Settings → Privacy &
+   Security → Screen & System Audio Recording*, then press **Перезапустить приложение** in
+   the menu: macOS gives this permission to an app only when it starts.
+
+The ad hoc signature changes with every build, and macOS ties the permissions to it: after a
+rebuild it may ask again. If the switch is on but the app still has no access, remove
+Meeting Copilot from the list (the "−" button) and allow it anew.
+
+### Settings
+
+The defaults fit a Mac where the app was built from a clone of the repository. Otherwise:
+
+```bash
+# the server on another port (MC_API_PORT in .env)
+defaults write io.github.4narchis7.meeting-copilot server ws://127.0.0.1:PORT/api/live/agent
+# the clone to start `uv run mc serve` in
+defaults write io.github.4narchis7.meeting-copilot projectFolder /path/to/meeting-copilot
+```
+
+## The command line: mc-agent
+
+### Build
 
 ```bash
 cd agent
-swift build -c release      # -> agent/.build/release/mc-agent
-swift test                  # wire format, timeline, options, level meter, audio formats, timing
+swift build -c release      # -> agent/.build/release/mc-agent (and mc-menubar)
+swift test                  # wire format, timeline, options, level meter, audio formats,
+                            # timing, the channel watch, the menu's states
 ```
 
-## Use
+### Use
 
 ```bash
 uv run mc serve                                    # terminal 1: the server (local mode)
@@ -43,7 +106,8 @@ final text when the phrase ends.
 
 **Ctrl+C** ends the call: the server transcribes the last phrases, saves the meeting to the
 archive, indexes it for search and prints a link. A second Ctrl+C leaves at once (the server
-still saves what it received). **Остановить** on the Звонок tab ends the call too.
+still saves what it received). Before the recording begins (the server still loading its
+models), Ctrl+C cancels the call. **Остановить** on the Звонок tab ends the call too.
 
 | Option | |
 |---|---|
@@ -59,7 +123,7 @@ Headphones give the cleanest transcript. With speakers the microphone also hears
 side; the server recognises such echoes and drops them (they are counted in the final
 report as «Эхо динамиков убрано»).
 
-## Permissions
+### Permissions
 
 macOS asks once, for the **terminal app** that runs the agent (Terminal, iTerm, the
 terminal of your editor), not for `mc-agent` itself:
@@ -78,8 +142,9 @@ for a 2×2 pixel picture once a second and drops it.
 
 A working microphone always hears some noise. If the «я» channel sends nothing, or only
 exact zeros, for 10 s during a call, the agent prints a warning in the terminal with the
-input device it uses, and the Звонок tab shows the same warning, so a call is not recorded
-without your side unnoticed. Both say so again when the sound is back.
+input device it uses (the menu bar app shows it in its menu and a warning sign in the menu
+bar), and the Звонок tab shows the same warning, so a call is not recorded without your
+side unnoticed. They say so again when the sound is back.
 
 `mc-agent --test-audio` checks the sound without the server and sends nothing anywhere:
 6 s through ScreenCaptureKit, as in a call, then 6 s of the microphone straight from Core
@@ -122,10 +187,19 @@ ScreenCaptureKit stream ── .audio ──────▶ Converter ──▶ 
   channels, which the server's echo check relies on.
 - `Link`: URLSession's WebSocket. It sends no `Origin` header and adds `X-MC-Client: agent`:
   that is how the server tells the agent from a web page.
+- `Call`: one call from start to end (the handshake, the capture, a restart when the input
+  switches, the 10 s watch over each channel, the end). It reports each step as a
+  `CallEvent`; the terminal prints them, the menu bar app turns them into its `MenuModel`.
 
-`Sources/AgentCore` holds everything that needs no microphone, screen or network and is
-covered by `swift test`; `Sources/mc-agent` holds ScreenCaptureKit, AVFoundation and
-URLSession.
+| Folder | |
+|---|---|
+| `Sources/AgentCore` | everything that needs no microphone, screen or network: the wire format, timeline, level meter, the channel watch, the menu's states and wording; covered by `swift test` |
+| `Sources/AgentMac` | the call on this Mac: ScreenCaptureKit, Core Audio, URLSession |
+| `Sources/mc-agent` | the command line |
+| `Sources/MenuBar` | the menu bar app (SwiftUI `MenuBarExtra`) and the server it starts |
+| `app/` | the app bundle's `Info.plist` and `make-app.sh` |
+
+Design and alternatives: [ADR 0008](../docs/decisions/0008-menu-bar-app.md).
 
 ## Known limits
 
@@ -133,5 +207,6 @@ URLSession.
   up in the transcript as «Собеседник» too (sounds without speech are skipped).
 - All other participants are one channel, «Собеседник»; they are not told apart.
 - Text appears 2–4 s after a phrase ends: Whisper transcribes whole phrases.
-- The permission belongs to the terminal app, because the agent is a command-line tool, not
-  a signed app bundle.
+- With `mc-agent` the permissions belong to the terminal app, because a command-line tool has
+  no bundle of its own. The menu bar app holds them itself, but it is signed ad hoc, not
+  notarized: built on this Mac, for this Mac.

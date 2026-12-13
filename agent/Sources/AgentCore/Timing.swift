@@ -1,4 +1,5 @@
-// Small timing helpers: the first of two waits, once-only completion, debounced restarts.
+// Small timing helpers: the first of two waits, once-only completion, debounced restarts,
+// a one-shot latch to wait on.
 import Foundation
 
 /// Runs its block the first time only.
@@ -14,6 +15,40 @@ public final class Once: @unchecked Sendable {
             return !done
         }
         if first { block() }
+    }
+}
+
+/// Opens once and stays open; whoever waits on it goes on when it opens, at once if it is
+/// already open. Ends a call: Ctrl+C in the terminal, the button in the menu bar, a capture
+/// that stopped.
+public final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    public init() {}
+
+    public var isOpen: Bool { lock.withLock { released } }
+
+    public func release() {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            if released { return [] }
+            released = true
+            defer { waiting = [] }
+            return waiting
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    public func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let already = lock.withLock { () -> Bool in
+                if released { return true }
+                waiting.append(c)
+                return false
+            }
+            if already { c.resume() }
+        }
     }
 }
 

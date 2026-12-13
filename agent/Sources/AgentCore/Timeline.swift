@@ -75,6 +75,12 @@ public struct LevelMeter: Sendable {
         return 20 * log10(max(rms, 1e-5))
     }
 
+    /// How full a level meter is, 0...1, for -60...0 dBFS; nil (no sound) is empty.
+    public static func fraction(_ db: Double?) -> Double {
+        guard let db else { return 0 }
+        return ((db + 60) / 60).clamped(to: 0...1)
+    }
+
     /// A ten-step bar for -60...0 dBFS.
     public static func bar(_ db: Double?) -> String {
         guard let db else { return "  нет звука " }

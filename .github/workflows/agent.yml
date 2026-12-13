@@ -1,4 +1,4 @@
-# The Mac capture agent (Swift, agent/): release build and tests on macOS. Runs only when the
+# The Mac capture agent (Swift, agent/): release build, tests and the menu bar app on macOS. Runs only when the
 # agent or this file changes: a macOS runner can take a while to get, and Python-only
 # changes (Dependabot's weekly updates among them) need none. Can also be started by hand
 # (Actions -> Agent -> Run workflow).
@@ -42,3 +42,16 @@ jobs:
 
       - name: The binary runs
         run: .build/release/mc-agent --help
+
+      # The bundle: Info.plist, ad hoc signature. Then the app is launched and must still be
+      # running a few seconds later (a crash at launch shows here; nothing is recorded, a
+      # call starts only from the menu).
+      - name: The menu bar app
+        run: |
+          app/make-app.sh
+          plutil -p ".build/Meeting Copilot.app/Contents/Info.plist"
+          ".build/Meeting Copilot.app/Contents/MacOS/mc-menubar" &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill "$pid"
