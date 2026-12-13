@@ -216,6 +216,9 @@ def cmd_bench_tts(_settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+SET_PRICES = "set MC_LLM_PRICE_INPUT_PER_MTOK and MC_LLM_PRICE_OUTPUT_PER_MTOK"
+
+
 def _with_llm_overrides(settings: Settings, args: argparse.Namespace) -> Settings:
     update: dict[str, object] = {}
     if getattr(args, "provider", None):
@@ -251,7 +254,7 @@ def cmd_ask(settings: Settings, args: argparse.Namespace) -> int:
                 print(f"  ! {w}")
             u = a.get("usage")
             if u:
-                cost = "—" if u["cost_usd"] is None else f"${u['cost_usd']:.6f}"
+                cost = "unknown price" if u["cost_usd"] is None else f"${u['cost_usd']:.6f}"
                 print(
                     f"  {a['provider']}/{a['model']}: {u['input_tokens']} in / "
                     f"{u['output_tokens']} out tokens, {cost}, first token {a['ttft_ms']} ms, "
@@ -278,6 +281,8 @@ def cmd_usage(settings: Settings, args: argparse.Namespace) -> int:
         f"Spent today: ${spent_today(conn):.4f}"
         f" of ${settings.llm_daily_budget_usd:.2f} daily budget"
     )
+    if any(r.cost_usd is None for r in rows):
+        print(f"Calls with an unknown cost are not counted: {SET_PRICES}.")
     return 0
 
 
@@ -298,7 +303,7 @@ def cmd_rag_eval(settings: Settings, args: argparse.Namespace) -> int:
     if not llm.local and price != FREE:
         n = len(load_questions(args.corpus / "questions.toml"))
         worst = worst_case_cost(n, price, settings.rag_top_k, settings.llm_max_output_tokens)
-        bound = "unknown (set MC_LLM_PRICE_*_PER_MTOK)" if worst is None else f"${worst:.4f}"
+        bound = f"unknown ({SET_PRICES})" if worst is None else f"${worst:.4f}"
         print(f"{llm.provider}/{llm.model} is a paid API: {n} questions, worst case {bound}.")
         if not args.yes:
             print("Nothing was sent. Re-run with --yes to spend it.")
@@ -337,7 +342,7 @@ def cmd_seed_demo(settings: Settings, args: argparse.Namespace) -> int:
     price = price_for(llm.provider, llm.model, settings)
     if not llm.local and price != FREE:
         worst = plan.worst_case_usd(price, llm.model)
-        bound = "unknown (set MC_LLM_PRICE_*_PER_MTOK)" if worst is None else f"${worst:.4f}"
+        bound = f"unknown ({SET_PRICES})" if worst is None else f"${worst:.4f}"
         print(f"{llm.provider}/{llm.model} is a paid API: {plan.calls} calls, worst case {bound}.")
         if not args.yes:
             print("Nothing was sent. Re-run with --yes to spend it.")
@@ -367,22 +372,30 @@ def server_options(settings: Settings) -> dict[str, Any]:
 
 
 def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
-
     from meeting_copilot.api import create_app
+    from meeting_copilot.rag.llm import LLMError, create_llm
+    from meeting_copilot.rag.usage import price_for
 
     if settings.mode is Mode.DEMO:
-        from meeting_copilot.rag.llm import create_llm
-        from meeting_copilot.rag.usage import price_for
-
         llm = create_llm(settings)  # a missing key stops the server here, not a visitor
         if not llm.local and price_for(llm.provider, llm.model, settings) is None:
             print(
                 f"{llm.provider}/{llm.model} has no known price, so the daily budget could"
-                " not cap a public demo. Pick a model with a built-in price or set"
-                " MC_LLM_PRICE_INPUT_PER_MTOK and MC_LLM_PRICE_OUTPUT_PER_MTOK.",
+                f" not cap a public demo. Pick a model with a built-in price or {SET_PRICES}.",
                 file=sys.stderr,
             )
             return 2
+    else:
+        try:
+            llm = create_llm(settings)
+        except LLMError:
+            llm = None  # no key yet: an answer says so itself, search works without one
+        if llm and not llm.local and price_for(llm.provider, llm.model, settings) is None:
+            print(
+                f"Warning: {llm.provider}/{llm.model} has no known price, so its cost is not"
+                f" logged and the daily budget does not cap it: {SET_PRICES}.",
+                file=sys.stderr,
+            )
     from meeting_copilot.jobs import remove_orphan_uploads
 
     remove_orphan_uploads(settings.data_dir)  # audio of jobs a crash took away

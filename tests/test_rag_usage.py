@@ -42,6 +42,33 @@ def test_openrouter_claude_models_cost_what_anthropic_charges():
     assert cost_usd(long, haiku, "claude-haiku-5-5") == pytest.approx(0.075)
 
 
+def test_every_claude_model_has_a_price():
+    """Any model can be compared on price: platform.claude.com pricing, 2026-12-13."""
+    s = load_settings()
+    expected = {
+        "claude-fable-5-2": (8.0, 40.0, 10.0, 0.20),
+        "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
+        "claude-opus-4-7": (5.0, 25.0, 6.25, 0.50),
+        "claude-sonnet-5": (2.0, 10.0, 2.50, 0.20),
+        "claude-sonnet-4-6": (3.0, 15.0, 3.75, 0.30),
+        "claude-haiku-4-5": (1.0, 5.0, 1.25, 0.10),
+    }
+    for model, (inp, out, write, read) in expected.items():
+        price = price_for("claude", model, s)
+        assert (price.input, price.output, price.cache_write, price.cache_read) == (
+            inp,
+            out,
+            write,
+            read,
+        ), model
+    # Pinned snapshots and OpenRouter's names cost the same as the model itself.
+    assert price_for("claude", "claude-haiku-4-5-20251001", s) == CLAUDE_PRICES["claude-haiku-4-5"]
+    assert (
+        price_for("openrouter", "anthropic/claude-opus-4.7", s) == CLAUDE_PRICES["claude-opus-4-7"]
+    )
+    assert price_for("claude", "claude-unreleased-9", s) is None
+
+
 def test_cost_calculation():
     usage = Usage(input_tokens=10_000, output_tokens=500, cache_read_tokens=1000)
     sonnet = CLAUDE_PRICES["claude-sonnet-5-5"]

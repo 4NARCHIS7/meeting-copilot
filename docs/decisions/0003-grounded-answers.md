@@ -17,7 +17,10 @@ instructions for the model. Spending on paid models must be visible and capped.
   every citation carries `cited_text`, an exact span of the source. Live answers use
   `claude-haiku-5-5` with thinking disabled and effort `low`. Sonnet 5.5 uses
   `between_tools`. Opus 5.5 cannot disable thinking, so it runs at effort `low`. Sonnet
-  and Opus have server-side refusal fallbacks enabled.
+  and Opus have server-side refusal fallbacks enabled. Since 2026-12-13 `claude` is the
+  default provider, and every model the API serves (Fable, Opus, Sonnet, Haiku, older
+  generations included) has a built-in price and low-latency options, to compare models on
+  price and quality.
 - `gemini`: a preset over Google's OpenAI-compatible endpoint, with `gemini-3.5-flash-lite`
   and `reasoning_effort: low` by default (measured below). Gemini 3 cannot turn thinking off. Thinking tokens
   are billed as output, whether a server reports them in `completion_tokens` or only in

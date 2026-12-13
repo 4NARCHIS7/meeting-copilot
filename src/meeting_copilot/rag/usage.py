@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from meeting_copilot.config import Settings
-from meeting_copilot.rag.llm import Usage
+from meeting_copilot.rag.llm import Usage, claude_name
 
 
 @dataclass(frozen=True)
@@ -33,20 +33,32 @@ class Price:
 
 FREE = Price(0.0, 0.0, 0.0, 0.0)
 
-# platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-01); 5-minute cache writes.
+# platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-13); 5-minute cache writes.
+# Every model the API serves, so any of them can be compared on price and quality.
+_OPUS_5 = Price(5.0, 25.0, 6.25, 0.50)
+_FABLE_5_1 = Price(10.0, 50.0, 12.50, 0.25)
+_FABLE_5_2 = Price(8.0, 40.0, 10.0, 0.20)
 CLAUDE_PRICES: dict[str, Price] = {
+    "claude-fable-5-2": _FABLE_5_2,
+    "claude-mythos-5-2": _FABLE_5_2,
+    "claude-fable-5-1": _FABLE_5_1,
+    "claude-mythos-5-1": _FABLE_5_1,
+    "claude-fable-5": Price(10.0, 50.0, 12.50, 1.0),
+    "claude-mythos-5": Price(10.0, 50.0, 12.50, 1.0),
     "claude-opus-5-5": Price(4.0, 20.0, 5.0, 0.20),
+    "claude-opus-5": _OPUS_5,
+    "claude-opus-4-8": _OPUS_5,
+    "claude-opus-4-7": _OPUS_5,
+    "claude-opus-4-6": _OPUS_5,
+    "claude-opus-4-5": _OPUS_5,
     "claude-sonnet-5-5": Price(2.0, 10.0, 2.50, 0.10),
+    "claude-sonnet-5": Price(2.0, 10.0, 2.50, 0.20),
+    "claude-sonnet-4-6": Price(3.0, 15.0, 3.75, 0.30),
     "claude-haiku-5-5": Price(0.10, 0.50, 0.125, 0.01),
+    "claude-haiku-4-5": Price(1.0, 5.0, 1.25, 0.10),
 }
 # OpenRouter charges Anthropic's prices for the same models (openrouter.ai/api/v1/models,
 # checked 2026-12-04); its names differ: "anthropic/claude-haiku-5.5".
-
-
-def claude_name(model: str) -> str:
-    """Anthropic's model name, also for OpenRouter's "anthropic/claude-haiku-5.5"."""
-    return model.removeprefix("anthropic/").replace(".", "-")
-
 
 # Haiku 5.5 charges more when the whole prompt is over 100k tokens (never the case here).
 HAIKU_LONG_PROMPT = Price(0.50, 2.50, 0.625, 0.05)
@@ -82,8 +94,8 @@ def price_for(
     """None means unknown: tokens are logged, cost is not, and the budget cannot apply."""
     if provider in ("fake", "ollama"):
         return FREE
-    if provider == "claude" and model in CLAUDE_PRICES:
-        return CLAUDE_PRICES[model]
+    if provider == "claude" and (price := CLAUDE_PRICES.get(claude_name(model))):
+        return price
     if (
         provider == "openrouter"
         and model.startswith("anthropic/")

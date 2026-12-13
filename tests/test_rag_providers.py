@@ -152,6 +152,34 @@ def test_claude_sonnet_uses_between_tools_and_refusal_fallbacks():
     assert "server-side-fallback-2026-07-01" in seen["beta"]
 
 
+@pytest.mark.parametrize(
+    ("model", "thinking", "effort", "fallbacks"),
+    [
+        ("claude-fable-5-2", None, "low", "default"),  # always thinks: effort only
+        ("claude-opus-5", None, "low", "default"),
+        ("claude-opus-4-8", None, "low", None),  # thinks only when asked
+        ("claude-sonnet-5", {"type": "disabled"}, "low", None),
+        ("claude-haiku-4-5-20251001", None, None, None),  # a snapshot; rejects `effort`
+    ],
+)
+def test_every_claude_model_gets_options_it_accepts(model, thinking, effort, fallbacks):
+    """Models are compared on equal terms: low latency, within what each one allows."""
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse(CLAUDE_STREAM)
+        )
+
+    list(claude_with(handler, model=model).stream(REQUEST))
+    body = seen["body"]
+    assert body["model"] == model
+    assert body.get("thinking") == thinking
+    assert body.get("output_config", {}).get("effort") == effort
+    assert body.get("fallbacks") == fallbacks
+
+
 def test_claude_refusal_stop_reason_is_reported():
     stream = [e for e in CLAUDE_STREAM if e["type"] != "message_delta"]
     stream.insert(

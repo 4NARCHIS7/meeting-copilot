@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     max_audio_mb: int = Field(default=200, ge=1, le=2000)
 
     # Answering questions (stage 3)
-    llm_provider: LLMProviderName = LLMProviderName.GEMINI  # same as .env.example
+    llm_provider: LLMProviderName = LLMProviderName.CLAUDE  # same as .env.example
     llm_model: str | None = Field(default=None, max_length=200)  # None: provider default
     llm_base_url: str | None = Field(default=None, pattern=r"^https?://")
     # Keys per provider, so switching MC_LLM_PROVIDER (or `--provider`) needs no other edits.
