@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import suppress
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -21,6 +24,40 @@ from meeting_copilot.live import (
 from meeting_copilot.workspace import SHARED
 
 KEEPALIVE_S = 15.0
+
+
+async def live_stream(session: LiveSession, cursor: int) -> AsyncGenerator[str, None]:
+    """The session's events after ``cursor``, as SSE. It waits in the event loop, not
+    in a pool thread: every open live tab would otherwise hold one of the pool's ~40
+    threads, which also serve every plain endpoint (audit P4)."""
+    loop = asyncio.get_running_loop()
+    changed = asyncio.Event()
+
+    def wake() -> None:  # called by the thread that published
+        with suppress(RuntimeError):  # the loop is closed: the server is shutting down
+            loop.call_soon_threadsafe(changed.set)
+
+    unsubscribe = session.subscribe(wake)
+    try:
+        yield "retry: 3000\n\n"
+        while True:
+            changed.clear()  # before reading: an event published after it sets it again
+            batch = session.events_after(cursor, timeout=0)
+            if batch:
+                for event in batch:
+                    yield sse(event.type, event.data, event.id)
+                    cursor = event.id
+                if session.state == "ended" and cursor >= len(session.events):
+                    return
+                continue
+            if session.state == "ended":
+                return
+            with anyio.move_on_after(KEEPALIVE_S) as waited:
+                await changed.wait()
+            if waited.cancelled_caught:
+                yield ": keep-alive\n\n"
+    finally:
+        unsubscribe()
 
 
 class ReplayBody(BaseModel):
@@ -102,23 +139,6 @@ def routes(ctx: AppContext) -> APIRouter:
         if session.state == "ended" and cursor >= len(session.events):
             return Response(status_code=204)  # tells EventSource not to reconnect
         stream_key = open_stream(request)
-
-        def events() -> Iterator[str]:
-            nonlocal cursor
-            yield "retry: 3000\n\n"
-            while True:
-                batch = session.events_after(cursor, timeout=KEEPALIVE_S)
-                if not batch:
-                    if session.state == "ended":
-                        return
-                    yield ": keep-alive\n\n"
-                    continue
-                for event in batch:
-                    yield sse(event.type, event.data, event.id)
-                    cursor = event.id
-                if session.state == "ended" and cursor >= len(session.events):
-                    return
-
-        return stream_response(events(), stream_key)
+        return stream_response(live_stream(session, cursor), stream_key)
 
     return router

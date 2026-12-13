@@ -6,7 +6,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -214,8 +214,16 @@ class AppContext:
             raise HTTPException(429, "Слишком много открытых потоков, попробуйте через минуту")
         return key
 
-    def stream_response(self, body: Iterator[str], key: str | None) -> StreamingResponse:
+    def stream_response(
+        self, body: Iterator[str] | AsyncGenerator[str, None], key: str | None
+    ) -> StreamingResponse:
         if key is not None:
+            if isinstance(body, AsyncGenerator):
+                return ClosingStreamingResponse(
+                    self.streams.guard_async(key, body),
+                    media_type="text/event-stream",
+                    headers=SSE_HEADERS,
+                )
             body = self.streams.guard(key, body)
         # Closed as soon as the client goes away (Starlette's own iteration leaves a
         # generator to the garbage collector): see ``streaming``.
