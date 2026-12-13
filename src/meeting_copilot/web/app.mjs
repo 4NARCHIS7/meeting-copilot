@@ -91,7 +91,8 @@ function Page({ route, config }) {
     const id = idFrom(parts[1]);
     if (id == null) return html`<${NotFound} />`;
     const t = Number(params.get("t"));
-    return html`<${MeetingView} id=${id} at=${params.has("t") && Number.isFinite(t) ? t : null} />`;
+    return html`<${MeetingView} id=${id} demo=${config.demo}
+      at=${params.has("t") && Number.isFinite(t) ? t : null} />`;
   }
   if (tab === "archive" && parts.length === 1) return html`<${ArchiveList} demo=${config.demo} />`;
   if (tab === "kb" && parts[1] === "doc" && parts.length === 3) {

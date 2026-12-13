@@ -4,7 +4,7 @@
 * ``StreamLimiter`` - open Server-Sent-Event streams, in total and per IP. Every open stream
   holds a worker thread, so the cap keeps a few slow readers from starving everybody else;
 * ``take_quota``    - daily quotas (questions per visitor and IP, uploads per IP), in SQLite,
-  atomic.
+  atomic; ``give_back_quota`` returns one for a request that was turned down.
 
 In-memory limits assume one server process (the demo runs a single uvicorn worker).
 """
@@ -142,6 +142,16 @@ def take_quota(conn: sqlite3.Connection, quotas: list[tuple[str, int]]) -> bool:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+
+
+def give_back_quota(conn: sqlite3.Connection, quotas: list[tuple[str, int]]) -> None:
+    """Undo one ``take_quota`` of today: the request it paid for was turned down or failed
+    before anything was spent (a rejected upload, a question the budget had no room for)."""
+    with conn:
+        conn.executemany(
+            "UPDATE demo_quota SET used = used - 1 WHERE key = ? AND day = ? AND used > 0",
+            [(key, _today()) for key, _ in quotas],
+        )
 
 
 def questions_left(conn: sqlite3.Connection, key: str, limit: int) -> int:

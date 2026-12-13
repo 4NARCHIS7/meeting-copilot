@@ -69,11 +69,22 @@ REFUSAL_MESSAGES = {
     ),
 }
 
+# Refusals given before the model is called: they cost nothing.
+REFUSED_BEFORE_THE_MODEL = frozenset({"empty_question", "nothing_relevant", "budget_exhausted"})
+
 
 @dataclass(frozen=True)
 class AskEvent:
     type: str  # sources | delta | answer | error
     data: dict[str, Any]
+
+    @property
+    def spent_nothing(self) -> bool:
+        """The answer ended without a paid model call: refused up front, or the call
+        failed (a failed call is logged at zero cost)."""
+        if self.type == "error":
+            return True
+        return self.type == "answer" and self.data.get("reason") in REFUSED_BEFORE_THE_MODEL
 
 
 @dataclass
