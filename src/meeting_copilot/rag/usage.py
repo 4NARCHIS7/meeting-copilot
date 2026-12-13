@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from meeting_copilot.config import Settings
+from meeting_copilot.db import inserted_id
 from meeting_copilot.rag.llm import Usage, claude_name
 
 
@@ -216,7 +217,7 @@ def reserve(conn: sqlite3.Connection, amount: float, budget: float) -> int | Non
             return None
         cur = conn.execute("INSERT INTO llm_reservations (amount_usd) VALUES (?)", (amount,))
         conn.execute("COMMIT")
-        return int(cur.lastrowid)
+        return inserted_id(cur)
     except BaseException:
         conn.execute("ROLLBACK")
         raise

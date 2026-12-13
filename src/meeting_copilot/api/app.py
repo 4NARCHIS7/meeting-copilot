@@ -107,20 +107,19 @@ def create_app(
                     status_code=429,
                     headers={"Retry-After": "60"},
                 )
-        visitor = None
-        fresh = False
+        new_visitor = None  # a visitor without a valid cookie gets one with the response
         if demo:
             visitor = verify_visitor(secret, request.cookies.get(COOKIE))
-            fresh = visitor is None
-            visitor = visitor or new_visitor_id()
+            if visitor is None:
+                visitor = new_visitor = new_visitor_id()
             request.state.scope = sandbox_scope(visitor)
         else:
             request.state.scope = LOCAL
         response = await call_next(request)
-        if demo and fresh:
+        if new_visitor is not None:
             response.set_cookie(
                 COOKIE,
-                sign_visitor(secret, visitor),
+                sign_visitor(secret, new_visitor),
                 max_age=VISITOR_COOKIE_DAYS * 86400,
                 path="/",
                 secure=request.url.scheme == "https",

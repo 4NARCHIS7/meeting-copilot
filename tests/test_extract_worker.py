@@ -26,8 +26,7 @@ def extractor():
 
 
 def _fd(path):
-    fd = os.open(path, os.O_RDONLY)
-    return fd
+    return os.open(path, os.O_RDONLY)
 
 
 def test_worker_parses_an_opened_file(extractor, tmp_path):

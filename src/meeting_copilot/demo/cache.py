@@ -116,6 +116,6 @@ class CachedSummarizer:
             self.session.summary = latest
             self.session.publish("summary", summary_payload(latest))
 
-    def finish(self, *, final: bool = True, timeout: float = 0.0) -> None:
+    def finish(self, *, final: bool = True, timeout: float = 0.0) -> None:  # noqa: ARG002 - as RollingSummarizer
         if final:
             self.maybe_run(force=True)

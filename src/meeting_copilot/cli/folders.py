@@ -60,11 +60,11 @@ def cmd_folders(settings: Settings, args: argparse.Namespace) -> int:
     conn = open_conn(settings)
     try:
         if args.action == "add":
-            folder = add_folder(conn, args.path, data_dir=settings.data_dir)
-            print(f"connected #{folder.id} {folder.path}")
+            added = add_folder(conn, args.path, data_dir=settings.data_dir)
+            print(f"connected #{added.id} {added.path}")
             if args.no_sync:
                 return 0
-            return _sync_folders(settings, [folder.id], ocr=not args.no_ocr, retry=False)
+            return _sync_folders(settings, [added.id], ocr=not args.no_ocr, retry=False)
         if args.action == "list":
             folders = list_folders(conn)
             if not folders:

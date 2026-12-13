@@ -226,9 +226,10 @@ def test_claude_connection_broken_mid_answer_is_an_llm_error():
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body())
 
     received = []
-    with pytest.raises(LLMError, match="broke off"):
+    # The events that came before the error are kept: a loop, not list().
+    with pytest.raises(LLMError, match="broke off"):  # noqa: PT012
         for event in claude_with(handler).stream(REQUEST):
-            received.append(event)
+            received.append(event)  # noqa: PERF402
     assert received == [TextDelta("Релиз ", block=0)]
 
 
@@ -252,9 +253,7 @@ def test_claude_without_any_credentials_is_an_llm_error(no_anthropic_credentials
     sent = []
     client = anthropic.Anthropic(
         max_retries=0,
-        http_client=anthropic.DefaultHttpxClient(
-            transport=httpx2.MockTransport(lambda request: sent.append(request))
-        ),
+        http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(sent.append)),
     )
     llm = ClaudeLLM(model="claude-haiku-5-5", api_key=None, timeout_s=5, client=client)
     assert not llm.has_credentials

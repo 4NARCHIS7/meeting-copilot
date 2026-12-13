@@ -115,7 +115,7 @@ def test_summary_failure_becomes_a_notice_not_a_crash(db):
         speed=60,
         sleep=lambda s: None,
         summarizer_factory=lambda s: RollingSummarizer(
-            s, path, lambda: Broken(), load_settings(llm_provider="fake")
+            s, path, Broken, load_settings(llm_provider="fake")
         ),
     )
     wait_ended(session)

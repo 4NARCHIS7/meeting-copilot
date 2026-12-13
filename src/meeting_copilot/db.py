@@ -30,6 +30,13 @@ def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Conn
     return conn
 
 
+def inserted_id(cur: sqlite3.Cursor) -> int:
+    """The id of the row the INSERT on ``cur`` just added."""
+    if cur.lastrowid is None:
+        raise RuntimeError("the INSERT added no row")
+    return cur.lastrowid
+
+
 @contextmanager
 def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """Several SELECTs that see one consistent state of the database (a deferred read

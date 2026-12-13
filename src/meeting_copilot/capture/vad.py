@@ -74,7 +74,7 @@ def _download(url: str, target: Path) -> None:
     with httpx.stream("GET", url, timeout=60, follow_redirects=False) as response:
         response.raise_for_status()
         size = 0
-        with open(target, "wb") as out:
+        with target.open("wb") as out:
             for chunk in response.iter_bytes():
                 size += len(chunk)
                 if size > SILERO_SIZE:

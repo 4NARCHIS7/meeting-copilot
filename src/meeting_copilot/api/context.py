@@ -76,7 +76,7 @@ def upload_name(filename: str | None) -> str:
 
 def save_limited(upload: UploadFile, target: Path, max_bytes: int) -> int:
     size = 0
-    with open(target, "wb") as out:
+    with target.open("wb") as out:
         while chunk := upload.file.read(1 << 20):
             size += len(chunk)
             if size > max_bytes:

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from meeting_copilot.audio import Channel, Track
+from meeting_copilot.db import inserted_id
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.stt.base import STTEngine
 from meeting_copilot.workspace import SHARED
@@ -73,7 +74,7 @@ def save_meeting(
                 language,
             ),
         )
-        meeting_id = int(cur.lastrowid)
+        meeting_id = inserted_id(cur)
         conn.executemany(
             "INSERT INTO segments (meeting_id, channel, speaker, t_start, t_end, text, text_raw)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -151,8 +152,8 @@ def parse_transcript(text: str, *, default_title: str) -> ParsedTranscript:
             channel = _LABEL_TO_CHANNEL.get(label.strip().lower())
             if channel is None:
                 raise ValueError(f"Unknown speaker label {label!r} in line: {line!r}")
-            t = int(h or 0) * 3600 + int(mm) * 60 + int(ss)
-            rows.append((float(t), channel, (name or "").strip() or None, body.strip()))
+            seconds = int(h or 0) * 3600 + int(mm) * 60 + int(ss)
+            rows.append((float(seconds), channel, (name or "").strip() or None, body.strip()))
         elif rows:
             t, channel, name, body = rows[-1]
             rows[-1] = (t, channel, name, f"{body} {line}")

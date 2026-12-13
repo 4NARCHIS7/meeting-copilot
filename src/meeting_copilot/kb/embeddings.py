@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -56,8 +56,9 @@ class E5OnnxEmbedder:
         self.batch_size = batch_size
         self.name = f"{repo}@{revision[:10]}"
         self.dim = 0
-        self._session = None
-        self._tokenizer = None
+        # Set by load(): onnxruntime's session and the tokenizer.
+        self._session: Any = None
+        self._tokenizer: Any = None
         self._load_lock = threading.Lock()
         self._input_names: list[str] = []
 

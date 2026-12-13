@@ -49,9 +49,10 @@ def test_vendored_files_match_their_recorded_checksums():
     import hashlib
 
     readme = (WEB / "vendor" / "README.md").read_text(encoding="utf-8")
-    recorded = dict(
-        (name, digest) for digest, name in re.findall(r"^([0-9a-f]{64})\s+(\S+)$", readme, re.M)
-    )
+    recorded = {
+        name: digest
+        for digest, name in re.findall(r"^([0-9a-f]{64})\s+(\S+)$", readme, re.MULTILINE)
+    }
     assert set(recorded) == {"preact.mjs", "preact-hooks.mjs", "htm.mjs"}
     for name, digest in recorded.items():
         assert hashlib.sha256((WEB / "vendor" / name).read_bytes()).hexdigest() == digest, name

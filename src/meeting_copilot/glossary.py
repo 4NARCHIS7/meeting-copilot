@@ -44,7 +44,7 @@ class Glossary:
 
     @classmethod
     def load(cls, path: Path | str) -> Glossary:
-        with open(path, "rb") as fh:
+        with Path(path).open("rb") as fh:
             data = tomllib.load(fh)
         terms = []
         for i, raw in enumerate(data.get("term", [])):

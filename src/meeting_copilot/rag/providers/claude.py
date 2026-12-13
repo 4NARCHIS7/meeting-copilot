@@ -122,6 +122,7 @@ class ClaudeLLM:
             ],
             **options,
         }
+        api: Any  # the beta and the plain Messages API take the same stream() call
         if fallbacks:
             api = self._client.beta.messages
             params.update(betas=[_FALLBACK_BETA], fallbacks=fallbacks)

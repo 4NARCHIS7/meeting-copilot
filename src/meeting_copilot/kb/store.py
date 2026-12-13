@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from meeting_copilot.audio import Channel
-from meeting_copilot.db import read_snapshot
+from meeting_copilot.db import inserted_id, read_snapshot
 from meeting_copilot.extract import (
     MAX_DOCUMENT_CHARS,
     SUFFIX_KINDS,
@@ -477,7 +477,7 @@ def store_document(
             (workspace, doc.name, doc.kind, doc.sha256, doc.size, doc.pages),
         )
         if cur.rowcount == 1:
-            document_id = int(cur.lastrowid)
+            document_id = inserted_id(cur)
             _replace_chunks(conn, "document_id", document_id, doc.chunks, vectors)
             _record_model(conn, embedder)
             return IngestResult(document_id, doc.name, len(doc.chunks), created=True)
@@ -552,7 +552,7 @@ def save_folder_document(
                 (SHARED, name[:MAX_NAME_CHARS], kind, sha256, size, pages),
             )
             if cur.rowcount == 1:
-                document_id = int(cur.lastrowid)
+                document_id = inserted_id(cur)
             else:
                 fresh = False
                 document_id = conn.execute(

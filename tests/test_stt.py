@@ -37,7 +37,7 @@ def test_fake_engine_covers_whole_track():
 
 def test_create_engine_by_name():
     assert create_engine("fake").name == "fake"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown"):
         create_engine("unknown")
 
 

@@ -144,6 +144,7 @@ cp .env.example .env         # then put the key of your model provider into .env
 uv sync --extra mlx          # Python 3.12 venv + dependencies (+ MLX engines on Apple Silicon;
                              # elsewhere the extra installs nothing, which is expected)
 uv run pytest                # offline tests, network is blocked; any OS
+uv run ruff check . && uv run mypy && uv run pytest --cov   # what CI checks
 uv run mc transcribe call.m4a --split-stereo   # left = me, right = them; also indexed
 uv run mc ingest docs/ notes.md deck.pptx      # documents into the knowledge base
 uv run mc folders add ~/Documents/Проект       # a folder kept in step (see above)

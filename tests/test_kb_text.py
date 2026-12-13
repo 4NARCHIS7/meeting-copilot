@@ -66,7 +66,7 @@ def test_stemming_from_many_threads_at_once_gives_the_right_stems():
             try:
                 if stem(w) != expected[w]:
                     wrong.append(w)
-            except Exception as exc:  # any failure counts
+            except Exception as exc:  # noqa: BLE001 - any failure counts
                 errors.append(exc)
 
     interval = sys.getswitchinterval()

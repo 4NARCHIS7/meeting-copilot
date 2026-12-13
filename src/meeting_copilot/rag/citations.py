@@ -288,7 +288,7 @@ class QuoteBlockFilter:
             self.closed = True
             return out
         last_break = self.text.rfind("\n")
-        hold_from = last_break if last_break >= 0 else 0
+        hold_from = max(last_break, 0)
         if not self._may_become_header(self.text[last_break + 1 :]):
             hold_from = len(self.text)
         hold_from = max(hold_from, self.emitted)

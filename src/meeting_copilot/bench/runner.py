@@ -78,7 +78,7 @@ def _peak_memory() -> tuple[Callable[[], None], Callable[[], float | None]]:
     try:
         import mlx.core as mx
 
-        return (lambda: mx.reset_peak_memory()), (lambda: mx.get_peak_memory() / 2**20)
+        return mx.reset_peak_memory, (lambda: mx.get_peak_memory() / 2**20)
     except (ImportError, AttributeError):
         return (lambda: None), (lambda: None)
 
