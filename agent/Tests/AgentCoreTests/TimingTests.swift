@@ -44,6 +44,34 @@ import Testing
     }
 }
 
+@Suite struct LatchTests {
+    @Test func everyoneWaitingGoesOnWhenItOpens() async {
+        let latch = Latch()
+        let woken = Locked(0)
+        let waiters = (0..<3).map { _ in
+            Task {
+                await latch.wait()
+                woken.update { $0 += 1 }
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(woken.value == 0 && !latch.isOpen)
+        latch.release()
+        latch.release()  // a second press changes nothing
+        for waiter in waiters { await waiter.value }
+        #expect(woken.value == 3 && latch.isOpen)
+    }
+
+    /// The stop came before anyone waited (Ctrl+C during the handshake): no wait at all.
+    @Test func anOpenLatchDoesNotWait() async {
+        let latch = Latch()
+        latch.release()
+        let started = ContinuousClock.now
+        await latch.wait()
+        #expect(ContinuousClock.now - started < .seconds(1))
+    }
+}
+
 final class Locked<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Value

@@ -12,7 +12,7 @@ import ScreenCaptureKit
 
 /// Hands out each channel's audio as 100 ms frames on one clock. All buffers arrive on one
 /// serial queue, so the converters and timelines need no locks.
-final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
+public final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "mc-agent.audio")
     private let lock = NSLock()
     private var current: SCStream?  // the stream whose buffers count; under the lock
@@ -27,7 +27,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let onFrame: (Channel, ArraySlice<Int16>) -> Void
     private let onStop: (Error) -> Void
 
-    init(
+    public init(
         onFrame: @escaping (Channel, ArraySlice<Int16>) -> Void,
         onStop: @escaping (Error) -> Void
     ) {
@@ -35,7 +35,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.onStop = onStop
     }
 
-    func start(system: Bool, microphone: Bool) async throws {
+    public func start(system: Bool, microphone: Bool) async throws {
         self.system = system
         self.microphone = microphone
         for channel in [Channel.me, .them] {
@@ -49,7 +49,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// A fresh stream on the current default input; the old one, if any, is let go. If the
     /// fresh one does not start, the old one goes on counting.
-    func restart() async throws {
+    public func restart() async throws {
         let old = lock.withLock { current }
         do {
             try await open()
@@ -96,7 +96,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Stops capturing and hands out what is left of each channel. Waits for the stream to
     /// answer 3 s at most, so the end of a call never hangs on it.
-    func stop() async {
+    public func stop() async {
         let stream = lock.withLock { () -> SCStream? in
             defer {
                 current = nil
@@ -119,12 +119,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// What each channel delivered since the start (see ``ChannelHealth``).
-    func health() -> [Channel: ChannelHealth] {
+    public func health() -> [Channel: ChannelHealth] {
         queue.sync { healths }
     }
 
     /// dBFS per channel since the last call, for the level meter.
-    func levels() -> [Channel: Double?] {
+    public func levels() -> [Channel: Double?] {
         queue.sync {
             var out: [Channel: Double?] = [:]
             for channel in [Channel.me, .them] { out[channel] = meters[channel]?.take() }
@@ -134,7 +134,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: SCStreamOutput, SCStreamDelegate
 
-    func stream(
+    public func stream(
         _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
@@ -162,15 +162,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
+    public func stream(_ stream: SCStream, didStopWithError error: Error) {
         if lock.withLock({ stream === current }) { onStop(error) }
     }
 }
 
-enum AgentError: Error, CustomStringConvertible {
+public enum AgentError: Error, CustomStringConvertible {
     case noDisplay
 
-    var description: String {
+    public var description: String {
         switch self {
         case .noDisplay: "ScreenCaptureKit sees no display to capture the audio from"
         }

@@ -3,7 +3,7 @@
 import CoreAudio
 import Foundation
 
-final class InputWatch {
+public final class InputWatch {
     private var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultInputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -11,13 +11,13 @@ final class InputWatch {
     private let queue = DispatchQueue(label: "mc-agent.input-watch")
     private let block: AudioObjectPropertyListenerBlock
 
-    init(onChange: @escaping @Sendable () -> Void) {
+    public init(onChange: @escaping @Sendable () -> Void) {
         block = { _, _ in onChange() }
         AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
     }
 
-    func stop() {
+    public func stop() {
         AudioObjectRemovePropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
     }

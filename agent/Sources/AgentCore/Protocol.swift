@@ -110,10 +110,26 @@ public enum ServerMessage: Equatable, Sendable {
 
 /// The web page of a meeting on the server the agent talks to.
 public func meetingPage(server: URL, meetingID: Int) -> String {
+    webAddress(server: server, path: "/", fragment: "/archive/\(meetingID)")
+}
+
+/// The «Звонок» tab of the web UI on the server the agent talks to.
+public func livePage(server: URL) -> String {
+    webAddress(server: server, path: "/", fragment: "/live")
+}
+
+/// The server's health check: answers as soon as `mc serve` is up, before any model loads.
+public func healthCheck(server: URL) -> String {
+    webAddress(server: server, path: "/healthz", fragment: nil)
+}
+
+/// The agent's ws:// or wss:// address turned into an http:// or https:// one on the same
+/// host and port.
+private func webAddress(server: URL, path: String, fragment: String?) -> String {
     var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) ?? URLComponents()
     parts.scheme = parts.scheme == "wss" ? "https" : "http"
-    parts.path = "/"
+    parts.path = path
     parts.query = nil
-    parts.fragment = "/archive/\(meetingID)"
-    return parts.string ?? "/#/archive/\(meetingID)"
+    parts.fragment = fragment
+    return parts.string ?? path + (fragment.map { "#" + $0 } ?? "")
 }

@@ -75,17 +75,26 @@ script. Each phrase shows up as a draft while it is spoken and settles once it e
 Ctrl+C in the agent saves the call to the archive.*
 
 ```bash
+agent/app/make-app.sh --install    # once: Command Line Tools are enough
+open "/Applications/Meeting Copilot.app"
+```
+
+Meeting Copilot sits in the menu bar: **Начать звонок** starts a call (and `uv run mc serve`
+in this clone if no server is running), **Закончить звонок** saves it. The same call from a
+terminal:
+
+```bash
 uv run mc serve                                   # terminal 1
-cd agent && swift build -c release && cd ..       # once: Command Line Tools are enough
+cd agent && swift build -c release && cd ..       # once
 agent/.build/release/mc-agent --title "Планёрка"  # terminal 2; Ctrl+C ends the call
 ```
 
-`mc-agent` records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** and
+The agent records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** and
 the microphone as **Я** through ScreenCaptureKit and streams them to the server. The server
 finds speech with Silero VAD, transcribes each phrase with Whisper (drafts while it is still
 spoken), drops loudspeaker echoes and, at the end, saves the meeting to the archive as text:
-no audio is kept. macOS asks once for Microphone and Screen & System Audio Recording for
-your terminal: [agent/README.md](agent/README.md).
+no audio is kept. macOS asks once for Microphone and Screen & System Audio Recording, for
+the app (or for your terminal with `mc-agent`): [agent/README.md](agent/README.md).
 
 The audio endpoint exists only in local mode and only for this Mac's native agent (no web
 page can open it); the public demo has none. Without a microphone, a recording can be
@@ -96,7 +105,8 @@ uv run mc live-feed call.wav --split-stereo --speed 2 --reference call.txt   # W
 ```
 
 Design, alternatives and measurements:
-[docs/decisions/0006-mac-agent.md](docs/decisions/0006-mac-agent.md).
+[docs/decisions/0006-mac-agent.md](docs/decisions/0006-mac-agent.md); the menu bar app:
+[docs/decisions/0008-menu-bar-app.md](docs/decisions/0008-menu-bar-app.md).
 
 ## Connected folders
 
@@ -272,7 +282,8 @@ bench/
   kb/              fictional meetings and documents (also Office files and scans)
                    + 26 questions for the search evaluation
   kb/demo_questions.toml  the demo's example questions, answered once by `mc seed-demo`
-agent/             mc-agent: the Mac capture agent (Swift, ScreenCaptureKit), `swift test`
+agent/             the Mac capture agent (Swift, ScreenCaptureKit): the menu bar app and
+                   `mc-agent`, one shared call; `swift test`
 tests/             pytest; real-model tests are marked `mlx` / `models`, skipped by default
 docs/decisions/    architecture decision records (why we chose what we chose)
 docs/deploy.md     server requirements and deployment steps of the public demo
@@ -292,7 +303,7 @@ audio file ──PyAV──▶ tracks (me / them / mixed, 16 kHz)
 Data flow of a live call:
 
 ```
-mc-agent: ScreenCaptureKit ─▶ call audio (them) + microphone (me), one clock
+agent (menu bar or mc-agent): ScreenCaptureKit ─▶ call audio (them) + microphone (me), one clock
    ─▶ 16 kHz mono, 100 ms frames ─WebSocket (loopback, no Origin)─▶ server
 server, per channel: Silero VAD ─▶ phrases (pause, or a breath before 15 s)
    ─▶ Whisper: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
