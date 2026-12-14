@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Any
 
 import httpx2
@@ -17,6 +16,7 @@ import numpy as np
 from meeting_copilot.audio import SAMPLE_RATE
 from meeting_copilot.stt.base import (
     Segment,
+    StreamStep,
     STTEngine,
     mlx_missing,
     release_mlx_memory,
@@ -26,16 +26,10 @@ from meeting_copilot.stt.base import (
 DEFAULT_REPO = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
 
 
-@dataclass(frozen=True)
-class StreamStep:
-    audio_end_s: float  # how much audio had been fed when this step finished
-    compute_s: float  # wall time spent feeding + decoding this chunk
-    text: str  # new text produced by this step (may be empty)
-
-
 class NemotronMLX(STTEngine):
     name = "nemotron-mlx"
     supports_prompt = False
+    runs_on_mlx = True
 
     def __init__(self, repo: str = DEFAULT_REPO):
         self.repo = repo

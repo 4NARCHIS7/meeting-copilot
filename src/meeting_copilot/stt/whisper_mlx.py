@@ -20,6 +20,7 @@ DEFAULT_REPO = "mlx-community/whisper-large-v3-turbo"
 class WhisperMLX(STTEngine):
     name = "whisper-mlx"
     supports_prompt = True  # glossary goes into Whisper's initial_prompt
+    runs_on_mlx = True
 
     def __init__(self, repo: str = DEFAULT_REPO):
         self.repo = repo

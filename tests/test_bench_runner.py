@@ -4,8 +4,7 @@ import numpy as np
 
 from meeting_copilot.bench.runner import render_markdown, run_bench, save_report
 from meeting_copilot.glossary import Glossary
-from meeting_copilot.stt.base import Segment, STTEngine
-from meeting_copilot.stt.nemotron_mlx import StreamStep
+from meeting_copilot.stt.base import Segment, StreamStep, STTEngine
 
 REFERENCE = "Задеплоим сервис в Kubernetes и закроем задачи в Jira"
 

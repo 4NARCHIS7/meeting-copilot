@@ -2,6 +2,8 @@
 
 Goal of Day 1: choose **one** speech-to-text engine for v1 by measurement, not by reputation.
 Candidates: Whisper large-v3-turbo (MLX) and NVIDIA Nemotron 3.5 ASR Streaming 0.6B (MLX).
+Added in December 2026: GigaAM-v4 RNN-T (Sber, MIT, 238M), a Russian and English model,
+through its official PyTorch package on the CPU (engine `gigaam`, extra `gigaam`).
 
 ## What is measured
 
@@ -10,11 +12,12 @@ Candidates: Whisper large-v3-turbo (MLX) and NVIDIA Nemotron 3.5 ASR Streaming 0
 | WER | word error rate after lower-casing, ё→е and dropping punctuation |
 | Terms | glossary terms spelled exactly as in `glossary.toml` (strict: "Кубернетис" ≠ "Kubernetes") |
 | RTF | transcription time / audio duration; below 1 is faster than real time |
-| Peak MLX memory | GPU memory used by the model during transcription |
-| Streaming lag | Nemotron only: look-ahead + p95 compute per 160 ms chunk ≈ how late live text trails speech |
+| Peak MLX memory | GPU memory used by the model during transcription (MLX engines only) |
+| Streaming lag | Nemotron and GigaAM: look-ahead + p95 compute per 160 ms chunk ≈ how late live text trails speech |
 
 Each engine is scored twice: `raw`, and `glossary` with every glossary mechanism it supports
-(Whisper: prompt hint + replacement; Nemotron: replacement only, its MLX port has no prompt).
+(Whisper: prompt hint + replacement; Nemotron and GigaAM: replacement only, neither takes a
+prompt).
 
 ## Recordings
 
@@ -47,6 +50,16 @@ uv run mc bench --audio data/bench/b_talk.m4a --reference data/bench/b_talk.txt 
 
 One run takes one reference text, so set B is scored by a separate command.
 
+GigaAM is not in the default engine list. To compare all three (the first run downloads
+about 490 MB of GigaAM weights from Sber's CDN into `~/.cache/gigaam`):
+
+```bash
+uv sync --extra mlx --extra gigaam
+uv run mc bench --engines whisper-mlx,nemotron-mlx,gigaam \
+    --audio data/bench/a_builtin_1.m4a --audio data/bench/a_builtin_2.m4a \
+    --reference bench/texts/standup_ru.txt
+```
+
 Reports are written to `data/bench/reports/stt-<time>.md` (tables + full transcripts) and
 `.json` (raw numbers).
 
@@ -64,3 +77,11 @@ Whisper large-v3-turbo won on the author's built-in-microphone takes: hold-out W
 33.5%, terms 62% vs 54%. Full table and consequences:
 [docs/decisions/0001-stt-engine.md](../docs/decisions/0001-stt-engine.md).
 Still to record: the headset take, `data/bench/a_headset.m4a`.
+
+## Result (2026-12-14)
+
+GigaAM-v4 on the CPU beat both on the same takes: hold-out WER 19.4% vs Whisper's 26.9%,
+terms 70% vs 62%, twice as fast in batch (RTF 0.035). Its streaming mode does not keep up
+with real time on the CPU, which the phrase-based live pipeline does not need. Whisper stays
+the default by the author's choice; GigaAM is one setting away. Full table:
+[docs/decisions/0009-stt-engine-gigaam.md](../docs/decisions/0009-stt-engine-gigaam.md).

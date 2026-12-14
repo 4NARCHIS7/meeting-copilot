@@ -22,4 +22,8 @@ def create_engine(name: STTEngineName | str) -> STTEngine:
         from meeting_copilot.stt.nemotron_mlx import NemotronMLX
 
         return NemotronMLX()
+    if name is STTEngineName.GIGAAM:
+        from meeting_copilot.stt.gigaam import GigaAM
+
+        return GigaAM()
     raise ValueError(f"Unknown STT engine: {name}")  # pragma: no cover - enum is exhaustive
