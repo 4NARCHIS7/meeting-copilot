@@ -261,14 +261,15 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     for i in range(0, len(audio), 1600):
         now[0] = i / 1600 * 0.1
         capture.feed(Channel.ME, audio[i : i + 1600])
+        if i == 15 * 1600:  # the settled draft is out: the worker takes it before the final
+            wait_for(lambda: engine.calls)
     now[0] = 5.0  # the model took its time
     gate.set()
     capture.finish()
     assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
     summary = capture.stats.summary()
     assert summary.pop("engine_passes") == 1
-    # From when the worker took the settled draft (after the speech ended) to 5.0.
-    assert 0 < summary.pop("engine_busy_s") <= 3.8
+    assert summary.pop("engine_busy_s") == 3.5  # the settled draft, from 1.5 s to 5.0
     assert summary == {
         "drafts": 1,  # the settled draft: the final took its text
         "finals": 1,
