@@ -82,5 +82,6 @@ Still to record: the headset take, `data/bench/a_headset.m4a`.
 
 GigaAM-v4 on the CPU beat both on the same takes: hold-out WER 19.4% vs Whisper's 26.9%,
 terms 70% vs 62%, twice as fast in batch (RTF 0.035). Its streaming mode does not keep up
-with real time on the CPU, which the phrase-based live pipeline does not need. Full table:
+with real time on the CPU, which the phrase-based live pipeline does not need. Whisper stays
+the default by the author's choice; GigaAM is one setting away. Full table:
 [docs/decisions/0009-stt-engine-gigaam.md](../docs/decisions/0009-stt-engine-gigaam.md).

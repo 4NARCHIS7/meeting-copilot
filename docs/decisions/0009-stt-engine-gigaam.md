@@ -1,6 +1,6 @@
 # 0009. Speech-to-text engine: GigaAM-v4 measured against Whisper
 
-- Status: proposed
+- Status: accepted (Whisper stays the default)
 - Date: 2026-12-14
 
 ## Context
@@ -59,10 +59,11 @@ Notes on the numbers:
 2. Lower hold-out WER with the glossary wins, a gap under 2 points is a tie: GigaAM is
    7.5 points below Whisper.
 
-## Proposal
+## Decision
 
-GigaAM-v4 (`MC_STT_ENGINE=gigaam`) becomes the default engine; Whisper stays one setting away.
-Waiting for the author's decision.
+Whisper large-v3-turbo stays the default engine (the author's choice on 2026-12-14, after
+these results). GigaAM-v4 stays in the code as engine `gigaam` (extra `gigaam`): it can be
+chosen with `MC_STT_ENGINE=gigaam` and is compared by `mc bench --engines ...,gigaam`.
 
 ## Open
 
