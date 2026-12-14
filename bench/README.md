@@ -51,7 +51,7 @@ uv run mc bench --audio data/bench/b_talk.m4a --reference data/bench/b_talk.txt 
 One run takes one reference text, so set B is scored by a separate command.
 
 GigaAM is not in the default engine list. To compare all three (the first run downloads
-about 900 MB of GigaAM weights from Sber's CDN into `~/.cache/gigaam`):
+about 490 MB of GigaAM weights from Sber's CDN into `~/.cache/gigaam`):
 
 ```bash
 uv sync --extra mlx --extra gigaam
@@ -77,3 +77,10 @@ Whisper large-v3-turbo won on the author's built-in-microphone takes: hold-out W
 33.5%, terms 62% vs 54%. Full table and consequences:
 [docs/decisions/0001-stt-engine.md](../docs/decisions/0001-stt-engine.md).
 Still to record: the headset take, `data/bench/a_headset.m4a`.
+
+## Result (2026-12-14)
+
+GigaAM-v4 on the CPU beat both on the same takes: hold-out WER 19.4% vs Whisper's 26.9%,
+terms 70% vs 62%, twice as fast in batch (RTF 0.035). Its streaming mode does not keep up
+with real time on the CPU, which the phrase-based live pipeline does not need. Full table:
+[docs/decisions/0009-stt-engine-gigaam.md](../docs/decisions/0009-stt-engine-gigaam.md).

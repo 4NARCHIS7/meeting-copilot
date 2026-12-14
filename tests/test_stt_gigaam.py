@@ -1,6 +1,6 @@
 """GigaAM engine: how audio is cut into pieces and handed to the model.
 
-The real model needs the gigaam extra (PyTorch) and 900 MB of weights, so these tests stand
+The real model needs the gigaam extra (PyTorch) and 490 MB of weights, so these tests stand
 in for both: ``torch`` with numpy, ``gigaam`` with a model that reports what it was given.
 The real model is measured by ``mc bench`` on a Mac.
 """

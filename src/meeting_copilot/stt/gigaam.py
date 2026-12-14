@@ -5,7 +5,7 @@ the ``language`` argument is not passed on. It has no prompt option, so ``suppor
 is False and terms are corrected by ``Glossary.apply`` afterwards. The text comes from the
 model's ``e2e`` head: punctuation, letter case and numbers in digits, like Whisper's.
 
-The weights (about 900 MB) come from Sber's CDN on first use and are cached in
+The weights (about 490 MB) come from Sber's CDN on first use and are cached in
 ``~/.cache/gigaam``.
 
 The model takes at most 30 s at once. Longer audio, and any audio whose times matter, is cut
