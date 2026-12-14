@@ -265,7 +265,11 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     gate.set()
     capture.finish()
     assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
-    assert capture.stats.summary() == {
+    summary = capture.stats.summary()
+    assert summary.pop("engine_passes") == 1
+    # From when the worker took the settled draft (after the speech ended) to 5.0.
+    assert 0 < summary.pop("engine_busy_s") <= 3.8
+    assert summary == {
         "drafts": 1,  # the settled draft: the final took its text
         "finals": 1,
         "echoes_dropped": 0,
@@ -288,6 +292,7 @@ def test_a_settled_draft_gives_its_final_the_text_without_a_second_pass():
     assert len(engine.calls) == 1
     assert segment_events(session) == [(1, False, "me", "привет"), (1, True, "me", "привет")]
     assert capture.stats.summary()["finals_ready_early"] == 1
+    assert capture.stats.passes == 1
 
 
 def test_speech_after_a_settled_draft_makes_the_final_transcribe_again():
@@ -301,6 +306,7 @@ def test_speech_after_a_settled_draft_makes_the_final_transcribe_again():
     capture.finish()
     assert len(engine.calls) == 2  # the first settled draft, then the longer final
     assert capture.stats.ready_early == 0
+    assert capture.stats.passes == 2
     assert segment_events(session)[-1] == (1, True, "me", "раз")
 
 
