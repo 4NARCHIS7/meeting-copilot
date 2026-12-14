@@ -16,7 +16,7 @@ cleanup (logging an abandoned answer's cost, releasing the slot), which may bloc
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from typing import Any, cast
 
 import anyio
@@ -49,11 +49,15 @@ async def iterate_closing(iterator: Iterator[str]) -> AsyncGenerator[str, None]:
 
 
 class ClosingStreamingResponse(StreamingResponse):
-    """A StreamingResponse over a sync iterator that is closed however the response ends:
-    finished, failed, cancelled on ``http.disconnect`` or broken by a failed send."""
+    """A StreamingResponse whose body is closed however the response ends: finished,
+    failed, cancelled on ``http.disconnect`` or broken by a failed send. A sync iterator
+    steps in the thread pool; an async one (it must have ``aclose``) runs in the loop."""
 
-    def __init__(self, content: Iterator[str], **kwargs: Any) -> None:
-        self._source = iterate_closing(content)
+    def __init__(self, content: Iterator[str] | AsyncIterator[str], **kwargs: Any) -> None:
+        if isinstance(content, AsyncIterator):
+            self._source = cast(AsyncGenerator[str, None], content)
+        else:
+            self._source = iterate_closing(content)
         super().__init__(self._source, **kwargs)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

@@ -88,6 +88,7 @@ class LiveSession:
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
     _published: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
     _final_by_id: dict[int, StoredSegment] = field(default_factory=dict, repr=False)
+    _listeners: list[Callable[[], object]] = field(default_factory=list, repr=False)
 
     def publish(self, type_: str, data: dict[str, Any]) -> LiveEvent:
         with self._cond:
@@ -96,7 +97,24 @@ class LiveSession:
             if type_ == "status" and data.get("state") == "ended":
                 self.state = "ended"
             self._cond.notify_all()
-            return event
+            listeners = list(self._listeners)
+        for wake in listeners:
+            wake()
+        return event
+
+    def subscribe(self, wake: Callable[[], object]) -> Callable[[], None]:
+        """Call ``wake`` after every new event, from the thread that published it (it must
+        not block). For readers that wait without a thread of their own (the SSE stream).
+        Returns the function that unsubscribes."""
+        with self._cond:
+            self._listeners.append(wake)
+
+        def unsubscribe() -> None:
+            with self._cond:
+                if wake in self._listeners:
+                    self._listeners.remove(wake)
+
+        return unsubscribe
 
     def add_segment(self, seg: StoredSegment) -> LiveEvent:
         with self._cond:

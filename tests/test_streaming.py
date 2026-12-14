@@ -17,6 +17,7 @@ from meeting_copilot.db import open_db
 from meeting_copilot.demo.sandbox import COOKIE, new_visitor_id, sign_visitor
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.store import ingest_document
+from meeting_copilot.live import LiveHub
 from meeting_copilot.rag.providers.fake import FakeLLM
 
 SECRET = "demo-secret-" + "x" * 32
@@ -142,3 +143,35 @@ def test_a_dropped_live_stream_gives_its_demo_slot_back(isolated_env, no_gc, mon
         )
         assert sent[0]["status"] == 200
         assert still_open == 0
+
+
+def test_an_open_live_stream_holds_no_pool_thread():
+    """Audit P4: an open live tab used to keep one of the pool's threads waiting for the
+    next event; with every thread taken, its events must still arrive."""
+    session = LiveHub().create("Созвон", "replay")
+
+    async def main() -> list[str]:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+        release = threading.Event()
+        chunks = []
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(anyio.to_thread.run_sync, release.wait)  # the only thread, taken
+            await anyio.sleep(0.05)
+            stream = live_routes.live_stream(session, 0)
+            with anyio.fail_after(2):
+                chunks.append(await anext(stream))  # retry: ...
+                publisher = threading.Thread(target=session.publish, args=("notice", {"n": 1}))
+                publisher.start()
+                chunks.append(await anext(stream))
+                session.end()
+                chunks.append(await anext(stream))
+                with pytest.raises(StopAsyncIteration):
+                    await anext(stream)
+            release.set()
+        return chunks
+
+    retry, notice, ended = anyio.run(main)
+    assert retry.startswith("retry:")
+    assert notice.startswith("id: 1\nevent: notice\n")
+    assert ended.startswith("id: 2\nevent: status\n")
+    assert not session._listeners  # unsubscribed when the stream ended

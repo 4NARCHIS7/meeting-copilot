@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from datetime import UTC, datetime
 
 MAX_STREAMS_PER_IP = 4
@@ -79,6 +79,10 @@ class StreamLimiter:
         whether the stream ends, fails or is dropped unread by a disconnecting client."""
         return _Guarded(stream, lambda: self.release(key))
 
+    def guard_async(self, key: str, stream: AsyncGenerator[str, None]) -> _AsyncGuarded:
+        """``guard`` for an async body."""
+        return _AsyncGuarded(stream, lambda: self.release(key))
+
 
 class _Guarded:
     # A plain generator with try/finally would leak the slot when the client disconnects
@@ -109,6 +113,38 @@ class _Guarded:
 
     def __del__(self) -> None:
         self.close()
+
+
+class _AsyncGuarded:
+    """``_Guarded`` for an async body. The response calls ``aclose`` however it ends
+    (``ClosingStreamingResponse``), also when the body never started."""
+
+    def __init__(self, inner: AsyncGenerator[str, None], on_close: Callable[[], None]):
+        self._inner = inner
+        self._on_close: Callable[[], None] | None = on_close
+
+    def __aiter__(self) -> _AsyncGuarded:
+        return self
+
+    async def __anext__(self) -> str:
+        try:
+            return await self._inner.__anext__()
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        on_close, self._on_close = self._on_close, None
+        if on_close is not None:
+            try:
+                await self._inner.aclose()
+            finally:
+                on_close()
+
+    def __del__(self) -> None:
+        on_close, self._on_close = self._on_close, None  # aclose never ran
+        if on_close is not None:
+            on_close()
 
 
 def _today() -> str:

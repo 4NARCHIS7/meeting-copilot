@@ -8,6 +8,13 @@ monologue, at ``max_phrase_s``: then in the quietest moment of its last ``cut_se
 (``final=False``) is handed out every ``partial_every_s``, so the transcript moves while
 the person is still talking.
 
+A phrase's final audio ends ``pad_s`` after its last speech, so it is all there long before
+``min_silence_s`` confirms the end. At that moment a *settled* draft is handed out: exactly
+the final's audio if the person stays silent. It is transcribed while the silence is being
+confirmed, and its text becomes the final's (issue #4: the wait for the end of a phrase
+and the transcription overlap instead of adding up). No cadence draft is handed out during
+a silence: it would hold the speech engine just when the final needs it (audit P3).
+
 Two thresholds make a hysteresis: a phrase starts at ``threshold`` but only windows below
 ``neg_threshold`` count as silence, so a soft syllable does not end it.
 
@@ -44,6 +51,7 @@ class PhraseAudio:
     samples: np.ndarray  # float32, 16 kHz mono
     final: bool
     speech_end: int  # sample after the last window with speech
+    settled: bool = False  # a draft holding exactly the final's audio (see the module doc)
 
     @property
     def t_start(self) -> float:
@@ -130,10 +138,16 @@ class PhraseCutter:
             return self._close(self._speech_end + self._pad * WINDOW)
         if length >= self._max_phrase:
             return self._cut_monologue()
-        if length - self._last_draft >= self._partial_every:
+        if self._silence == self._pad < self._min_silence and self._enough_speech():
+            self._last_draft = length
+            return self._emit(final=False, end=self._speech_end + self._pad * WINDOW, settled=True)
+        if not self._silence and length - self._last_draft >= self._partial_every:
             self._last_draft = length
             return self._emit(final=False, end=self._pos)
         return None
+
+    def _enough_speech(self) -> bool:
+        return self._speech_end - self._speech_start >= self._min_speech * WINDOW
 
     def _cut_monologue(self) -> PhraseAudio | None:
         """A phrase reached the limit: cut it at its quietest window of the last few
@@ -162,16 +176,15 @@ class PhraseCutter:
         self._last_draft = 0
         return phrase
 
-    def _emit(self, *, final: bool, end: int) -> PhraseAudio:
+    def _emit(self, *, final: bool, end: int, settled: bool = False) -> PhraseAudio:
         audio = np.concatenate(self._phrase) if self._phrase else np.zeros(0, np.float32)
         audio = audio[: max(0, end - self._start)]
         speech_end = min(self._speech_end, self._start + len(audio))
-        return PhraseAudio(self._key, self._start, audio, final, speech_end)
+        return PhraseAudio(self._key, self._start, audio, final, speech_end, settled)
 
     def _close(self, end: int) -> PhraseAudio | None:
         """End the phrase; None when it held too little speech to be worth transcribing."""
-        speech = self._speech_end - self._speech_start
-        phrase = self._emit(final=True, end=end) if speech >= self._min_speech * WINDOW else None
+        phrase = self._emit(final=True, end=end) if self._enough_speech() else None
         if phrase is not None:
             self._key += 1
         else:

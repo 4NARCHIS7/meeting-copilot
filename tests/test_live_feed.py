@@ -97,6 +97,7 @@ def test_live_feed_over_a_real_socket(isolated_env, capsys):
     assert code == 0, out
     assert "Saved meeting #1: 2 segments" in out and "WER against ref.txt: 0.0%" in out
     assert "Latency from end of speech" in out
+    assert "Finals transcribed during the pause before them: " in out
 
 
 def test_live_feed_refuses_a_bad_speed(isolated_env, capsys):

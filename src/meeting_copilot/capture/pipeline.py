@@ -1,10 +1,12 @@
 """Phrases of a live call transcribed and published as segment events.
 
 ``LiveCapture.feed`` runs in the connection's thread: the VAD and the phrase cutters are
-cheap. Speech recognition is not, so one worker thread per session does it, finals before
-drafts. A draft that is still waiting when a newer draft of the same phrase arrives is
-replaced, and a phrase whose final already came gets no more drafts: the queue never
-grows faster than the model can follow.
+cheap. Speech recognition is not, so one worker thread per session does it: finals first,
+then settled drafts, then the others. A draft that is still waiting when a newer draft of
+the same phrase arrives is replaced, and a phrase whose final already came gets no more
+drafts: the queue never grows faster than the model can follow. A settled draft holds the
+final's audio (``phrases``): when the final comes with the same audio, the draft's text is
+used and the phrase is not transcribed twice.
 
 Echo: with loudspeakers instead of headphones, the microphone also hears the other side.
 Such a "me" phrase overlaps a "them" phrase in time and says nearly the same words. It is
@@ -40,12 +42,16 @@ log = logging.getLogger("meeting_copilot.capture")
 
 ECHO_SIMILARITY = 0.6  # share of matching characters between a "me" and a "them" phrase
 ECHO_SLACK_S = 1.0  # how far apart in time they may still be one sound
-_FINAL, _DRAFT, _STOP = 0, 1, 2  # queue priorities
+_FINAL, _SETTLED, _DRAFT, _STOP = 0, 1, 2, 3  # queue priorities
 
 
 def _norm(text: str) -> str:
     text = text.lower().replace("ё", "е")
     return " ".join("".join(ch for ch in text if ch.isalnum() or ch.isspace()).split())
+
+
+def _same_audio(draft: PhraseAudio, final: PhraseAudio) -> bool:
+    return draft.start == final.start and np.array_equal(draft.samples, final.samples)
 
 
 def is_echo(me: StoredSegment, them: StoredSegment) -> bool:
@@ -61,6 +67,7 @@ class CaptureStats:
     finals: int = 0
     echoes: int = 0
     failures: int = 0
+    ready_early: int = 0  # finals whose text came from their settled draft
     latencies: list[float] = field(default_factory=list)  # end of speech -> final published
 
     def summary(self) -> dict[str, object]:
@@ -74,6 +81,7 @@ class CaptureStats:
             "finals": self.finals,
             "echoes_dropped": self.echoes,
             "failures": self.failures,
+            "finals_ready_early": self.ready_early,
             "latency_p50_s": pct(0.5),
             "latency_p95_s": pct(0.95),
             "latency_max_s": round(lat[-1], 3) if lat else None,
@@ -111,6 +119,8 @@ class LiveCapture:
         self._order = itertools.count()
         self._lock = threading.Lock()
         self._drafts: dict[tuple[Channel, int], PhraseAudio] = {}  # newest waiting draft
+        # A settled draft's text, until its final: (the draft, text, raw text).
+        self._ready: dict[tuple[Channel, int], tuple[PhraseAudio, str, str]] = {}
         self._finalized: set[tuple[Channel, int]] = set()
         self._ids: dict[tuple[Channel, int], int] = {}  # phrase -> segment id in the session
         self._shown: set[int] = set()  # segment ids with text on screen (draft or final)
@@ -158,7 +168,9 @@ class LiveCapture:
         with self._lock:
             waiting = key in self._drafts
             self._drafts[key] = phrase  # the worker takes the newest one
-        if not waiting:
+        if phrase.settled:  # ahead of other drafts; an entry left behind finds nothing
+            self._queue.put((_SETTLED, next(self._order), channel, key))
+        elif not waiting:
             self._queue.put((_DRAFT, next(self._order), channel, key))
 
     def _run(self) -> None:
@@ -198,6 +210,8 @@ class LiveCapture:
         segment = self._segment(channel, phrase, text, raw)
         withdrawn: list[int] = []
         with self._lock:
+            if phrase.settled and key not in self._finalized:
+                self._ready[key] = (phrase, text, raw)
             if not text or key in self._finalized:  # the final overtook it
                 return
             if channel is Channel.ME and self._echoes_them(segment):
@@ -217,8 +231,13 @@ class LiveCapture:
         with self._lock:
             self._finalized.add(key)
             self._drafts.pop(key, None)
+            ready = self._ready.pop(key, None)
         try:
-            text, raw = self._recognize(phrase.samples)
+            if ready is not None and _same_audio(ready[0], phrase):
+                _, text, raw = ready
+                self.stats.ready_early += 1
+            else:
+                text, raw = self._recognize(phrase.samples)
         except Exception:
             # The draft on screen (if any) is the best text there is for this phrase: keep
             # it as the final rather than lose the phrase from the transcript.
