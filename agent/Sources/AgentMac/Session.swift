@@ -210,6 +210,9 @@ public final class Call: @unchecked Sendable {
 
     private func finish(_ end: CallEnd) -> CallEnd {
         emitting.withLock { lock.withLock { over = true } }
+        // Wakes the waits on ``stop()`` that lost their race (a call ended by the server or
+        // one that did not start): each holds this call, which would never be freed.
+        stopping.release()
         return end
     }
 }

@@ -68,15 +68,17 @@ final class LocalServer {
         throw ServerProblem.slow
     }
 
-    /// SIGINT, as Ctrl+C in a terminal: uvicorn shuts down cleanly. SIGTERM after 10 s.
+    /// SIGTERM: `uv run` passes it on to `mc serve`, and uvicorn shuts down cleanly on it as
+    /// on Ctrl+C. Not SIGINT: uv passes on a single SIGINT only to a child in another
+    /// process group (in a terminal, Ctrl+C reaches the whole group anyway), so `mc serve`
+    /// would never get it. Waits up to 10 s for the server to finish.
     func stop() async {
         guard let process, process.isRunning else { return }
-        process.interrupt()
+        process.terminate()
         let deadline = Date().addingTimeInterval(10)
         while process.isRunning, Date() < deadline {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if process.isRunning { process.terminate() }
         self.process = nil
     }
 
