@@ -63,7 +63,7 @@ with `403` unless all of these hold, and with `409` while another call is record
 | -> agent | `{"type": "started", "session": "<id>", "vad": "silero-v6.3", "stt": "whisper-mlx"}` | The models are loaded and the live session exists (the Live screen opens it by itself) |
 | agent -> | binary frame | One byte of channel code (`0` me, `1` them, `2` mixed), then 16 kHz mono PCM, signed 16-bit little-endian: 1 to 16000 samples. The agent sends 100 ms frames, each channel in time order |
 | agent -> | `{"type": "stop"}` | End of the call |
-| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` |
+| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats", "timing"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `finals_ready_early`, `engine_passes`, `engine_busy_s`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` (from the moment the end of the speech was taken in). `timing`: `intake_behind_max_s` and `intake_behind_at_stop_s`, how far the server's intake of audio fell behind real time (meaningful only for audio sent in real time), and `last_phrases_s`, `summary_s`, `save_s`, the steps after the stop |
 | -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first. Also sent just before `saved` when the database refused the call: its text is then in `data/unsaved/<time>-<session>.md`, which `mc import-transcript` adds to the archive, and `meeting_id` is `null` |
 
 The call also ends, and is saved, when the agent disconnects, when someone presses Stop on
@@ -79,4 +79,8 @@ taken back). Only text is kept: the audio of a phrase is gone once it is transcr
 
 **Without the agent.** `mc live-feed call.m4a --split-stereo` plays a recording into the
 running server exactly like the agent would (100 ms frames at the recording's pace,
-`--speed`, `--fast`) and prints the latency and, with `--reference`, the word error rate.
+`--speed`, `--fast`) and prints the latency, the speech engine's passes and busy time,
+the steps after the stop and, at the recording's pace, how far the server's intake fell
+behind real time: the latency counts from the moment audio was taken in, so a backlog of
+audio waiting to be read would not show in it. With `--reference` it also prints the word
+error rate.

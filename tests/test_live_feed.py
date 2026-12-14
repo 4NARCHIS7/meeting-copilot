@@ -97,8 +97,51 @@ def test_live_feed_over_a_real_socket(isolated_env, capsys):
     assert code == 0, out
     assert "Saved meeting #1: 2 segments" in out and "WER against ref.txt: 0.0%" in out
     assert "Latency from end of speech" in out
+    assert "Speech engine: " in out and "After the stop: last phrases " in out
+    assert "Audio intake behind real time" not in out  # --fast: it never is
 
 
 def test_live_feed_refuses_a_bad_speed(isolated_env, capsys):
     assert main(["live-feed", "x.wav", "--speed", "0"]) == 1
     assert "--speed must be above 0" in capsys.readouterr().err
+
+
+def test_live_feed_in_real_time_says_how_far_the_server_fell_behind(
+    isolated_env, monkeypatch, capsys
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import websockets.sync.client
+    from conftest import write_wav
+
+    from meeting_copilot.capture import feed
+
+    wav = write_wav(isolated_env / "call.wav", [wins(10)], 16_000)
+    saved = {
+        "meeting_id": None,
+        "segments": 0,
+        "duration_s": 0.3,
+        "stats": {
+            "finals": 0,
+            "drafts": 0,
+            "echoes_dropped": 0,
+            "failures": 0,
+            "latency_p50_s": None,
+        },
+        "timing": {
+            "intake_behind_max_s": 0.4,
+            "intake_behind_at_stop_s": 0.1,
+            "last_phrases_s": 1.2,
+            "summary_s": 0.0,
+            "save_s": 0.3,
+        },
+    }
+    monkeypatch.setattr(
+        websockets.sync.client, "connect", lambda *a, **k: nullcontext(SimpleNamespace(send=None))
+    )
+    monkeypatch.setattr(feed, "feed_tracks", lambda *a, **k: saved)
+    assert main(["live-feed", str(wav), "--no-summary"]) == 0
+    out = capsys.readouterr().out
+    assert "Audio intake behind real time: max 0.40 s, at the stop 0.10 s" in out
+    assert "After the stop: last phrases 1.2 s, summary 0.0 s, saving 0.3 s" in out

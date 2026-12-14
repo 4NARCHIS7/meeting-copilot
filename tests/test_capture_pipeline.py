@@ -265,7 +265,10 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     gate.set()
     capture.finish()
     assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
-    assert capture.stats.summary() == {
+    summary = capture.stats.summary()
+    assert summary.pop("engine_passes") >= 1  # a draft may have run first
+    assert summary.pop("engine_busy_s") >= 0
+    assert summary == {
         "drafts": 0,
         "finals": 1,
         "echoes_dropped": 0,

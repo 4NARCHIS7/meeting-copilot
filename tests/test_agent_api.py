@@ -24,12 +24,15 @@ from test_demo_api import demo_settings
 from meeting_copilot.api import agent, context, create_app
 from meeting_copilot.audio import Channel
 from meeting_copilot.capture import vad
-from meeting_copilot.capture.protocol import AGENT_PATH, encode_frame
+from meeting_copilot.capture.protocol import AGENT_PATH, StartMessage, encode_frame
+from meeting_copilot.capture.server import AgentCall
 from meeting_copilot.capture.vad import WINDOW, EnergyVAD
 from meeting_copilot.cli import server_options
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
+from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.embeddings import FakeEmbedder
+from meeting_copilot.live import LiveHub
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.stt.base import Segment, STTEngine, mlx_missing
 from meeting_copilot.transcripts import load_segments
@@ -122,6 +125,15 @@ def test_a_call_from_the_agent_is_saved_as_a_live_meeting(isolated_env):
     assert saved["type"] == "saved" and saved["segments"] == 2
     assert saved["duration_s"] == pytest.approx(2.4, abs=0.1)
     assert saved["stats"]["finals"] == 2 and saved["stats"]["failures"] == 0
+    assert saved["stats"]["engine_passes"] >= 2
+    assert set(saved["timing"]) == {
+        "intake_behind_max_s",
+        "intake_behind_at_stop_s",
+        "last_phrases_s",
+        "summary_s",
+        "save_s",
+    }
+    assert all(v >= 0 for v in saved["timing"].values())
     conn = open_db(settings.db_path)
     row = conn.execute("SELECT * FROM meetings WHERE id = ?", (saved["meeting_id"],)).fetchone()
     assert (row["source"], row["title"], row["stt_engine"]) == ("live", "Планёрка", "level")
@@ -141,6 +153,32 @@ def test_a_call_from_the_agent_is_saved_as_a_live_meeting(isolated_env):
     # Only text was kept: no audio file anywhere in the data folder.
     assert not [p for p in settings.data_dir.rglob("*") if p.suffix in {".wav", ".pcm", ".raw"}]
     assert app.state.agent_call is not None and not app.state.agent_call.session.running
+
+
+def test_the_call_measures_how_far_its_audio_intake_fell_behind_real_time(isolated_env):
+    settings, _ = local(isolated_env)
+    now = [100.0]
+    call = AgentCall(
+        LiveHub(),
+        StartMessage(type="start", channels=["me"], summarize=False),
+        engine=LevelSTT(),
+        vad=EnergyVAD(),
+        glossary=Glossary([]),
+        settings=settings,
+        llm_factory=None,
+        clock=lambda: now[0],
+    )
+    tenth = np.zeros(1600, dtype=np.float32)  # 0.1 s
+    for i in range(10):  # on time
+        now[0] = 100.0 + i * 0.1
+        call.feed(Channel.ME, tenth)
+    now[0] = 101.0 + 1.5  # the next 0.1 s is taken in 1.5 s late
+    call.feed(Channel.ME, tenth)
+    call.feed(Channel.ME, tenth)  # catching up
+    saved = call.finish(settings.db_path, FakeEmbedder)
+    assert saved["timing"]["intake_behind_max_s"] == pytest.approx(1.5)
+    assert saved["timing"]["intake_behind_at_stop_s"] == pytest.approx(1.4)
+    assert saved["timing"]["last_phrases_s"] == 0  # the clock stood still
 
 
 def test_a_call_the_database_refuses_is_kept_as_a_file_to_import(isolated_env, monkeypatch):

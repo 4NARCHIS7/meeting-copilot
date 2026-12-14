@@ -78,10 +78,26 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
         f"Phrases: {stats['finals']} final, {stats['drafts']} drafts,"
         f" {stats['echoes_dropped']} echoes dropped, {stats['failures']} failed"
     )
+    if stats.get("engine_passes") is not None:
+        print(
+            f"Speech engine: {stats['engine_passes']} passes, busy {stats['engine_busy_s']:.1f} s"
+        )
     if stats["latency_p50_s"] is not None:
         print(
             f"Latency from end of speech to final text: p50 {stats['latency_p50_s']:.2f} s,"
             f" p95 {stats['latency_p95_s']:.2f} s, max {stats['latency_max_s']:.2f} s"
+        )
+    timing = saved.get("timing")
+    if timing is not None:
+        if speed == 1.0:  # sent faster than real time, the audio is never behind
+            print(
+                "Audio intake behind real time:"
+                f" max {timing['intake_behind_max_s']:.2f} s,"
+                f" at the stop {timing['intake_behind_at_stop_s']:.2f} s"
+            )
+        print(
+            f"After the stop: last phrases {timing['last_phrases_s']:.1f} s,"
+            f" summary {timing['summary_s']:.1f} s, saving {timing['save_s']:.1f} s"
         )
     if args.reference and saved["meeting_id"] is not None:
         # The same machine and data folder as the server (the agent is local-only).

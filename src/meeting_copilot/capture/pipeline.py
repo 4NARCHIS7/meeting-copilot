@@ -61,6 +61,8 @@ class CaptureStats:
     finals: int = 0
     echoes: int = 0
     failures: int = 0
+    passes: int = 0  # speech engine runs, drafts and finals: what the drafts cost
+    engine_s: float = 0.0  # time the speech engine was busy
     latencies: list[float] = field(default_factory=list)  # end of speech -> final published
 
     def summary(self) -> dict[str, object]:
@@ -74,6 +76,8 @@ class CaptureStats:
             "finals": self.finals,
             "echoes_dropped": self.echoes,
             "failures": self.failures,
+            "engine_passes": self.passes,
+            "engine_busy_s": round(self.engine_s, 1),
             "latency_p50_s": pct(0.5),
             "latency_p95_s": pct(0.95),
             "latency_max_s": round(lat[-1], 3) if lat else None,
@@ -181,9 +185,14 @@ class LiveCapture:
     def _recognize(self, samples: np.ndarray) -> tuple[str, str]:
         if not len(samples):
             return "", ""
-        segments = self.engine.transcribe(
-            samples, language=self.language, prompt=self.prompt, timestamps=False
-        )
+        began = self.clock()
+        try:
+            segments = self.engine.transcribe(
+                samples, language=self.language, prompt=self.prompt, timestamps=False
+            )
+        finally:
+            self.stats.passes += 1
+            self.stats.engine_s += self.clock() - began
         raw = " ".join(s.text.strip() for s in segments if s.text.strip())
         if not raw or is_hallucination(raw):
             return "", raw
