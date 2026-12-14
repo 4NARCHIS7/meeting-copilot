@@ -35,6 +35,14 @@ mlx = [
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-audio>=0.6.9; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+# GigaAM-v4 (Sber, MIT) through its official PyTorch package: a candidate STT engine, compared
+# with Whisper by `mc bench`. Its current version is not on PyPI, so it comes from git, pinned
+# by commit. Runs on the CPU, on a Mac or Linux.
+gigaam = [
+    "gigaam @ git+https://github.com/salute-developers/GigaAM.git@323ca6982c2238f9a7dd728e769dce09e1bcb908",
+    "torch>=2.6",
+    "torchaudio>=2.6",
+]
 # Text recognition in scans and pictures with the recogniser built into macOS (Vision),
 # for connected folders. Elsewhere scans and pictures are listed but not read.
 ocr = [
@@ -58,6 +66,11 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+# gigaam pins onnxruntime 1.23 for its ONNX export, which this project does not call; the
+# project's own onnxruntime (embeddings, Silero VAD) wins.
+override-dependencies = ["onnxruntime>=1.32.0"]
 
 [tool.uv.build-backend]
 # SQL migrations live inside the package and must ship with it.

@@ -31,6 +31,7 @@ class STTEngineName(StrEnum):
     FAKE = "fake"
     WHISPER_MLX = "whisper-mlx"
     NEMOTRON_MLX = "nemotron-mlx"
+    GIGAAM = "gigaam"  # GigaAM-v4 on the CPU, needs the gigaam extra; compared by mc bench
 
 
 class EmbeddingModelName(StrEnum):

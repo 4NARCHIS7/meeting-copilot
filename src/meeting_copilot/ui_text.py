@@ -79,6 +79,11 @@ def user_message(exc: BaseException) -> str:
                 f"{exc.engine} работает только на Mac с Apple Silicon и установленным MLX"
                 " (uv sync --extra mlx). На другой машине задайте MC_STT_ENGINE=fake"
             )
+        if exc.code == "no_extra":
+            return (
+                f"Для {exc.engine} нужны дополнительные пакеты (uv sync --extra {exc.extra})."
+                " Без них задайте MC_STT_ENGINE=fake"
+            )
         return f"Не удалось скачать модель распознавания речи {exc.repo}: проверьте сеть"
     if isinstance(exc, EmbeddingModelError):
         return (

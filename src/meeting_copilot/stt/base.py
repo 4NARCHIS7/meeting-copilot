@@ -11,12 +11,15 @@ import numpy as np
 
 
 class EngineUnavailableError(RuntimeError):
-    """The engine cannot run here. ``code``: ``no_mlx`` (the packages are missing) or
-    ``no_weights`` (the weights cannot be fetched)."""
+    """The engine cannot run here. ``code``: ``no_mlx`` (the MLX packages are missing),
+    ``no_extra`` (another optional extra is missing) or ``no_weights`` (the weights cannot
+    be fetched)."""
 
-    def __init__(self, message: str, *, code: str, engine: str, repo: str = "") -> None:
+    def __init__(
+        self, message: str, *, code: str, engine: str, repo: str = "", extra: str = ""
+    ) -> None:
         super().__init__(message)
-        self.code, self.engine, self.repo = code, engine, repo
+        self.code, self.engine, self.repo, self.extra = code, engine, repo, extra
 
 
 def mlx_missing(engine: str) -> EngineUnavailableError:
@@ -28,14 +31,35 @@ def mlx_missing(engine: str) -> EngineUnavailableError:
     )
 
 
-def weights_unavailable(engine: str, repo: str, exc: Exception) -> EngineUnavailableError:
+def extra_missing(engine: str, extra: str) -> EngineUnavailableError:
     return EngineUnavailableError(
-        f"cannot get the {engine} weights ({repo}) from Hugging Face: {type(exc).__name__}."
+        f"{engine} needs the {extra} extra (uv sync --extra {extra})."
+        " Without it set MC_STT_ENGINE=fake to try the rest of the app.",
+        code="no_extra",
+        engine=engine,
+        extra=extra,
+    )
+
+
+def weights_unavailable(
+    engine: str, repo: str, exc: Exception, *, source: str = "Hugging Face"
+) -> EngineUnavailableError:
+    return EngineUnavailableError(
+        f"cannot get the {engine} weights ({repo}) from {source}: {type(exc).__name__}."
         " They are downloaded once and then cached; check the network connection.",
         code="no_weights",
         engine=engine,
         repo=repo,
     )
+
+
+@dataclass(frozen=True)
+class StreamStep:
+    """One chunk of a benchmark's streaming run (see an engine's ``stream()``)."""
+
+    audio_end_s: float  # how much audio had been fed when this step finished
+    compute_s: float  # wall time spent feeding + decoding this chunk
+    text: str  # new text produced by this step (may be empty)
 
 
 @dataclass(frozen=True)
@@ -56,6 +80,7 @@ class STTEngine(ABC):
 
     name: str = "abstract"
     supports_prompt: bool = False
+    runs_on_mlx: bool = False  # the benchmark reads MLX peak memory only for these
 
     def load(self) -> None:  # noqa: B027 - optional hook, engines without a model skip it
         """Load model weights ahead of time so the first transcription is not slower."""

@@ -73,6 +73,12 @@ class BenchReport:
     streams: list[StreamResult] = field(default_factory=list)
 
 
+_NO_PROBES: tuple[Callable[[], None], Callable[[], float | None]] = (
+    lambda: None,
+    lambda: None,
+)
+
+
 def _peak_memory() -> tuple[Callable[[], None], Callable[[], float | None]]:
     """MLX peak-memory probes, or no-ops when MLX is absent (tests, Linux)."""
     try:
@@ -80,7 +86,7 @@ def _peak_memory() -> tuple[Callable[[], None], Callable[[], float | None]]:
 
         return mx.reset_peak_memory, (lambda: mx.get_peak_memory() / 2**20)
     except (ImportError, AttributeError):
-        return (lambda: None), (lambda: None)
+        return _NO_PROBES
 
 
 def environment() -> dict[str, str]:
@@ -88,7 +94,7 @@ def environment() -> dict[str, str]:
     mac = platform.mac_ver()[0]
     if mac:
         env["macos"] = mac
-    for pkg in ("mlx", "mlx-whisper", "mlx-audio"):
+    for pkg in ("mlx", "mlx-whisper", "mlx-audio", "torch", "gigaam"):
         with contextlib.suppress(metadata.PackageNotFoundError):
             env[pkg] = metadata.version(pkg)
     return env
@@ -105,7 +111,7 @@ def run_bench(
     stream_chunk_s: float = 0.16,
     stream_delay_ms: int = 320,
 ) -> BenchReport:
-    reset_peak, read_peak = _peak_memory()
+    mlx_probes = _peak_memory()
     report = BenchReport(
         created_at=datetime.now().isoformat(timespec="seconds"),
         environment=environment(),
@@ -117,6 +123,8 @@ def run_bench(
     # Engines outside, recordings inside: each model is loaded once and unloaded before the
     # next one, so peak memory belongs to that model alone, not to everything loaded so far.
     for engine in engines:
+        # MLX memory says nothing about an engine on PyTorch: its column stays empty.
+        reset_peak, read_peak = mlx_probes if engine.runs_on_mlx else _NO_PROBES
         t0 = time.perf_counter()
         engine.load()
         # Warm-up on the first seconds: the first MLX call compiles kernels, and that
