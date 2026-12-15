@@ -141,6 +141,23 @@ def test_finals_go_first_and_stale_drafts_are_skipped():
     assert [(i, final) for i, final, _, _ in segment_events(session)] == [(1, False), (1, True)]
 
 
+def test_the_wait_of_a_final_for_an_engine_busy_with_a_draft_is_counted():
+    now = [0.0]
+    gate = threading.Event()
+    engine = LevelSTT({0.3: "моя фраза", 0.5: "их длинная фраза"}, gate=gate)
+    _, capture = make_capture(engine, clock=lambda: now[0])
+    capture.feed(Channel.THEM, cat(wins(10), wins(70, 0.5)))  # 2 s in: a draft
+    wait_for(lambda: len(engine.calls) == 1)  # on the engine
+    now[0] = 1.0
+    capture.feed(Channel.ME, phrase(0.3))  # my phrase ends: its final waits for that draft
+    now[0] = 3.0
+    gate.set()
+    capture.finish()
+    assert capture.stats.waits == [pytest.approx(2.0), 0.0]  # mine, then theirs at the stop
+    summary = capture.stats.summary()
+    assert (summary["engine_wait_p95_s"], summary["engine_wait_max_s"]) == (2.0, 2.0)
+
+
 def test_an_echo_of_the_other_side_in_the_microphone_is_dropped():
     engine = LevelSTT({0.5: "Релиз переносим на пятницу.", 0.4: "релиз переносим на пятницу"})
     session, capture = make_capture(engine)
@@ -261,7 +278,7 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     for i in range(0, len(audio), 1600):
         now[0] = i / 1600 * 0.1
         capture.feed(Channel.ME, audio[i : i + 1600])
-        if i == 15 * 1600:  # the settled draft is out: the worker takes it before the final
+        if i == 14 * 1600:  # the settled draft is out (to sample 23552): the worker takes it
             wait_for(lambda: engine.calls)
     now[0] = 5.0  # the model took its time
     gate.set()
@@ -269,7 +286,7 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     assert capture.stats.latencies == [pytest.approx(5.0 - 1.2)]
     summary = capture.stats.summary()
     assert summary.pop("engine_passes") == 1
-    assert summary.pop("engine_busy_s") == 3.5  # the settled draft, from 1.5 s to 5.0
+    assert summary.pop("engine_busy_s") == 3.6  # the settled draft, from 1.4 s to 5.0
     assert summary == {
         "drafts": 1,  # the settled draft: the final took its text
         "finals": 1,
@@ -279,6 +296,8 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
         "latency_p50_s": 3.8,
         "latency_p95_s": 3.8,
         "latency_max_s": 3.8,
+        "engine_wait_p95_s": 0.0,  # the engine was free when the settled draft came
+        "engine_wait_max_s": 0.0,
     }
     assert finals_seen == [1]
 

@@ -3,9 +3,9 @@
 // stored meeting, or a call recorded by the Mac agent. A call opens here by itself.
 
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
-import { getJSON, send } from "./api.mjs";
+import { every, getJSON, send } from "./api.mjs";
 import { AskPanel } from "./ask.mjs";
-import { Empty, ErrorBox, SegmentLine, SummaryView, html } from "./ui.mjs";
+import { Empty, ErrorBox, SegmentLine, SummaryView, html, useReconnects } from "./ui.mjs";
 
 const SPEEDS = [1, 5, 20];
 const AGENT_POLL_MS = 3000; // how often the screen looks for a call from the Mac agent
@@ -51,15 +51,17 @@ export function LivePage({ demo }) {
   const follow = useRef(true);
   const current = useRef(session);
   current.current = session;
+  const reconnects = useReconnects();
 
   useEffect(() => {
     getJSON("/api/meetings")
       .then((data) => {
         setMeetings(data.meetings);
-        if (data.meetings.length) setMeetingId(String(data.meetings[0].id));
+        setMeetingId((id) => id || (data.meetings.length ? String(data.meetings[0].id) : ""));
+        setError(null);
       })
       .catch(setError);
-  }, []);
+  }, [reconnects]);
 
   function attach(info) {
     sessionStorage.setItem("liveSession", info.id);
@@ -78,14 +80,15 @@ export function LivePage({ demo }) {
         const call = sessions.find((s) => s.source === "agent" && s.state === "live");
         if (!gone && call && call.id !== current.current) attach(call);
       } catch {
-        // the server may be restarting: the next look tries again
+        // Not shown here: a server out of reach is shown in the header, which looks for it,
+        // and the next look tries again.
       }
     }
     look();
-    const timer = setInterval(look, AGENT_POLL_MS);
+    const stop = every(AGENT_POLL_MS, look);
     return () => {
       gone = true;
-      clearInterval(timer);
+      stop();
     };
   }, [demo]);
 
@@ -234,7 +237,10 @@ export function LivePage({ demo }) {
             ${notices.map((n) => html`<p class=${`notice ${n.level}`}>${n.message}</p>`)}
           </section>
           <section class="panel">
-            <h3>Вопрос по встрече и базе</h3>
+            <h3>${state === "idle" ? "Вопрос по базе" : "Вопрос по встрече и базе"}</h3>
+            ${state === "idle" ? html`<p class="muted small">Звонка сейчас нет: вопрос уйдёт в архив
+              встреч и документы. Во время звонка или проигрывания в ответ войдёт и то, что сказано
+              в нём.</p>` : null}
             <${AskPanel} liveSessionId=${state === "idle" ? null : session} onJump=${jump}
               examples=${demo ? demo.examples : null}
               placeholder="Например: что сейчас решили по релизу?" />

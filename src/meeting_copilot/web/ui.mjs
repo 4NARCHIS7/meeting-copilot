@@ -4,9 +4,22 @@
 
 import htm from "./vendor/htm.mjs";
 import { h } from "./vendor/preact.mjs";
-import { formatTime } from "./api.mjs";
+import { useEffect, useState } from "./vendor/preact-hooks.mjs";
+import { RECONNECTED, formatTime } from "./api.mjs";
 
 export const html = htm.bind(h);
+
+// A number that grows each time the server is back after it could not be reached. An effect
+// that loads data lists it among its dependencies, so what failed loads again by itself.
+export function useReconnects() {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const again = () => setCount((n) => n + 1);
+    addEventListener(RECONNECTED, again);
+    return () => removeEventListener(RECONNECTED, again);
+  }, []);
+  return count;
+}
 
 export function Spinner({ label = "Загрузка…" }) {
   return html`<span class="spinner" role="status">${label}</span>`;

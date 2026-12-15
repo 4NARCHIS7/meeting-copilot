@@ -6,12 +6,21 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 ## Unreleased
 
 ### Added
+- A quick start in the README, this changelog and CONTRIBUTING; GitHub actions and the uv
+  image pinned by digest (#24).
+- Web UI: «Нет связи с сервером» with a retry and an automatic look for the server, a
+  cancel button for an answer, a question to the knowledge base without a call (#25).
 - Mac agent in the menu bar: a call starts and ends with one button (#20, ADR 0008).
 - GigaAM-v4 as a candidate speech-to-text engine for `mc bench` (#21, ADR 0009).
 - Prices for every Claude model; Claude Haiku 5.5 is the default model (#14).
 - CI runs mypy, a wider ruff rule set and a coverage gate at 88% (#16).
 
 ### Changed
+- Live latency tail: past 10 s a phrase ends at its first short pause, a monologue with no
+  breath is cut at a gap between words, and a live phrase is decoded once within a token
+  budget; the slowest phrase 4.0 s -> 1.7 s on an M1 Pro, word error rate unchanged or lower
+  (#26, ADR 0006). The call's stats report how long finals waited for the speech engine.
+- Polling stops while a browser tab is hidden (#25).
 - Live latency: the final text of a phrase is transcribed during the pause that ends it,
   median 1.64 s -> 1.07 s on an M1 Pro at the same word error rate (#19, ADR 0006).
 - The live event stream holds no server thread while a call screen is open (#19).

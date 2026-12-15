@@ -89,6 +89,11 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
             f"Latency from end of speech to final text: p50 {stats['latency_p50_s']:.2f} s,"
             f" p95 {stats['latency_p95_s']:.2f} s, max {stats['latency_max_s']:.2f} s"
         )
+    if stats.get("engine_wait_max_s") is not None:
+        print(
+            "Finals and settled drafts waiting for the speech engine:"
+            f" p95 {stats['engine_wait_p95_s']:.2f} s, max {stats['engine_wait_max_s']:.2f} s"
+        )
     timing = saved.get("timing")
     if timing is not None:
         if speed == 1.0:  # sent faster than real time, the audio is never behind

@@ -21,15 +21,58 @@ async function failure(response) {
   return new Error(detail);
 }
 
+// Whether the server answers. A request that cannot reach it marks it unreachable (the header
+// says so and looks for it now and then), the next answer marks it back, and RECONNECTED
+// tells the pages to load again what they could not.
+export const CONNECTION = "mc:connection";
+export const RECONNECTED = "mc:reconnected";
+export const OFFLINE = "Нет связи с сервером";
+let reachable = true;
+export const isReachable = () => reachable;
+
+function mark(ok) {
+  if (ok === reachable) return;
+  reachable = ok;
+  dispatchEvent(new Event(CONNECTION));
+  if (ok) dispatchEvent(new Event(RECONNECTED));
+}
+
+// The proxy in front of the server (Caddy in the demo) answers, the app behind it does not.
+const GATEWAY_DOWN = new Set([502, 504]);
+
 // fetch() rejects with a browser-made TypeError ("Failed to fetch") when the server cannot
 // be reached; say it in the UI's language. Aborts pass through unchanged.
 async function request(url, init) {
+  let response;
   try {
-    return await fetch(url, init);
+    response = await fetch(url, init);
   } catch (exc) {
-    if (exc instanceof TypeError) throw new Error("Нет связи с сервером");
+    if (exc instanceof TypeError) {
+      mark(false);
+      throw new Error(OFFLINE);
+    }
     throw exc;
   }
+  if (GATEWAY_DOWN.has(response.status)) {
+    mark(false);
+    throw new Error(OFFLINE);
+  }
+  mark(true);
+  return response;
+}
+
+// Runs fn every ms while the page is visible, and at once when it is shown again: a hidden tab
+// asks the server nothing. Returns the function that stops it.
+export function every(ms, fn) {
+  const tick = () => {
+    if (!document.hidden) fn();
+  };
+  const timer = setInterval(tick, ms);
+  document.addEventListener("visibilitychange", tick);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", tick);
+  };
 }
 
 export async function getJSON(url) {

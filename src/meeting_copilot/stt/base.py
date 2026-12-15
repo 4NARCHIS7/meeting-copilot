@@ -74,8 +74,9 @@ class STTEngine(ABC):
 
     ``prompt`` is a glossary hint; engines with ``supports_prompt = False`` ignore it,
     and terminology is then fixed only by ``Glossary.apply`` after transcription.
-    ``timestamps=False``: only the text matters (a live phrase already knows where it
-    is), so an engine may skip the work that makes segment times accurate.
+    ``timestamps=False``: a live phrase. Only the text matters (the phrase already knows
+    where it is), so an engine may skip the work that makes segment times accurate; and
+    the next phrase waits for this one, so an engine may skip retries that cost seconds.
     """
 
     name: str = "abstract"
