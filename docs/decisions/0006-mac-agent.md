@@ -127,6 +127,30 @@ server path without the agent):
 - a stereo file where the "me" channel is the other side 80 ms later at 40% volume (a
   loudspeaker echo), real time: 3 echoes dropped, no «Я» line ever shown.
 
+**Settled drafts (issue #4, 14–15.12.2026).** A phrase's final audio is complete `pad_s`
+after its last speech, so it is now transcribed during the `min_silence_s` wait and the
+final reuses that text. Measured on the same M1 Pro with a real recording (the standup text
+read into the built-in microphone, mono, 141.5 s, 14 phrases), real time, no summary, three
+runs per version alternating, both servers warm:
+
+| | main before (851aa23) | settled drafts (PR 19) |
+|---|---|---|
+| WER | 22.0% | 22.0% |
+| text p50 after the end of a phrase | 1.64–1.69 s | 1.07–1.10 s |
+| slowest phrase (p95 = max with 14 phrases) | 3.67–3.71 s | 3.91–3.95 s |
+| finals already transcribed in the pause | — | 9 of 14 |
+| speech engine passes / busy | 81 / 65 s | 82 / 65–66 s |
+| audio intake behind real time, at most | 0.02–0.03 s | 0.03–0.06 s |
+| last phrases after the stop | 1.1–1.3 s | 0.3 s |
+
+The median falls by 0.57 s and accuracy is unchanged; the drafts cost one extra pass. The
+slowest phrase is 0.25 s slower in every run: one phrase of 14, so this is a single
+observation, not yet a trend. The latency counts from the moment the end of the speech was
+taken in; the intake lag, now reported by `mc live-feed`, shows the server keeps up with real
+time, so nothing is hidden by that. The first call of a fresh server also loads its models
+before it answers `started` (tens of seconds, and very variable): it delays the start of the
+call, not its text.
+
 ## Consequences
 
 - A call is transcribed live and lands in the archive and the search index like any other
@@ -136,6 +160,7 @@ server path without the agent):
   the menu bar app.
 - System audio is the whole Mac: a video with speech playing during the call ends up in
   «Собеседник». Everyone on the other side is one speaker.
-- Text appears 2–4 s after a phrase ends, because Whisper transcribes whole phrases. A
-  streaming engine (Nemotron, ADR 0001) could lower that; not needed for v1.
+- Text appears about 1 s after a phrase ends (p50; the slowest phrases about 4 s), because
+  Whisper transcribes whole phrases, now during the pause that ends them. A streaming engine
+  (Nemotron, ADR 0001) could lower that further; not needed for v1.
 - The demo stays as it was: no audio intake, no VAD model, no Swift in the image.
