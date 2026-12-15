@@ -15,6 +15,12 @@ confirmed, and its text becomes the final's (issue #4: the wait for the end of a
 and the transcription overlap instead of adding up). No cadence draft is handed out during
 a silence: it would hold the speech engine just when the final needs it (audit P3).
 
+A monologue's final comes at ``max_phrase_s`` for sure, so no cadence draft is handed out
+in the last ``partial_every_s`` before it either: a draft of nearly the whole phrase would
+still be transcribing when the final arrives, and the final would wait for it. When the
+limit falls in a pause whose settled draft is already out, the phrase ends there, at the
+settled draft's end, so the final is that audio and takes its text.
+
 Two thresholds make a hysteresis: a phrase starts at ``threshold`` but only windows below
 ``neg_threshold`` count as silence, so a soft syllable does not end it.
 
@@ -137,11 +143,17 @@ class PhraseCutter:
         if self._silence >= self._min_silence:
             return self._close(self._speech_end + self._pad * WINDOW)
         if length >= self._max_phrase:
+            if self._silence >= self._pad:  # in a pause, its settled draft is out: end here
+                return self._close(self._speech_end + self._pad * WINDOW)
             return self._cut_monologue()
         if self._silence == self._pad < self._min_silence and self._enough_speech():
             self._last_draft = length
             return self._emit(final=False, end=self._speech_end + self._pad * WINDOW, settled=True)
-        if not self._silence and length - self._last_draft >= self._partial_every:
+        if (
+            not self._silence
+            and length - self._last_draft >= self._partial_every
+            and self._max_phrase - length >= self._partial_every  # the cut is not this close
+        ):
             self._last_draft = length
             return self._emit(final=False, end=self._pos)
         return None

@@ -145,3 +145,23 @@ def test_a_monologue_is_cut_in_its_last_breath_not_in_a_word():
     assert first.speech_end == 406 * W
     assert second.speech_end == (416 + 160) * W
     assert all(np.max(p.samples[-W:]) < 0.5 for p in [first])  # ends quiet
+
+
+def test_no_draft_is_handed_out_just_before_a_monologue_is_cut():
+    # The cut comes at window 469 for sure: a draft at 434 would still be transcribing then,
+    # and the final would wait for it. The last draft is at 372, 97 windows before the cut.
+    first = [p for p in cut(wins(600, 0.9)) if p.key == 0]
+    drafts = [len(p.samples) // W for p in first if not p.final]
+    assert drafts == [62, 124, 186, 248, 310, 372]
+    assert first[-1].final and len(first[-1].samples) == 469 * W
+
+
+def test_a_pause_at_the_limit_ends_the_phrase_at_its_settled_draft():
+    # Speech up to window 460, then silence: the settled draft (to window 466) is out when
+    # the limit comes at 469, still short of the 19 windows that end a phrase. The phrase
+    # ends at the settled draft's end, so the final is that audio and takes its text.
+    out = cut(cat(wins(460, 0.9), wins(30)))
+    settled = [p for p in out if p.settled]
+    (final,) = finals(out)
+    assert len(settled) == 1 and len(final.samples) == 466 * W
+    assert final.start == settled[0].start and np.array_equal(final.samples, settled[0].samples)
