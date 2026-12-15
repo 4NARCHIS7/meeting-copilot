@@ -17,6 +17,20 @@ archive; no sign-up).
 > speech detection and echo suppression (6). Since then: connected folders with Office
 > files and scans.
 
+**Try it in two minutes**, on any OS, with no models and no keys: deterministic stand-ins
+replace speech-to-text, embeddings and the language model.
+
+```bash
+git clone https://github.com/4NARCHIS7/meeting-copilot && cd meeting-copilot
+uv sync
+printf 'MC_STT_ENGINE=fake\nMC_EMBEDDING_MODEL=fake\nMC_LLM_PROVIDER=fake\nMC_GLOSSARY_PATH=\n' > .env
+uv run mc import-transcript bench/kb/meetings/*.md && uv run mc ingest bench/kb/docs
+uv run mc serve              # http://127.0.0.1:8765: archive, search, answers, Live replay
+```
+
+With the real models (Whisper on Apple Silicon, Claude or another provider) and the Mac
+agent: [Quick start](#quick-start). Requires [uv](https://docs.astral.sh/uv/).
+
 **Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
 recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
 NVIDIA Nemotron 3.5 ASR 0.6B. Numbers, caveats and trade-offs:
@@ -344,6 +358,11 @@ question ─▶ hybrid search (top 6) ─▶ gate: nothing relevant? budget? ─
 
 - Speech-to-text: [bench/README.md](bench/README.md)
 - Search: [bench/kb/README.md](bench/kb/README.md)
+
+## Contributing
+
+How to set up, what to run before a pull request and the conventions:
+[CONTRIBUTING.md](CONTRIBUTING.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
