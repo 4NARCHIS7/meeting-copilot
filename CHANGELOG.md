@@ -15,6 +15,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - Live latency: the final text of a phrase is transcribed during the pause that ends it,
   median 1.64 s -> 1.07 s on an M1 Pro at the same word error rate (#19, ADR 0006).
 - The live event stream holds no server thread while a call screen is open (#19).
+- `mc live-feed` and the agent's "saved" message report how far the audio intake fell
+  behind real time, the speech engine's passes and busy time, and the steps after the stop;
+  the latency numbers of #19 are measured with them (#23).
 - One language rule: the web UI and the Mac agent speak Russian; code, logs, the `mc` CLI
   and the documentation are English. The "Live" tab is now «Звонок» (#18).
 - `api.py` and `cli.py` are packages split by area; the extract/kb import cycle is gone (#15).
