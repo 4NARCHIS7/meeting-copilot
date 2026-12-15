@@ -137,14 +137,39 @@ def test_the_result_does_not_depend_on_how_the_audio_was_split():
 
 
 def test_a_monologue_is_cut_in_its_last_breath_not_in_a_word():
-    # 13 s of speech, a 0.3 s breath (too short to end the phrase), 5 s more: at the 15 s
-    # limit the cut goes back to the breath instead of splitting a word in two.
-    out = finals(cut(cat(wins(406, 0.9), wins(10, 0.1), wins(160, 0.9), wins(30))))
+    # 13 s of speech, a breath of 5 windows (too short even for a long phrase to end in),
+    # 5 s more: at the 15 s limit the cut goes back to the breath instead of splitting a word.
+    out = finals(cut(cat(wins(406, 0.9), wins(5, 0.1), wins(160, 0.9), wins(30))))
     first, second = out
-    assert first.start + len(first.samples) == second.start == 415 * W  # in the breath
+    assert first.start + len(first.samples) == second.start == 410 * W  # in the breath
     assert first.speech_end == 406 * W
-    assert second.speech_end == (416 + 160) * W
+    assert second.speech_end == (411 + 160) * W
     assert all(np.max(p.samples[-W:]) < 0.5 for p in [first])  # ends quiet
+
+
+def handed_out(audio: np.ndarray) -> list[tuple[int, PhraseAudio]]:
+    """Each phrase with the window that was being fed when it was handed out."""
+    cutter = PhraseCutter(by_level)
+    return [(i, p) for i in range(len(audio) // W) for p in cutter.feed(audio[i * W : (i + 1) * W])]
+
+
+def test_a_long_phrase_ends_at_its_first_short_pause():
+    # 12 s of speech, a pause of 8 windows (far short of the 19 that end a phrase), more
+    # speech. Past 10 s the pause ends the phrase: 7 windows after the speech, at the end of
+    # its settled draft, instead of 3 s later at the 15 s limit.
+    out = handed_out(cat(wins(375, 0.9), wins(8, 0.1), wins(100, 0.9), wins(30)))
+    (at_settled, settled), (at_final, final) = [(i, p) for i, p in out if p.key == 0][-2:]
+    assert settled.settled and final.final
+    assert (at_settled, at_final) == (380, 381)
+    assert len(final.samples) == 381 * W and np.array_equal(final.samples, settled.samples)
+    second = next(p for _, p in out if p.key == 1 and p.final)
+    assert second.start == 381 * W  # the rest of the pause pads it: nothing lost, nothing twice
+    assert second.speech_end == 483 * W
+
+
+def test_a_short_pause_does_not_end_a_phrase_shorter_than_10_s():
+    out = finals(cut(cat(wins(250, 0.9), wins(8, 0.1), wins(100, 0.9), wins(30))))
+    assert len(out) == 1 and out[0].speech_end == 358 * W
 
 
 def test_no_draft_is_handed_out_just_before_a_monologue_is_cut():
@@ -156,12 +181,12 @@ def test_no_draft_is_handed_out_just_before_a_monologue_is_cut():
     assert first[-1].final and len(first[-1].samples) == 469 * W
 
 
-def test_a_pause_at_the_limit_ends_the_phrase_at_its_settled_draft():
-    # Speech up to window 460, then silence: the settled draft (to window 466) is out when
-    # the limit comes at 469, still short of the 19 windows that end a phrase. The phrase
-    # ends at the settled draft's end, so the final is that audio and takes its text.
-    out = cut(cat(wins(460, 0.9), wins(30)))
+def test_a_pause_reaching_the_limit_still_gets_its_settled_draft():
+    # Speech up to window 463, then silence: the pause is 6 windows long just as the phrase
+    # reaches the 469-window limit. The settled draft comes first, then the phrase ends at
+    # its end, so the final is that audio and takes its text.
+    out = cut(cat(wins(463, 0.9), wins(30)))
     settled = [p for p in out if p.settled]
     (final,) = finals(out)
-    assert len(settled) == 1 and len(final.samples) == 466 * W
+    assert len(settled) == 1 and len(final.samples) == 469 * W
     assert final.start == settled[0].start and np.array_equal(final.samples, settled[0].samples)

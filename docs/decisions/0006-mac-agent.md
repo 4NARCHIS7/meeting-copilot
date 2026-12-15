@@ -78,7 +78,9 @@ statistics. Details: [docs/live-protocol.md](../live-protocol.md).
   every load. It is in neither git nor the demo image (`.dockerignore` excludes `*.onnx`).
 - A phrase ends after 0.6 s of silence. A monologue is cut before 15 s, at the quietest
   window of its last 3 s (a breath), not in the middle of a word: on the test recording
-  this took WER from 20.5% to 11.3%.
+  this took WER from 20.5% to 11.3%. Past 10 s a phrase ends at its first pause over
+  0.2 s: the 15 s cut came up to 3 s after the speech it ended (2.4 s measured), so the
+  slowest phrases were the monologues.
 - While a phrase grows, a draft is transcribed every 2 s and shown in grey; the final text
   replaces it when the phrase ends. Whisper runs on one thread for the whole server: MLX
   binds a model's GPU stream to the thread that loaded it.
