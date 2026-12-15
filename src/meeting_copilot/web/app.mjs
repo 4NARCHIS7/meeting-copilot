@@ -4,7 +4,7 @@
 
 import { render } from "./vendor/preact.mjs";
 import { useEffect, useState } from "./vendor/preact-hooks.mjs";
-import { CONFIG_STALE, getJSON } from "./api.mjs";
+import { CONFIG_STALE, CONNECTION, RECONNECTED, getJSON, isReachable } from "./api.mjs";
 import { ArchiveList, MeetingView } from "./archive.mjs";
 import { DocumentView, KnowledgePage } from "./kb.mjs";
 import { LivePage } from "./live.mjs";
@@ -44,9 +44,66 @@ function useConfig() {
         .catch((err) => console.warn("config not loaded:", err));
     load();
     addEventListener(CONFIG_STALE, load);
-    return () => removeEventListener(CONFIG_STALE, load);
+    addEventListener(RECONNECTED, load);
+    return () => {
+      removeEventListener(CONFIG_STALE, load);
+      removeEventListener(RECONNECTED, load);
+    };
   }, []);
   return config;
+}
+
+function useReachable() {
+  const [ok, setOk] = useState(isReachable);
+  useEffect(() => {
+    const update = () => setOk(isReachable());
+    addEventListener(CONNECTION, update);
+    return () => removeEventListener(CONNECTION, update);
+  }, []);
+  return ok;
+}
+
+const LOOK_FIRST_MS = 2000; // the server restarts in a few seconds
+const LOOK_MAX_MS = 30000;
+
+// Shown while the server cannot be reached. It looks for the server by itself, soon at first
+// and then less often, never from a hidden tab; "Повторить" looks at once. Any answer brings
+// the pages back (RECONNECTED), and this goes away.
+function Offline() {
+  const [looking, setLooking] = useState(false);
+  useEffect(() => {
+    let delay = LOOK_FIRST_MS;
+    let timer;
+    const look = async () => {
+      if (!document.hidden) {
+        try {
+          await getJSON("/api/config");
+          return;
+        } catch {
+          delay = Math.min(delay * 2, LOOK_MAX_MS);
+        }
+      }
+      timer = setTimeout(look, delay);
+    };
+    timer = setTimeout(look, delay);
+    return () => clearTimeout(timer);
+  }, []);
+
+  async function retry() {
+    setLooking(true);
+    try {
+      await getJSON("/api/config");
+    } catch {
+      // still away: the message stays
+    } finally {
+      setLooking(false);
+    }
+  }
+
+  return html`
+    <span class="offline" role="status">Нет связи с сервером${" "}
+      <button type="button" class="secondary small" disabled=${looking} onClick=${retry}>
+        ${looking ? "Проверяю…" : "Повторить"}</button></span>`;
 }
 
 function hoursWord(n) {
@@ -107,12 +164,14 @@ function Page({ route, config }) {
 function App() {
   const route = useRoute();
   const config = useConfig();
+  const reachable = useReachable();
   return html`
     <header class="top">
       <h1 class="brand">Meeting Copilot</h1>
       <nav aria-label="Разделы">${TABS.map(([id, label]) => html`
         <a href=${`#/${id}`} class=${route.tab === id ? "active" : ""}
           aria-current=${route.tab === id ? "page" : undefined}>${label}</a>`)}</nav>
+      ${reachable ? null : html`<${Offline} />`}
       ${config.demo ? html`<span class="badge demo">демо</span>` : null}
     </header>
     ${config.demo ? html`<${DemoBanner} demo=${config.demo} />` : null}

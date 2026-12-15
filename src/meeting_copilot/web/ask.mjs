@@ -50,6 +50,7 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
   const [sources, setSources] = useState([]);
   const [error, setError] = useState(null);
   const [active, setActive] = useState(null);
+  const [stopped, setStopped] = useState(false); // the person cancelled the answer
   const abort = useRef(null);
   // Leaving the page cancels an answer in flight: it would keep spending quota and budget.
   useEffect(() => () => abort.current?.abort(), []);
@@ -74,8 +75,9 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
     setSources([]);
     setError(null);
     setActive(null);
+    setStopped(false);
+    let cached = false;
     try {
-      let cached = false;
       await postStream(
         "/api/ask",
         { question: q, live_session_id: sessionId || null },
@@ -89,12 +91,18 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
         },
         abort.current.signal,
       );
-      if (!cached) configChanged(); // quota and budget may have moved
     } catch (exc) {
       if (exc.name !== "AbortError") setError(exc);
     } finally {
       setBusy(false);
+      if (!cached) configChanged(); // quota and budget may have moved, a cancelled answer too
     }
+  }
+
+  // Closing the stream makes the server close the model's: the rest of the answer is not paid.
+  function cancel() {
+    abort.current?.abort();
+    setStopped(true);
   }
 
   function highlight(number) {
@@ -113,12 +121,14 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
             if (e.key === "Enter" && !e.shiftKey && !e.isComposing) submit(e);
           }}></textarea>
         <button type="submit" disabled=${busy || !question.trim()}>${busy ? "Думаю…" : "Спросить"}</button>
+        ${busy ? html`<button type="button" class="secondary" onClick=${cancel}>Отменить</button>` : null}
       </form>
       <${Examples} examples=${examples} disabled=${busy} onPick=${pick} />
       <${ErrorBox} error=${error} />
       <div aria-live="polite" aria-busy=${busy ? "true" : "false"}>
       ${busy && !answer && draft ? html`<p class="answer-text provisional">${draft}</p>` : null}
       ${busy && !answer && !draft ? html`<p class="muted">Ищу в базе…</p>` : null}
+      ${stopped && !busy && !answer ? html`<p class="muted">Ответ отменён.</p>` : null}
       ${answer && answer.refused ? html`
         <div class="refusal">${answer.text}</div>
         ${(answer.reason === "budget_exhausted" || answer.reason === "visitor_limit") && sources.length ? html`

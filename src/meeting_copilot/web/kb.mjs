@@ -1,9 +1,9 @@
 // Knowledge base: documents, uploads (documents and meeting audio), questions to the base.
 
 import { useEffect, useState } from "./vendor/preact-hooks.mjs";
-import { formatDate, getJSON, send, upload } from "./api.mjs";
+import { every, formatDate, getJSON, send, upload } from "./api.mjs";
 import { AskPanel } from "./ask.mjs";
-import { Empty, ErrorBox, Spinner, html } from "./ui.mjs";
+import { Empty, ErrorBox, Spinner, html, useReconnects } from "./ui.mjs";
 
 const DOC_TYPES = ".md,.markdown,.txt,.pdf";
 // Local mode reads Office files and scans too (in an isolated worker, see ADR 0007).
@@ -68,14 +68,14 @@ function AudioUpload() {
   const jobState = job?.state;
   useEffect(() => {
     if (!jobId || jobState === "done" || jobState === "error") return undefined;
-    const timer = setInterval(async () => {
+    return every(1500, async () => {
       try {
         setJob((await getJSON(`/api/jobs/${jobId}`)).job);
+        setError(null);
       } catch (exc) {
         setError(exc);
       }
-    }, 1500);
-    return () => clearInterval(timer);
+    });
   }, [jobId, jobState]);
 
   async function submit(event) {
@@ -158,6 +158,7 @@ function FolderRow({ folder, onSync }) {
 function FoldersPanel() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const reconnects = useReconnects();
   const load = () =>
     getJSON("/api/folders")
       .then((d) => {
@@ -167,9 +168,8 @@ function FoldersPanel() {
       .catch(setError);
   useEffect(() => {
     load();
-    const timer = setInterval(load, 4000); // passes run in the background
-    return () => clearInterval(timer);
-  }, []);
+    return every(4000, load); // passes run in the background
+  }, [reconnects]);
 
   async function sync(folder) {
     try {
@@ -198,8 +198,15 @@ export function KnowledgePage({ demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [removing, setRemoving] = useState(() => new Set()); // ids being deleted now
-  const load = () => getJSON("/api/documents").then(setData).catch(setError);
-  useEffect(() => { load(); }, []);
+  const reconnects = useReconnects();
+  const load = () =>
+    getJSON("/api/documents")
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch(setError);
+  useEffect(() => { load(); }, [reconnects]);
   const showAudio = !demo || demo.audio_upload; // the demo has no speech-to-text by default
 
   async function remove(doc) {
@@ -231,7 +238,7 @@ export function KnowledgePage({ demo }) {
           <h3>Документы</h3>
           <${DocumentUpload} onDone=${load} demo=${demo} />
           <${ErrorBox} error=${error} />
-          ${!data ? html`<${Spinner} />` : data.documents.length ? html`
+          ${!data ? (error ? null : html`<${Spinner} />`) : data.documents.length ? html`
             <div class="table-wrap"><table class="table">
               <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th>
                 <th><span class="sr-only">Действия</span></th></tr></thead>
@@ -271,10 +278,16 @@ export function KnowledgePage({ demo }) {
 export function DocumentView({ id }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const reconnects = useReconnects();
   useEffect(() => {
-    getJSON(`/api/documents/${id}`).then(setData).catch(setError);
-  }, [id]);
-  if (error) return html`<${ErrorBox} error=${error} />`;
+    getJSON(`/api/documents/${id}`)
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch(setError);
+  }, [id, reconnects]);
+  if (error && !data) return html`<${ErrorBox} error=${error} />`;
   if (!data) return html`<${Spinner} />`;
   return html`
     <div>
