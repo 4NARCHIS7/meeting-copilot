@@ -72,7 +72,7 @@ workflows без `pull_request_target` и секретов.
 | S1 | low | `api.py:530` | `POST /api/meetings/{id}/summary` в демо без квоты на посетителя. Сейчас не эксплуатируется (`MC_DEMO_AUDIO_UPLOAD=false`), но при включении загрузки аудио один посетитель может выжечь дневной бюджет. | Квота через `take_quota` или кэш готового саммари. | исправлено (PR «бюджет»): в демо одно саммари на встречу |
 | S2 | low | `api.py:308-311`, `demo/limits.py` | Лимиты по IP считаются по точному адресу: клиент с IPv6 /64 может менять адрес. Общий потолок держат бюджет и кука. | Для IPv6 ключ — префикс /64. | нужно решение |
 | S3 | low | `api.py:932` | `/api/usage` в демо отдаёт общую статистику расходов LLM (метаданные, не данные посетителей). | В demo только агрегат или 404. | нужно решение |
-| S4 | low | `.github/workflows/*.yml`, `docker-compose.yml`, `Dockerfile` | Actions закреплены тегами, а не SHA; `caddy:2-alpine` и `python:3.12-slim-bookworm` — плавающие теги. | Пиновать по SHA/digest (Dependabot уже настроен). | нужно решение |
+| S4 | low | `.github/workflows/*.yml`, `docker-compose.yml`, `Dockerfile` | Actions закреплены тегами, а не SHA; `caddy:2-alpine` и `python:3.12-slim-bookworm` — плавающие теги. | Пиновать по SHA/digest (Dependabot уже настроен). | исправлено: actions закреплены по SHA (Dependabot обновляет их), образ uv по digest. Базовые образы python и caddy оставлены плавающими намеренно: каждое обновление демо берёт свежие исправления безопасности (#10, docs/deploy.md) |
 | S5 | low | `deploy/Caddyfile` | HSTS без `includeSubDomains`, нет таймаутов против медленных соединений. Для демо-портфолио приемлемо. | По желанию `servers { timeouts }`. | нужно решение |
 | S6 | info | `docker-compose.yml:13` | `MC_FORWARDED_ALLOW_IPS: "*"` безопасно, пока порт 8000 только `expose`. Если его опубликуют, X-Forwarded-For подделывается. | Комментарий-предупреждение. | исправлено |
 
@@ -155,10 +155,10 @@ workflows без `pull_request_target` и секретов.
 | B2 | medium | `README.md`, `.env.example` | Не сказано, что скачивается при первом запуске (e5-small, Silero VAD, Whisper). | Перечислить в README. | исправлено |
 | B3 | medium | `cli.py`, `stt/whisper_mlx.py:25` | На Linux `mc transcribe` с дефолтным движком падает голым `ModuleNotFoundError: No module named 'mlx'`; без доступа к HF `mc ingest` — длинный traceback httpx. | Понятное сообщение: нужен Apple Silicon или `MC_STT_ENGINE=fake`; не удалось скачать модель. | исправлено (PR «ошибки CLI») |
 | B4 | low | `.env.example` | `cp .env.example .env` на Linux сразу ставит whisper-mlx и gemini без ключа. | Комментарий; README. | исправлено (README) |
-| B5 | low | `.env.example:23` / `config.py` | В примере `MC_GLOSSARY_PATH=bench/glossary.toml`, в коде дефолт `None`. | Выбрать один дефолт. | нужно решение |
+| B5 | low | `.env.example:23` / `config.py` | В примере `MC_GLOSSARY_PATH=bench/glossary.toml`, в коде дефолт `None`. | Выбрать один дефолт. | исправлено: в .env.example объяснено, что это образец глоссария бенчмарка, а без настройки глоссария нет |
 | B6 | low | `deploy/app.env.example:22` | Комментарий «defaults shown» неверен: `MC_MAX_DOCUMENT_MB=2` при дефолте 20. | Поправить комментарий. | исправлено |
 | B7 | low | `README.md` | У `mc serve` нет `--port`, порт задаётся `MC_API_PORT`. | Одна строка в README. | исправлено |
-| B8 | low | `Dockerfile:14,52` | Базовые образы без digest. | См. S4. | нужно решение |
+| B8 | low | `Dockerfile:14,52` | Базовые образы без digest. | См. S4. | решено: база python плавающая намеренно, см. S4; uv по digest |
 
 ## 7. Производительность
 
@@ -220,9 +220,9 @@ workflows без `pull_request_target` и секретов.
 |---|---|---|---|---|---|
 | D1 | medium | `README.md:150` | Устаревший комментарий у `mc serve`: «API: GET /healthz, POST /api/ask, GET /api/usage». | «web UI + API at http://127.0.0.1:8765». | исправлено |
 | D2 | medium | `README.md:143` | «Requirements: macOS on Apple Silicon» — без уточнения, что тесты, веб и демо работают на Linux. | Разделить «пользоваться» и «разрабатывать». | исправлено |
-| D3 | medium | корень | Нет CONTRIBUTING.md и CHANGELOG.md при версии 0.3.1. | Добавить краткие файлы или отказаться. | нужно решение |
+| D3 | medium | корень | Нет CONTRIBUTING.md и CHANGELOG.md при версии 0.3.1. | Добавить краткие файлы или отказаться. | исправлено: CHANGELOG.md и CONTRIBUTING.md |
 | D4 | low | `README.md` Quick start | Нет `cp .env.example .env`, не помечено, что `ask`/`rag-eval`/`seed-demo` требуют ключ. | Добавить. | исправлено |
-| D5 | low | `README.md` | Quick start на строке ~143, после четырёх блоков с цифрами. | Короткий запуск под первым абзацем. | нужно решение |
+| D5 | low | `README.md` | Quick start на строке ~143, после четырёх блоков с цифрами. | Короткий запуск под первым абзацем. | исправлено: короткий запуск на фейковых движках сразу под статусом |
 | D6 | low | `README.md` | Не упомянуты `mc bench`, `bench-tts`, `import-transcript`, `db-init`. | «Все команды: `mc --help`». | исправлено |
 | D7 | low | README, UI | Документация на английском, UI на русском — не объяснено. | Одна фраза в README или решение о языке. | исправлено (PR «язык») |
 | D8 | low | `capture/protocol.py:1` | Docstring ссылается на раздел «Mac agent», фактический заголовок другой. | Поправить. | исправлено |
@@ -279,3 +279,4 @@ workflows без `pull_request_target` и секретов.
    по SHA (S4, B8), таймауты Caddy (S5), счётчики без читателей (A8), DTZ (Q16), кнопки «Повторить»
    и «Отменить» в UI (U7, U11), индикатор связи (U15, U26), опрос на скрытой вкладке (P5), тесты CLI
    и воркера (T3, T4), CONTRIBUTING/CHANGELOG (D3), порядок README (D5), Swift-линт (Q18).
+   *Сделано (PR «первое впечатление»): S4, B8, B5, D3, D5.*
