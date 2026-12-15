@@ -6,8 +6,9 @@ The VAD scores every 32 ms window. A phrase starts at the first speech window (p
 than ``soft_phrase_s`` ends at its first pause longer than ``pad_s``, which is much
 shorter: a breath between sentences, and a long phrase gets no longer than it has to. A
 monologue with no such pause is cut at ``max_phrase_s``, in the quietest moment of its
-last ``cut_search_s``, so no word is split in two. That cut is the slow way: it comes up
-to ``cut_search_s`` after the speech it ends, and its audio matches no draft. While a
+last ``cut_search_s``, so no word is split in two; with not even a gap between words
+there, at the next gap, ``cut_search_s`` later at the latest. That cut is the slow way:
+it comes up to ``cut_search_s`` after the speech it ends, and its audio matches no draft. While a
 phrase lasts, a draft (``final=False``) is handed out every ``partial_every_s``, so the
 transcript moves while the person is still talking.
 
@@ -154,6 +155,8 @@ class PhraseCutter:
             # A long phrase ends at its first pause, where its settled draft is already out.
             return self._close(self._speech_end + self._pad * WINDOW)
         if length >= self._max_phrase:
+            if self._quietest() is None and length < self._max_phrase + self._cut_search:
+                return None  # no gap between words lately: wait for the next one
             return self._cut_monologue()
         if (
             not self._silence
@@ -167,15 +170,23 @@ class PhraseCutter:
     def _enough_speech(self) -> bool:
         return self._speech_end - self._speech_start >= self._min_speech * WINDOW
 
+    def _quietest(self) -> int | None:
+        """The quietest window of the last ``cut_search_s`` (the latest one, if several are
+        as quiet), if it is quiet enough to cut in: a breath or a gap between words."""
+        n = len(self._probs)
+        quiet = min(range(max(1, n - self._cut_search), n), key=lambda i: (self._probs[i], -i))
+        return quiet if self._probs[quiet] < self.config.threshold else None
+
     def _cut_monologue(self) -> PhraseAudio | None:
         """A phrase reached the limit: cut it at its quietest window of the last few
-        seconds (the latest one, if several are as quiet), or right here when there was no
-        pause at all. What comes after the cut goes on as the next phrase."""
+        seconds. Without one the phrase goes on to the first gap between words, and is cut
+        right here only ``cut_search_s`` past the limit. What comes after the cut goes on
+        as the next phrase."""
         c = self.config
         windows = self._phrase or []
         n = len(windows)
-        quiet = min(range(max(1, n - self._cut_search), n), key=lambda i: (self._probs[i], -i))
-        at = quiet if self._probs[quiet] < c.threshold else n
+        quiet = self._quietest()
+        at = quiet if quiet is not None else n
         rest, rest_probs = windows[at:], self._probs[at:]
         spoken = [i for i in range(at) if self._probs[i] >= c.neg_threshold]
         if spoken:

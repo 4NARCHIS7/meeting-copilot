@@ -80,7 +80,8 @@ statistics. Details: [docs/live-protocol.md](../live-protocol.md).
   window of its last 3 s (a breath), not in the middle of a word: on the test recording
   this took WER from 20.5% to 11.3%. Past 10 s a phrase ends at its first pause over
   0.2 s: the 15 s cut came up to 3 s after the speech it ended (2.4 s measured), so the
-  slowest phrases were the monologues.
+  slowest phrases were the monologues. With no quiet window in its last 3 s, the 15 s cut
+  waits for the next gap between words (at most 3 s more) instead of splitting a word.
 - While a phrase grows, a draft is transcribed every 2 s and shown in grey; the final text
   replaces it when the phrase ends. Whisper runs on one thread for the whole server: MLX
   binds a model's GPU stream to the thread that loaded it.
@@ -156,6 +157,31 @@ time, so nothing is hidden by that. The first call of a fresh server also loads 
 before it answers `started` (tens of seconds, and very variable): it delays the start of the
 call, not its text.
 
+**The slowest phrases (PR 26, 15.12.2026).** A per-phrase breakdown of both recordings
+found three causes of the tail: the 15 s monologue cut, which handed its final out up to
+2.5 s after the speech it ended and decoded it from scratch; finals waiting for a draft
+of nearly the same audio on the engine; and Whisper's retries at higher temperatures on a
+few seconds of mumbling (3.1–6.9 s passes, the next phrase waiting). Since then a phrase
+past 10 s ends at its first pause over 0.2 s, at its settled draft's end, and a live phrase
+is decoded once within a token budget. Same Mac and method, the standup recording above
+and a second one (133.7 s, 12 phrases):
+
+| | main (141f48b), rec. 1 | PR 26, rec. 1 | main, rec. 2 | PR 26, rec. 2 |
+|---|---|---|---|---|
+| WER | 22.0% | 22.3% | 30.6% | 30.1% |
+| text p50 after the end of a phrase | 1.06–1.11 s | 1.02–1.03 s | 1.08–1.16 s | 1.03–1.16 s |
+| slowest phrase (p95 = max) | 3.95–4.04 s | 1.63–1.74 s | 2.43–2.45 s | 2.00–2.17 s |
+| phrases ended by the 15 s cut | 5 of 14 | 2 of 14 | 7 of 12 | 5 of 12 |
+| speech engine passes / busy | 82 / 66–68 s | 73 / 57–58 s | 71 / 59–62 s | 65 / 51–56 s |
+| finals' wait for a busy engine, at most | — | 0.53–0.58 s | — | 0.63–0.85 s |
+
+A phrase ended by a short pause is handed out 0.2–0.3 s after its speech; the 15 s cut took
+1.6–2.5 s. The token budget truncated nothing (the longest phrase used 103 of 204 tokens).
+What is left: a draft already on the engine when a phrase ends (0.2–0.8 s), and a monologue
+with no pause at all. In one of those the cut found no quiet window and split a word, so
+such a phrase now runs on to the next gap between words, at most 3 s past the limit. One
+short pause split a spelled-out abbreviation ("NX") between two phrases.
+
 ## Consequences
 
 - A call is transcribed live and lands in the archive and the search index like any other
@@ -165,7 +191,7 @@ call, not its text.
   the menu bar app.
 - System audio is the whole Mac: a video with speech playing during the call ends up in
   «Собеседник». Everyone on the other side is one speaker.
-- Text appears about 1 s after a phrase ends (p50; the slowest phrases about 4 s), because
+- Text appears about 1 s after a phrase ends (p50; the slowest phrases about 2 s), because
   Whisper transcribes whole phrases, now during the pause that ends them. A streaming engine
   (Nemotron, ADR 0001) could lower that further; not needed for v1.
 - The demo stays as it was: no audio intake, no VAD model, no Swift in the image.

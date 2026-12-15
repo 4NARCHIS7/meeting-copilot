@@ -70,8 +70,8 @@ The call also ends, and is saved, when the agent disconnects, when someone press
 the Live screen (the next frame finds out) and after 4 hours.
 
 **On the server.** Each channel is cut into phrases by Silero VAD (32 ms windows): a phrase
-ends after 0.6 s of silence; past 10 s, at its first pause over 0.2 s; at 15 s at the latest,
-in the quietest moment of its last 3 s. Every 2 s of a phrase a draft is transcribed
+ends after 0.6 s of silence; past 10 s, at its first pause over 0.2 s; at 15 s, in the
+quietest moment of its last 3 s (with none, at the next gap between words, 18 s at most). Every 2 s of a phrase a draft is transcribed
 (`final: false`), then the whole phrase (`final: true`, same `id`). Whisper runs without word timestamps for live phrases, finals before drafts,
 and a waiting draft is replaced by a newer one. A `me` phrase that overlaps a `them`
 phrase and says nearly the same words is an echo of the loudspeakers and is dropped (or
