@@ -240,9 +240,12 @@ def test_updates_bring_the_base_images_security_fixes():
         "docker compose pull caddy",  # the newest caddy:2-alpine
         "docker compose up -d --wait",  # restarts what changed
     ]
-    # Tags, not digests: --pull is what moves them.
-    assert "@sha256" not in DOCKERFILE and "@sha256" not in service("caddy")
+    # The base images are tags, not digests: --pull is what moves them.
+    assert "\nARG PYTHON_IMAGE=python:3.12-slim-bookworm\n" in DOCKERFILE
+    assert "@sha256" not in service("caddy")
     assert "image: caddy:2-alpine" in service("caddy")
+    # A build tool brings no security fixes of the image: it is pinned, version and digest.
+    assert re.search(r"COPY --from=ghcr\.io/astral-sh/uv:[\d.]+@sha256:[0-9a-f]{64} ", DOCKERFILE)
 
 
 def test_update_instructions_free_the_disk():

@@ -7,11 +7,13 @@
 # model, then the code. A change in src/ or README.md reruns only the project install and
 # adds one layer of a few megabytes, not a fresh copy of the dependencies and the model.
 
+# The base image is a floating tag on purpose: each update builds with `--pull` and gets the
+# latest Debian and Python security fixes (docs/deploy.md). Build tools are pinned by digest.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
 # ------------------------------------------------------------ deps: venv and model
 FROM ${PYTHON_IMAGE} AS deps
-COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \

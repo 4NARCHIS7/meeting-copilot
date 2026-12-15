@@ -35,6 +35,7 @@ services:
         max-file: "3"
 
   caddy:
+    # Floating on purpose: `docker compose pull caddy` on each update brings security fixes.
     image: caddy:2-alpine
     env_file: deploy/caddy.env
     ports:
