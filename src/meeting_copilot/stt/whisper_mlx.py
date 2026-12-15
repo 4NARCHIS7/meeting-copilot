@@ -16,6 +16,28 @@ from meeting_copilot.stt.base import (
 
 DEFAULT_REPO = "mlx-community/whisper-large-v3-turbo"
 
+# A live phrase's decoding budget (see live_decoding): tokens per second of audio, plus a
+# margin, never more than Whisper samples per 30 s window anyway.
+LIVE_TOKENS_PER_S = 12
+LIVE_TOKENS_EXTRA = 24
+WINDOW_TOKENS = 224
+
+
+def live_decoding(n_samples: int) -> dict[str, object]:
+    """Decoding options for a live phrase: one pass, and a stop for a runaway one.
+
+    When a pass looks doubtful (a low average log-probability, or text so repetitive it
+    compresses too well), Whisper by default decodes the window again at temperatures
+    0.2 to 1.0, the encoder included: up to six passes. On a few seconds of mumbling that
+    took 3-7 s, and the next phrase waited the whole time (ADR 0006). A live phrase is
+    decoded once, at temperature 0. A repetition loop, which the retries were there to
+    escape, is cut by the token budget instead: about 12 tokens per second of audio is far
+    more than Russian speech needs. Recordings (``timestamps=True``) keep the defaults.
+    """
+    seconds = n_samples / 16_000
+    budget = round(seconds * LIVE_TOKENS_PER_S) + LIVE_TOKENS_EXTRA
+    return {"temperature": 0.0, "sample_len": min(WINDOW_TOKENS, budget)}
+
 
 class WhisperMLX(STTEngine):
     name = "whisper-mlx"
@@ -64,6 +86,7 @@ class WhisperMLX(STTEngine):
         prompt: str | None = None,
         timestamps: bool = True,
     ) -> list[Segment]:
+        live = {} if timestamps else live_decoding(len(samples))
         result = self._load()(
             samples.astype(np.float32, copy=False),
             path_or_hf_repo=self.repo,
@@ -79,6 +102,7 @@ class WhisperMLX(STTEngine):
             # so a live phrase, which knows its own times, goes without them.
             word_timestamps=timestamps,
             verbose=None,
+            **live,
         )
         segments = []
         for seg in result.get("segments", []):

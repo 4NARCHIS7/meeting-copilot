@@ -84,6 +84,9 @@ statistics. Details: [docs/live-protocol.md](../live-protocol.md).
 - While a phrase grows, a draft is transcribed every 2 s and shown in grey; the final text
   replaces it when the phrase ends. Whisper runs on one thread for the whole server: MLX
   binds a model's GPU stream to the thread that loaded it.
+- A live phrase is decoded once, at temperature 0, within 12 tokens per second of audio.
+  Whisper's default retries at higher temperatures, encoder included, took 3-7 s on a few
+  seconds of mumbling while the next phrase waited; the budget stops a repetition loop.
 - Echo: with loudspeakers the microphone also hears the other side. A "me" phrase that
   overlaps a "them" phrase (within 1 s) and shares at least 60% of its characters is an
   echo. It is never shown; a "me" line shown before the other side's words arrived is taken
