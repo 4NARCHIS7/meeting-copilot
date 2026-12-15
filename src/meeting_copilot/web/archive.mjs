@@ -3,15 +3,21 @@
 
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { formatDate, formatTime, getJSON, send } from "./api.mjs";
-import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html } from "./ui.mjs";
+import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html, useReconnects } from "./ui.mjs";
 
 export function ArchiveList({ demo }) {
   const [meetings, setMeetings] = useState(null);
   const [error, setError] = useState(null);
+  const reconnects = useReconnects();
   useEffect(() => {
-    getJSON("/api/meetings").then((d) => setMeetings(d.meetings)).catch(setError);
-  }, []);
-  if (error) return html`<${ErrorBox} error=${error} />`;
+    getJSON("/api/meetings")
+      .then((d) => {
+        setMeetings(d.meetings);
+        setError(null);
+      })
+      .catch(setError);
+  }, [reconnects]);
+  if (error && !meetings) return html`<${ErrorBox} error=${error} />`;
   if (!meetings) return html`<${Spinner} />`;
   if (!meetings.length) return html`<${Empty}>Встреч пока нет.</${Empty}>`;
   return html`
@@ -38,11 +44,20 @@ export function MeetingView({ id, at, demo }) {
   const [message, setMessage] = useState("");
   const [highlight, setHighlight] = useState(null);
   const refs = useRef(new Map());
+  const reconnects = useReconnects();
 
   useEffect(() => {
     setData(null);
-    getJSON(`/api/meetings/${id}`).then(setData).catch(setError);
+    setError(null);
   }, [id]);
+  useEffect(() => {
+    getJSON(`/api/meetings/${id}`)
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch(setError);
+  }, [id, reconnects]);
 
   function jump(seconds) {
     if (!data) return;

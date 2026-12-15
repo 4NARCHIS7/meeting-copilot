@@ -142,6 +142,11 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .banner p { margin: 2px 0; }
 .warn-text { color: var(--error); }
 .badge.demo { background: var(--warn-soft); color: var(--warn); font-weight: 600; margin-left: auto; }
+.offline {
+  margin-left: auto; font-size: 0.85rem; padding: 4px 8px; border-radius: 8px;
+  background: var(--error-soft); color: var(--error);
+}
+.offline + .badge.demo { margin-left: 0; }
 .badge.mine { background: var(--accent-soft); color: var(--accent); }
 .examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .example {
