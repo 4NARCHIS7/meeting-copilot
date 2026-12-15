@@ -1,0 +1,78 @@
+# Changelog
+
+Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
+versions are in `pyproject.toml`. Pull request numbers link to GitHub.
+
+## Unreleased
+
+### Added
+- A quick start in the README, this changelog and CONTRIBUTING; GitHub actions and the uv
+  image pinned by digest (#24).
+- Web UI: «Нет связи с сервером» with a retry and an automatic look for the server, a
+  cancel button for an answer, a question to the knowledge base without a call (#25).
+- Mac agent in the menu bar: a call starts and ends with one button (#20, ADR 0008).
+- GigaAM-v4 as a candidate speech-to-text engine for `mc bench` (#21, ADR 0009).
+- Prices for every Claude model; Claude Haiku 5.5 is the default model (#14).
+- CI runs mypy, a wider ruff rule set and a coverage gate at 88% (#16).
+
+### Changed
+- Live latency tail: past 10 s a phrase ends at its first short pause, a monologue with no
+  breath is cut at a gap between words, and a live phrase is decoded once within a token
+  budget; the slowest phrase 4.0 s -> 1.7 s on an M1 Pro, word error rate unchanged or lower
+  (#26, ADR 0006). The call's stats report how long finals waited for the speech engine.
+- Polling stops while a browser tab is hidden (#25).
+- Live latency: the final text of a phrase is transcribed during the pause that ends it,
+  median 1.64 s -> 1.07 s on an M1 Pro at the same word error rate (#19, ADR 0006).
+- The live event stream holds no server thread while a call screen is open (#19).
+- `mc live-feed` and the agent's "saved" message report how far the audio intake fell
+  behind real time, the speech engine's passes and busy time, and the steps after the stop;
+  the latency numbers of #19 are measured with them (#23).
+- One language rule: the web UI and the Mac agent speak Russian; code, logs, the `mc` CLI
+  and the documentation are English. The "Live" tab is now «Звонок» (#18).
+- `api.py` and `cli.py` are packages split by area; the extract/kb import cycle is gone (#15).
+- Fair demo quotas: a refused request costs nothing, the demo will not start with an unknown
+  model price (#14).
+
+### Fixed
+- A call's text is kept when saving it fails (written to `data/unsaved/`), leftover audio is
+  removed (#13).
+- Readable errors instead of a traceback when MLX or a model's weights are missing (#17).
+- The audit's safe fixes: see [AUDIT.md](AUDIT.md) (#12).
+
+## 0.3.1 - 2026-12-12
+
+### Fixed
+- Mac agent: keeps the microphone when the input device switches mid-call, warns when the
+  microphone is silent (#11).
+- Demo deployment: updates pull fresh base images (#10).
+
+## 0.3.0 - 2026-12-12
+
+### Added
+- Connected folders: Word, PowerPoint, Excel and scans, parsed in an isolated worker and kept
+  in step incrementally by a watcher; scans are read by the Mac's Vision OCR (#9, ADR 0007).
+- Folder indexing benchmark; Office files and scans in the search evaluation corpus.
+
+## 0.2.0 - 2026-12-05
+
+### Added
+- Knowledge base with hybrid search: SQLite FTS5 and e5-small vectors fused with RRF
+  (ADR 0002).
+- Grounded answers with verified citations (ADR 0003); Claude, OpenRouter and other
+  providers.
+- Web UI with summaries, action items and Live replay (ADR 0004).
+- Public demo mode: sandboxes, a hard daily budget, Docker and Caddy (ADR 0005).
+- Live capture of a call on the Mac: `mc-agent` on ScreenCaptureKit, Silero VAD, live
+  Whisper with drafts and echo suppression, the agent's WebSocket (ADR 0006).
+- `mc live-feed`: plays a recording into the server as a live call.
+- CI: lint, tests, the demo image and the Mac agent.
+
+### Fixed
+- Findings of the first security and robustness review (F01-F11): sandbox isolation, bounded
+  chunking and citations, streams closed when the client goes away, demo upload limits.
+
+## 0.1.0 - 2026-12-01
+
+### Added
+- Project skeleton, SQLite storage, speech-to-text with Whisper large-v3-turbo (MLX) and the
+  STT benchmark that chose it (ADR 0001).
