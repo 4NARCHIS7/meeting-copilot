@@ -179,8 +179,11 @@ A phrase ended by a short pause is handed out 0.2–0.3 s after its speech; the 
 1.6–2.5 s. The token budget truncated nothing (the longest phrase used 103 of 204 tokens).
 What is left: a draft already on the engine when a phrase ends (0.2–0.8 s), and a monologue
 with no pause at all. In one of those the cut found no quiet window and split a word, so
-such a phrase now runs on to the next gap between words, at most 3 s past the limit. One
-short pause split a spelled-out abbreviation ("NX") between two phrases.
+such a phrase now runs on to the next gap between words, at most 3 s past the limit: one
+run of each recording after that (with a game taking ~70% CPU, so its latency is not
+comparable) kept every sentence whole, and WER fell to 20.8% and 26.3%. One short pause
+(256 ms) split a spelled-out abbreviation ("NX") between two phrases; a threshold above it
+would also lose two pauses of 224 ms between sentences, so it stays at 0.2 s.
 
 ## Consequences
 
