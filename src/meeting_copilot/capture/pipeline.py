@@ -71,12 +71,15 @@ class CaptureStats:
     passes: int = 0  # speech engine runs, drafts and finals: what the drafts cost
     engine_s: float = 0.0  # time the speech engine was busy
     latencies: list[float] = field(default_factory=list)  # end of speech -> final published
+    # Finals and settled drafts that needed the speech engine: how long they waited for it
+    # (a draft or the other channel's phrase was on it). The tail of the latency.
+    waits: list[float] = field(default_factory=list)
 
     def summary(self) -> dict[str, object]:
-        lat = sorted(self.latencies)
+        lat, waits = sorted(self.latencies), sorted(self.waits)
 
-        def pct(p: float) -> float | None:
-            return round(lat[min(len(lat) - 1, int(p * len(lat)))], 3) if lat else None
+        def pct(p: float, values: list[float]) -> float | None:
+            return round(values[min(len(values) - 1, int(p * len(values)))], 3) if values else None
 
         return {
             "drafts": self.drafts,
@@ -86,9 +89,11 @@ class CaptureStats:
             "finals_ready_early": self.ready_early,
             "engine_passes": self.passes,
             "engine_busy_s": round(self.engine_s, 1),
-            "latency_p50_s": pct(0.5),
-            "latency_p95_s": pct(0.95),
+            "latency_p50_s": pct(0.5, lat),
+            "latency_p95_s": pct(0.95, lat),
             "latency_max_s": round(lat[-1], 3) if lat else None,
+            "engine_wait_p95_s": pct(0.95, waits),
+            "engine_wait_max_s": round(waits[-1], 3) if waits else None,
         }
 
 
@@ -157,7 +162,7 @@ class LiveCapture:
             for phrase in cutter.flush():
                 self._submit(channel, phrase)
         self._finishing = True
-        self._queue.put((_STOP, next(self._order), None, None))
+        self._queue.put((_STOP, next(self._order), None, None, 0.0))
         self._worker.join(timeout)
         with self._lock:
             return sorted(self._finals.values(), key=lambda s: (s.t_start, s.channel.value))
@@ -165,28 +170,28 @@ class LiveCapture:
     # ------------------------------------------------------------------ worker
 
     def _submit(self, channel: Channel, phrase: PhraseAudio) -> None:
-        key = (channel, phrase.key)
+        key, now = (channel, phrase.key), self.clock()
         if phrase.final:
-            self._queue.put((_FINAL, next(self._order), channel, phrase))
+            self._queue.put((_FINAL, next(self._order), channel, phrase, now))
             return
         with self._lock:
             waiting = key in self._drafts
             self._drafts[key] = phrase  # the worker takes the newest one
         if phrase.settled:  # ahead of other drafts; an entry left behind finds nothing
-            self._queue.put((_SETTLED, next(self._order), channel, key))
+            self._queue.put((_SETTLED, next(self._order), channel, key, now))
         elif not waiting:
-            self._queue.put((_DRAFT, next(self._order), channel, key))
+            self._queue.put((_DRAFT, next(self._order), channel, key, now))
 
     def _run(self) -> None:
         while True:
-            priority, _, channel, item = self._queue.get()
+            priority, _, channel, item, queued = self._queue.get()
             if priority == _STOP:
                 return
             try:
                 if priority == _FINAL:
-                    self._final(channel, item)
+                    self._final(channel, item, queued)
                 elif not self._finishing:
-                    self._draft(channel, item)
+                    self._draft(channel, item, queued)
             except Exception:  # one bad phrase must not stop the transcript
                 log.exception("live transcription failed")
                 self.stats.failures += 1
@@ -210,11 +215,13 @@ class LiveCapture:
             return "", raw
         return self.glossary.apply(raw), raw
 
-    def _draft(self, channel: Channel, key: tuple[Channel, int]) -> None:
+    def _draft(self, channel: Channel, key: tuple[Channel, int], queued: float) -> None:
         with self._lock:
             phrase = self._drafts.pop(key, None)
             if phrase is None or key in self._finalized:
                 return
+        if phrase.settled:
+            self.stats.waits.append(self.clock() - queued)
         text, raw = self._recognize(phrase.samples)
         segment = self._segment(channel, phrase, text, raw)
         withdrawn: list[int] = []
@@ -235,7 +242,7 @@ class LiveCapture:
         self.stats.drafts += 1
         self.session.publish_segment(seg_id, segment, final=False)
 
-    def _final(self, channel: Channel, phrase: PhraseAudio) -> None:
+    def _final(self, channel: Channel, phrase: PhraseAudio, queued: float) -> None:
         key = (channel, phrase.key)
         with self._lock:
             self._finalized.add(key)
@@ -246,6 +253,8 @@ class LiveCapture:
                 _, text, raw = ready
                 self.stats.ready_early += 1
             else:
+                if len(phrase.samples):
+                    self.stats.waits.append(self.clock() - queued)
                 text, raw = self._recognize(phrase.samples)
         except Exception:
             # The draft on screen (if any) is the best text there is for this phrase: keep

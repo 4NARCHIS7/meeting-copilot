@@ -81,6 +81,28 @@ def test_whisper_segments_use_word_times_and_drop_hallucinations():
     assert seen["condition_on_previous_text"] is False
 
 
+def test_whisper_decodes_a_live_phrase_once_within_a_token_budget():
+    from meeting_copilot.stt.whisper_mlx import WhisperMLX
+
+    calls: list[dict] = []
+
+    def fake_transcribe(samples, **kwargs):
+        calls.append(kwargs)
+        return {"segments": [{"start": 0.0, "end": 1.0, "text": "Привет", "words": []}]}
+
+    engine = WhisperMLX()
+    engine._transcribe = fake_transcribe
+    for seconds in (1, 3, 30):
+        engine.transcribe(
+            np.zeros(seconds * SAMPLE_RATE, np.float32), language="ru", timestamps=False
+        )
+    engine.transcribe(np.zeros(3 * SAMPLE_RATE, np.float32), language="ru")  # a recording
+    # One pass at temperature 0, not up to six; 12 tokens a second and 24 more, at most 224.
+    assert [c["temperature"] for c in calls[:3]] == [0.0, 0.0, 0.0]
+    assert [c["sample_len"] for c in calls[:3]] == [36, 60, 224]
+    assert "temperature" not in calls[3] and "sample_len" not in calls[3]  # Whisper's defaults
+
+
 def _stub_modules(monkeypatch, **modules):
     """Stand-ins for the Apple Silicon packages, so the load path runs on any machine."""
     for name, attrs in modules.items():
