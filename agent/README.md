@@ -22,7 +22,8 @@ saves only the text.
 ## Requirements
 
 - macOS 15 or newer (ScreenCaptureKit captures the microphone from macOS 15 on).
-- Apple Silicon, for the server's speech-to-text (`uv sync --extra mlx`).
+- The server's speech-to-text: GigaAM-v4 on the CPU (`uv sync --extra gigaam`), measured on
+  Apple Silicon; Whisper, if chosen, needs Apple Silicon (`uv sync --extra mlx`).
 - Swift 6: the Xcode Command Line Tools are enough (`xcode-select --install`), Xcode is not
   needed.
 
@@ -206,7 +207,8 @@ Design and alternatives: [ADR 0008](../docs/decisions/0008-menu-bar-app.md).
 - System audio is the whole Mac: a video or a song with words playing during the call ends
   up in the transcript as «Собеседник» too (sounds without speech are skipped).
 - All other participants are one channel, «Собеседник»; they are not told apart.
-- Text appears 2–4 s after a phrase ends: Whisper transcribes whole phrases.
+- Text appears about 0.7 s after a phrase ends, up to 3–4 s after a long one: the engine
+  transcribes whole phrases (ADR 0006, ADR 0009).
 - With `mc-agent` the permissions belong to the terminal app, because a command-line tool has
   no bundle of its own. The menu bar app holds them itself, but it is signed ad hoc, not
   notarized: built on this Mac, for this Mac.

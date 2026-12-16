@@ -18,6 +18,12 @@ def test_defaults_are_local_and_loopback():
     assert s.db_path == Path("data") / "meeting_copilot.sqlite3"
 
 
+def test_default_speech_engine_is_gigaam(monkeypatch):
+    # ADR 0009: GigaAM-v4 replaced Whisper as the default on 2026-12-16.
+    monkeypatch.delenv("MC_STT_ENGINE", raising=False)
+    assert load_settings().stt_engine is STTEngineName.GIGAAM
+
+
 def test_known_env_variables_are_read(monkeypatch):
     monkeypatch.setenv("MC_STT_ENGINE", "fake")
     monkeypatch.setenv("MC_API_PORT", "9000")

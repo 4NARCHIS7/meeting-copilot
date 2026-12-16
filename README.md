@@ -13,7 +13,7 @@ archive; no sign-up).
 > Status: **stage 6 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
 > hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
 > summaries and action items (4), the public demo: sandboxes, hard budget, Docker + Caddy
-> (5), live capture of a call on the Mac: a ScreenCaptureKit agent, live Whisper with
+> (5), live capture of a call on the Mac: a ScreenCaptureKit agent, live transcription with
 > speech detection and echo suppression (6). Since then: connected folders with Office
 > files and scans.
 
@@ -28,13 +28,16 @@ uv run mc import-transcript bench/kb/meetings/*.md && uv run mc ingest bench/kb/
 uv run mc serve              # http://127.0.0.1:8765: archive, search, answers, Live replay
 ```
 
-With the real models (Whisper on Apple Silicon, Claude or another provider) and the Mac
+With the real models (GigaAM-v4 speech-to-text, Claude or another provider) and the Mac
 agent: [Quick start](#quick-start). Requires [uv](https://docs.astral.sh/uv/).
 
-**Speech-to-text engine for v1: Whisper large-v3-turbo (MLX).** Chosen by measurement on real
-recordings: 26.9% WER and 62% of terms correct on the hold-out take, versus 33.5% and 54% for
-NVIDIA Nemotron 3.5 ASR 0.6B. Numbers, caveats and trade-offs:
-[docs/decisions/0001-stt-engine.md](docs/decisions/0001-stt-engine.md).
+**Speech-to-text engine: GigaAM-v4 (Sber, MIT; PyTorch on the CPU).** Chosen by measurement
+over Whisper large-v3-turbo (MLX), the v1 engine: 19.4% WER against 26.9% on the author's
+hold-out take, and on a public eight-speaker standup played in live 9.6% against 12.8%, with
+the text 0.7 s after a phrase ends instead of 1.0–1.2 s. Whisper stays one setting away
+(`MC_STT_ENGINE=whisper-mlx`). Numbers, caveats and trade-offs:
+[ADR 0009](docs/decisions/0009-stt-engine-gigaam.md) (and [ADR 0001](docs/decisions/0001-stt-engine.md)
+for the v1 choice against NVIDIA Nemotron).
 
 **Search: SQLite FTS5 over Snowball stems + multilingual-e5-small vectors, fused with RRF.**
 On the evaluation corpus: hybrid recall@5 96%, recall@1 70%, p95 latency 8 ms (with Office
@@ -105,7 +108,7 @@ agent/.build/release/mc-agent --title "Планёрка"  # terminal 2; Ctrl+C e
 
 The agent records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** and
 the microphone as **Я** through ScreenCaptureKit and streams them to the server. The server
-finds speech with Silero VAD, transcribes each phrase with Whisper (drafts while it is still
+finds speech with Silero VAD, transcribes each phrase with GigaAM-v4 (drafts while it is still
 spoken), drops loudspeaker echoes and, at the end, saves the meeting to the archive as text:
 no audio is kept. macOS asks once for Microphone and Screen & System Audio Recording, for
 the app (or for your terminal with `mc-agent`): [agent/README.md](agent/README.md).
@@ -163,14 +166,17 @@ Design and trade-offs: [docs/decisions/0005-public-demo.md](docs/decisions/0005-
 
 ## Quick start
 
-Requirements: [uv](https://docs.astral.sh/uv/). Speech-to-text (recordings and live calls)
-needs macOS on Apple Silicon. Everything else (tests, search, answers, the web UI, the demo)
-also runs on Linux and Intel Macs: see [Without a Mac](#without-a-mac-or-model-keys) below.
+Requirements: [uv](https://docs.astral.sh/uv/). Live calls need the Mac agent (macOS). The
+default speech-to-text engine, GigaAM-v4, is PyTorch on the CPU, so it is not tied to Apple
+Silicon, but it is measured only there; Whisper and Nemotron need Apple Silicon. Everything
+else (tests, search, answers, the web UI, the demo) also runs on Linux and Intel Macs: see
+[Without a Mac](#without-a-mac-or-model-keys) below.
 
 ```bash
 cp .env.example .env         # then put the key of your model provider into .env
-uv sync --extra mlx          # Python 3.12 venv + dependencies (+ MLX engines on Apple Silicon;
-                             # elsewhere the extra installs nothing, which is expected)
+uv sync --extra gigaam --extra mlx   # Python 3.12 venv + dependencies + GigaAM (PyTorch);
+                             # mlx adds Whisper and Nemotron on Apple Silicon (elsewhere it
+                             # installs nothing, which is expected)
 uv run pytest                # offline tests, network is blocked; any OS
 uv run ruff check . && uv run mypy && uv run pytest --cov   # what CI checks
 uv run mc transcribe call.m4a --split-stereo   # left = me, right = them; also indexed
@@ -204,8 +210,9 @@ binds loopback only).
 
 Downloaded on first use, then cached: the e5-small embedding model from Hugging Face
 (first `ingest`, `search` or `serve` with a question, ~470 MB into the Hugging Face cache),
-Silero VAD from GitHub (first live call, 2 MB into `data/models`), Whisper large-v3-turbo
-weights (first transcription, ~1.6 GB). Without network access these steps fail, and the
+Silero VAD from GitHub (first live call, 2 MB into `data/models`), GigaAM-v4 weights from
+Sber's CDN (first transcription, ~490 MB into `~/.cache/gigaam`; Whisper's are ~1.6 GB from
+Hugging Face if you choose it). Without network access these steps fail, and the
 error names the fake engine that lets you go on without the model.
 
 ### Without a Mac or model keys
@@ -247,6 +254,7 @@ src/meeting_copilot/
   stt/             speech-to-text engines behind one interface
     base.py          Segment, STTEngine, Whisper hallucination filter
     fake.py          deterministic engine for tests
+    gigaam.py        GigaAM-v4 RNN-T (PyTorch, CPU), the default; glossary by replacement
     whisper_mlx.py   Whisper large-v3-turbo (MLX), glossary via initial_prompt
     nemotron_mlx.py  Nemotron 3.5 ASR Streaming 0.6B (MLX), whole-file + streaming
   glossary.py      canonical spellings of project terms + deterministic fixes
@@ -281,7 +289,7 @@ src/meeting_copilot/
                    documents, folders, ask (SSE), live sessions (SSE), the Mac agent's
                    WebSocket; app.py: loopback/Origin/CSRF guard and security headers
   live.py          live sessions: event log, replay, rolling summary
-  capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live Whisper
+  capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live speech-to-text
                    with drafts and echo suppression, the WebSocket protocol, `mc live-feed`
   jobs.py          background audio transcription, one job at a time
   ui_text.py       Russian text for errors that reach the web UI or the Mac agent
@@ -320,7 +328,7 @@ Data flow of a live call:
 agent (menu bar or mc-agent): ScreenCaptureKit ─▶ call audio (them) + microphone (me), one clock
    ─▶ 16 kHz mono, 100 ms frames ─WebSocket (loopback, no Origin)─▶ server
 server, per channel: Silero VAD ─▶ phrases (pause, or a breath before 15 s)
-   ─▶ Whisper: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
+   ─▶ GigaAM: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
 end of call ─▶ meeting saved as text ─▶ summary ─▶ search index (the audio is dropped)
 ```
 

@@ -31,7 +31,7 @@ class STTEngineName(StrEnum):
     FAKE = "fake"
     WHISPER_MLX = "whisper-mlx"
     NEMOTRON_MLX = "nemotron-mlx"
-    GIGAAM = "gigaam"  # GigaAM-v4 on the CPU, needs the gigaam extra; compared by mc bench
+    GIGAAM = "gigaam"  # GigaAM-v4 on the CPU, needs the gigaam extra; the default (ADR 0009)
 
 
 class EmbeddingModelName(StrEnum):
@@ -62,7 +62,7 @@ class Settings(BaseSettings):
 
     mode: Mode = Mode.LOCAL
     data_dir: Path = Path("data")
-    stt_engine: STTEngineName = STTEngineName.WHISPER_MLX
+    stt_engine: STTEngineName = STTEngineName.GIGAAM  # ADR 0009
     stt_language: str = Field(default="ru", pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
     glossary_path: Path | None = None
     embedding_model: EmbeddingModelName = EmbeddingModelName.E5_SMALL

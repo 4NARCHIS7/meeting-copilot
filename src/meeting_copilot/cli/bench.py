@@ -62,7 +62,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
         help="recording to score; repeat for several files",
     )
     p.add_argument("--reference", type=Path, required=True, help="exact text that was spoken")
-    p.add_argument("--engines", default="whisper-mlx,nemotron-mlx")
+    p.add_argument("--engines", default="gigaam,whisper-mlx")
     p.add_argument("--glossary", type=Path, default=Path("bench/glossary.toml"))
     p.add_argument("--no-stream", action="store_true", help="skip the streaming measurement")
     p.set_defaults(func=cmd_bench)

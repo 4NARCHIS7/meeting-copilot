@@ -35,9 +35,9 @@ mlx = [
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-audio>=0.6.9; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
-# GigaAM-v4 (Sber, MIT) through its official PyTorch package: a candidate STT engine, compared
-# with Whisper by `mc bench`. Its current version is not on PyPI, so it comes from git, pinned
-# by commit. Runs on the CPU, on a Mac or Linux.
+# GigaAM-v4 (Sber, MIT) through its official PyTorch package: the default STT engine since
+# ADR 0009. Its current version is not on PyPI, so it comes from git, pinned by commit.
+# Runs on the CPU, on a Mac or Linux.
 gigaam = [
     "gigaam @ git+https://github.com/salute-developers/GigaAM.git@323ca6982c2238f9a7dd728e769dce09e1bcb908",
     "torch>=2.6",
