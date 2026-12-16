@@ -34,6 +34,8 @@ Make two takes, 4–5 minutes each:
 **Set B — spontaneous speech (optional, 8–10 min).** A fragment of a public Russian IT talk
 with human-made subtitles, saved as `data/bench/b_talk.m4a` with the subtitle text as
 `data/bench/b_talk.txt`. Use it locally only: third-party audio is not ours to publish.
+Measured on 2026-12-16 with a 5.6-minute public standup (`data/bench/daily/standup.wav`,
+eight speakers), live and batch: [ADR 0009](../docs/decisions/0009-stt-engine-gigaam.md).
 
 **Synthetic smoke test.** Before recording anything, check the pipeline end to end with the
 macOS voice Milena. Its WER is optimistic and says nothing about real calls.
