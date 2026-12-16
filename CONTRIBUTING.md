@@ -6,7 +6,7 @@ welcome; for anything larger than a fix, open an issue first so the approach can
 ## Setup
 
 ```bash
-uv sync --extra mlx   # on Apple Silicon; elsewhere plain `uv sync`
+uv sync --extra gigaam --extra mlx   # speech-to-text; mlx installs only on Apple Silicon
 ```
 
 Without a Mac or model keys, the fake engines run the whole app: see

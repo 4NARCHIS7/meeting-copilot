@@ -16,6 +16,10 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - CI runs mypy, a wider ruff rule set and a coverage gate at 88% (#16).
 
 ### Changed
+- GigaAM-v4 is the default speech-to-text engine: it beat Whisper on the author's takes and,
+  live, on a public eight-speaker standup (ADR 0009). Install it with
+  `uv sync --extra gigaam`; `MC_STT_ENGINE=whisper-mlx` brings Whisper back. `mc bench`
+  compares `gigaam,whisper-mlx` by default.
 - Live latency tail: past 10 s a phrase ends at its first short pause, a monologue with no
   breath is cut at a gap between words, and a live phrase is decoded once within a token
   budget; the slowest phrase 4.0 s -> 1.7 s on an M1 Pro, word error rate unchanged or lower

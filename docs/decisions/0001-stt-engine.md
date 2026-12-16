@@ -1,6 +1,7 @@
 # 0001. Speech-to-text engine for v1: Whisper large-v3-turbo (MLX)
 
-- Status: accepted
+- Status: accepted; the default engine moved to GigaAM-v4 on 2026-12-16
+  ([ADR 0009](0009-stt-engine-gigaam.md))
 - Date: 2026-12-01
 
 ## Context

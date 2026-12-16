@@ -1,7 +1,7 @@
 # 0009. Speech-to-text engine: GigaAM-v4 measured against Whisper
 
-- Status: accepted (Whisper stays the default)
-- Date: 2026-12-14
+- Status: accepted; GigaAM-v4 is the default engine since 2026-12-16 (Whisper was until then)
+- Date: 2026-12-14, updated 2026-12-16
 
 ## Context
 
@@ -61,9 +61,18 @@ Notes on the numbers:
 
 ## Decision
 
-Whisper large-v3-turbo stays the default engine (the author's choice on 2026-12-14, after
-these results). GigaAM-v4 stays in the code as engine `gigaam` (extra `gigaam`): it can be
-chosen with `MC_STT_ENGINE=gigaam` and is compared by `mc bench --engines ...,gigaam`.
+On 2026-12-14, after the reading takes, Whisper large-v3-turbo stayed the default engine (the
+author's choice) and GigaAM-v4 went into the code as engine `gigaam` (extra `gigaam`).
+
+On 2026-12-16, after the live check on a third-party standup below, **GigaAM-v4 became the
+default engine** (the author's choice). The reasons, in order: it won on both recordings, its
+live text comes about 0.4 s sooner and it keeps the engine busy half as long, and the batch
+path no longer risks Whisper's skipped turns. What it costs: English terms come out in
+Cyrillic unless the glossary replaces them (there is no prompt), the model runs on the CPU
+next to the call app instead of the GPU, and the `gigaam` extra brings PyTorch.
+
+Whisper stays one setting away: `MC_STT_ENGINE=whisper-mlx` with `uv sync --extra mlx`.
+`mc bench` compares `gigaam,whisper-mlx` by default.
 
 ## Live check on a third-party standup (2026-12-16)
 
@@ -111,4 +120,5 @@ What the numbers hide:
   export or the community MLX port `aystream/gigaam-mlx` (its author reports about 17 ms per
   320 ms packet on an M2 Max). Neither is measured here.
 - Misspellings for the glossary are taken from take 1 only, so take 2 stays an honest check.
-- The headset take and real calls (issue #5) are still to be measured.
+- The headset take and real calls (issue #5) are still to be measured; on a real call,
+  check that GigaAM on the CPU keeps up next to Zoom or Meet (engine wait, intake lag).

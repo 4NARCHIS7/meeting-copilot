@@ -52,8 +52,9 @@ uv run mc bench --audio data/bench/b_talk.m4a --reference data/bench/b_talk.txt 
 
 One run takes one reference text, so set B is scored by a separate command.
 
-GigaAM is not in the default engine list. To compare all three (the first run downloads
-about 490 MB of GigaAM weights from Sber's CDN into `~/.cache/gigaam`):
+The default engine list is `gigaam,whisper-mlx` (GigaAM is the default engine since
+2026-12-16, ADR 0009). To add Nemotron (the first run downloads about 490 MB of GigaAM weights
+from Sber's CDN into `~/.cache/gigaam`):
 
 ```bash
 uv sync --extra mlx --extra gigaam
@@ -79,6 +80,12 @@ Whisper large-v3-turbo won on the author's built-in-microphone takes: hold-out W
 33.5%, terms 62% vs 54%. Full table and consequences:
 [docs/decisions/0001-stt-engine.md](../docs/decisions/0001-stt-engine.md).
 Still to record: the headset take, `data/bench/a_headset.m4a`.
+
+## Result (2026-12-16)
+
+GigaAM-v4 became the default engine: lower WER on the author's hold-out take (19.4% against
+Whisper's 26.9%) and on a public eight-speaker standup played live (9.6% against 12.8%), with
+live text about 0.4 s sooner. [ADR 0009](../docs/decisions/0009-stt-engine-gigaam.md).
 
 ## Result (2026-12-14)
 
