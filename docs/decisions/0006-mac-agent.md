@@ -163,27 +163,29 @@ found three causes of the tail: the 15 s monologue cut, which handed its final o
 of nearly the same audio on the engine; and Whisper's retries at higher temperatures on a
 few seconds of mumbling (3.1–6.9 s passes, the next phrase waiting). Since then a phrase
 past 10 s ends at its first pause over 0.2 s, at its settled draft's end, and a live phrase
-is decoded once within a token budget. Same Mac and method, the standup recording above
-and a second one (133.7 s, 12 phrases):
+is decoded once within a token budget, and a monologue with no breath at the 15 s limit
+runs on to the next gap between words (at most 3 s more) instead of splitting a word. Same
+Mac and method, no heavy app running (checked before each pair of runs), the standup
+recording above (three runs per version) and a second one (133.7 s, 12 phrases, two runs):
 
-| | main (141f48b), rec. 1 | PR 26, rec. 1 | main, rec. 2 | PR 26, rec. 2 |
+| | before (141f48b), rec. 1 | after (77ad0bf), rec. 1 | before, rec. 2 | after, rec. 2 |
 |---|---|---|---|---|
-| WER | 22.0% | 22.3% | 30.6% | 30.1% |
-| text p50 after the end of a phrase | 1.06–1.11 s | 1.02–1.03 s | 1.08–1.16 s | 1.03–1.16 s |
-| slowest phrase (p95 = max) | 3.95–4.04 s | 1.63–1.74 s | 2.43–2.45 s | 2.00–2.17 s |
-| phrases ended by the 15 s cut | 5 of 14 | 2 of 14 | 7 of 12 | 5 of 12 |
-| speech engine passes / busy | 82 / 66–68 s | 73 / 57–58 s | 71 / 59–62 s | 65 / 51–56 s |
-| finals' wait for a busy engine, at most | — | 0.53–0.58 s | — | 0.63–0.85 s |
+| WER | 22.0% | 20.8% | 30.1% | 26.3% |
+| text p50 after the end of a phrase | 1.00–1.03 s | 1.02–1.09 s | 1.04–1.09 s | 1.10–1.16 s |
+| slowest phrase (p95 = max) | 3.97 s | 1.62–1.72 s | 2.50–2.53 s | 2.03–2.13 s |
+| speech engine passes / busy | 82 / 64–65 s | 71 / 55–58 s | 71 / 59–60 s | 63 / 51–54 s |
+| finals' wait for a busy engine, at most | — | 0.53–0.57 s | — | 0.55–0.58 s |
 
-A phrase ended by a short pause is handed out 0.2–0.3 s after its speech; the 15 s cut took
-1.6–2.5 s. The token budget truncated nothing (the longest phrase used 103 of 204 tokens).
-What is left: a draft already on the engine when a phrase ends (0.2–0.8 s), and a monologue
-with no pause at all. In one of those the cut found no quiet window and split a word, so
-such a phrase now runs on to the next gap between words, at most 3 s past the limit: one
-run of each recording after that (with a game taking ~70% CPU, so its latency is not
-comparable) kept every sentence whole, and WER fell to 20.8% and 26.3%. One short pause
-(256 ms) split a spelled-out abbreviation ("NX") between two phrases; a threshold above it
-would also lose two pauses of 224 ms between sentences, so it stays at 0.2 s.
+The median is unchanged; the slowest phrase is 2.3 s faster on the first recording and
+0.4 s on the second, and the engine works 15% less. A phrase ended by a short pause is
+handed out 0.2–0.3 s after its speech, where the 15 s cut took 1.6–2.5 s. The token budget
+truncated nothing (the longest phrase used 103 of 204 tokens), and the final texts are the
+same in every run: the retries at random temperatures were also why the old version's text
+of one unintelligible phrase changed between server runs. What is left: a draft already on
+the engine when a phrase ends (up to ~0.6 s), and monologues with no pause, cut at 15 s.
+One short pause (256 ms) splits a spelled-out abbreviation ("NX") between two phrases; a
+threshold above it would also lose two pauses of 224 ms between sentences, so it stays at
+0.2 s.
 
 ## Consequences
 
