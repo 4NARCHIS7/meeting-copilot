@@ -286,6 +286,19 @@ def test_caddy_streams_events_and_limits_uploads():
     assert "Strict-Transport-Security" in CADDYFILE
 
 
+def test_caddy_drops_slow_and_idle_connections_but_never_long_streams():
+    """AUDIT S5: timeouts against slow or idle connections. A write timeout would cut
+    answers and live sessions (long SSE streams) and so would read_body on HTTP/1.1,
+    where Go keeps the request's read deadline for the whole response."""
+    match = re.search(r"^\s*timeouts \{\n(.*?)^\s*\}", CADDYFILE, re.MULTILINE | re.DOTALL)
+    assert match, "no timeouts block"
+    timeouts = dict(line.split() for line in match.group(1).splitlines() if line.strip())
+    assert timeouts == {"read_header": "10s", "idle": "2m"}
+    assert CADDYFILE.index("timeouts {") < CADDYFILE.index("{$SITE_ADDRESS}")  # global options
+    hsts = re.search(r'Strict-Transport-Security "([^"]+)"', CADDYFILE).group(1)
+    assert hsts == "max-age=31536000; includeSubDomains"
+
+
 def test_secret_env_files_are_ignored_by_git():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "deploy/*.env" in gitignore.splitlines()

@@ -387,6 +387,29 @@ def test_rate_limit_per_ip(isolated_env):
     assert client.get("/api/config").status_code == 200  # reading is not limited
 
 
+def test_rate_limit_counts_an_ipv6_64_as_one_client(isolated_env):
+    """AUDIT S2: a fresh address from the same /64 does not get a fresh allowance."""
+    settings = demo_settings(isolated_env, demo_requests_per_minute=2)
+    app = create_app(settings, embedder=FakeEmbedder(), llm=CountingLLM())
+
+    def stop_from(host: str) -> int:
+        client = TestClient(app, base_url="https://demo.test", client=(host, 50000))
+        return client.post("/api/live/0/stop", headers=WEB).status_code
+
+    assert [stop_from("2001:db8:1:2::1"), stop_from("2001:db8:1:2::ffff")] == [404, 404]
+    assert stop_from("2001:db8:1:2::abcd") == 429  # the same /64: the limit is used up
+    assert stop_from("2001:db8:1:3::1") == 404  # another /64 is another client
+
+
+def test_usage_ledger_is_not_public_in_the_demo(demo):
+    """AUDIT S3: the demo does not show what the model costs or how many tokens it used
+    (``mc usage`` and local mode still do: tests/test_rag_api_eval.py)."""
+    app, _, _ = demo
+    client = visitor(app)
+    assert client.get("/api/usage").status_code == 404
+    assert client.get("/api/usage?days=30").status_code == 404
+
+
 def test_open_streams_are_capped(demo):
     app, _, _ = demo
     client = visitor(app)

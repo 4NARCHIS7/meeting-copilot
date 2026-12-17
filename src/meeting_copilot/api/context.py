@@ -70,6 +70,22 @@ def is_loopback_ip(host: str) -> bool:
     return address.is_loopback
 
 
+def client_ip_key(host: str) -> str:
+    """The key the demo's per-address limits count under. An IPv6 client usually holds a
+    whole /64 and can pick a fresh address in it for every request, so the /64 is one key;
+    an IPv4-mapped address (``::ffff:203.0.113.5``) is the IPv4 address it carries. Anything
+    that is not an address (``testclient``, ``unknown``) stays as it is."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
+
+
 def upload_name(filename: str | None) -> str:
     """The client's file name without any directory part (also Windows-style)."""
     return (filename or "upload").replace("\\", "/").rsplit("/", 1)[-1][:200] or "upload"
@@ -167,9 +183,10 @@ class AppContext:
 
     @staticmethod
     def client_ip(request: Request) -> str:
-        # Behind the proxy uvicorn has already replaced it with X-Forwarded-For
-        # (only for MC_FORWARDED_ALLOW_IPS), so a client cannot spoof it.
-        return request.client.host if request.client else "unknown"
+        """The client's address as a limit key (see ``client_ip_key``). Behind the proxy
+        uvicorn has already replaced it with X-Forwarded-For (only for
+        MC_FORWARDED_ALLOW_IPS), so a client cannot spoof it."""
+        return client_ip_key(request.client.host) if request.client else "unknown"
 
     @staticmethod
     def owned_row(conn, table: str, row_id: int, scope: Scope, what: str):
