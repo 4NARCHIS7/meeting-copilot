@@ -1,5 +1,5 @@
 """The UI's entry page, the health check, what the UI needs to know about this server,
-and the model-usage ledger."""
+and the model-usage ledger (local mode only)."""
 
 from __future__ import annotations
 
@@ -69,11 +69,13 @@ def routes(ctx: AppContext) -> APIRouter:
             },
         }
 
-    @router.get("/api/usage")
-    def api_usage(days: int = 7) -> dict[str, object]:
-        days = max(1, min(days, 365))
-        with db() as conn:
-            rows = usage_summary(conn, days)
-        return {"days": days, "rows": [asdict(r) for r in rows]}
+    if not demo:  # the public demo keeps its spending and token counts to itself: 404
+
+        @router.get("/api/usage")
+        def api_usage(days: int = 7) -> dict[str, object]:
+            days = max(1, min(days, 365))
+            with db() as conn:
+                rows = usage_summary(conn, days)
+            return {"days": days, "rows": [asdict(r) for r in rows]}
 
     return router

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from meeting_copilot.api.context import client_ip_key
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import connect, open_db
 from meeting_copilot.demo import cache
@@ -56,6 +57,23 @@ def test_scopes():
 
 
 # ------------------------------------------------------------------------- limits
+
+
+def test_ipv6_clients_are_counted_per_64_prefix():
+    """AUDIT S2: an IPv6 client usually holds a whole /64 and could pick a fresh address
+    for every request; the per-address limits count the /64 as one client."""
+    assert client_ip_key("2001:db8:1:2::1") == client_ip_key("2001:db8:1:2::ffff")
+    assert client_ip_key("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64"
+    assert client_ip_key("2001:db8:1:3::1") != client_ip_key("2001:db8:1:2::1")
+
+
+def test_ipv4_keys_and_names_that_are_not_addresses():
+    assert client_ip_key("198.51.100.7") == "198.51.100.7"
+    assert client_ip_key("198.51.100.8") != client_ip_key("198.51.100.7")
+    assert client_ip_key("::ffff:198.51.100.7") == "198.51.100.7"  # IPv4 over an IPv6 socket
+    assert client_ip_key("unknown") == "unknown"
+    assert client_ip_key("testclient") == "testclient"
+    assert client_ip_key("") == ""
 
 
 def test_rate_limiter_sliding_window():

@@ -3,6 +3,21 @@
 # It ignores X-Forwarded-* headers sent by clients and sets its own, so the app sees the
 # real client address for its rate limits.
 
+{
+	servers {
+		# A client gets 10 s to send its request headers and may keep an idle connection
+		# open for 2 minutes: slow or idle connections cannot pile up.
+		# Neither `write` nor `read_body` is set, on purpose. Answers and live sessions are
+		# long Server-Sent Event streams: a write timeout cuts them, and so does a read_body
+		# timeout on HTTP/1.1, where Go keeps the read deadline over the whole response and
+		# cancels the request when it passes (net/http connReader.backgroundRead).
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
 {$SITE_ADDRESS} {
 	# Documents in the demo are at most 2 MB (MC_MAX_DOCUMENT_MB) plus the form around them:
 	# refuse more at the door, before the app spends /tmp or a thread on it.
@@ -11,7 +26,7 @@
 	}
 
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 

@@ -55,6 +55,11 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - Fair demo quotas: a refused request costs nothing, the demo will not start with an unknown
   model price (#14).
 
+### Security
+- Public demo: the per-address limits count an IPv6 client's whole /64 as one client,
+  `/api/usage` is gone from the demo (404), Caddy drops connections that are slow to send
+  their headers or sit idle, and HSTS covers subdomains (AUDIT S2, S3, S5).
+
 ### Fixed
 - Menu bar app in a clone with no environment yet: the server it set up had no GigaAM,
   the default speech engine, and no OCR (`uv run --extra gigaam --extra ocr` now).
