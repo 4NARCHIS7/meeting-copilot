@@ -110,7 +110,16 @@ class ClaudeLLM:
         params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": request.max_output_tokens,
-            "system": request.system or SYSTEM_NATIVE_CITATIONS,
+            # A cache breakpoint after the system prompt: it is the same for every answer
+            # (and every live summary refresh), so repeated calls read it from the prompt
+            # cache. Below the model's minimum cacheable length it is simply not cached.
+            "system": [
+                {
+                    "type": "text",
+                    "text": request.system or SYSTEM_NATIVE_CITATIONS,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
             "messages": [
                 {
                     "role": "user",

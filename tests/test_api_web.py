@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from meeting_copilot.api import create_app
+from meeting_copilot.audio import Channel
 from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
@@ -15,6 +16,7 @@ from meeting_copilot.kb.store import import_transcript
 from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.stt.fake import FakeSTT
+from meeting_copilot.transcripts import StoredSegment
 
 CORPUS = Path(__file__).parents[1] / "bench" / "kb"
 BASE = "http://127.0.0.1:8765"
@@ -225,6 +227,67 @@ def test_live_replay_streams_events_and_resumes(app_env):
     done = client.get(f"/api/live/{info['id']}/events", headers={"Last-Event-ID": str(ids[-1])})
     assert done.status_code == 204
     assert client.get("/api/live").json()["sessions"][0]["state"] == "ended"
+
+
+def test_a_snapshot_opens_a_long_call_in_one_event(app_env):
+    """F5 an hour into a call: one ``snapshot`` event instead of every event since the start,
+    then the stream goes on from there; a reconnect never gets a second snapshot."""
+    client, app, _, _ = app_env
+    session = app.state.hub.create("Созвон", "agent")
+    session.publish("status", {"state": "live", "title": "Созвон", "source": "agent"})
+    for seq in range(1, 31):
+        draft = StoredSegment(Channel.THEM, seq * 10.0, seq * 10.0 + 4, f"фраза {seq}", "")
+        session.publish_segment(seq, draft, final=False)
+        session.publish_segment(seq, draft, final=True)
+    session.withdraw_segment(5)  # an echo taken back
+    for i in range(7):
+        session.publish("notice", {"level": "warning", "message": f"уведомление {i}"})
+    covered = len(session.events)
+    session.publish_segment(31, StoredSegment(Channel.ME, 400.0, 401.0, "ещё", ""), final=True)
+    session.end(meeting_id=7)
+
+    url = f"/api/live/{session.id}/events"
+    events = sse_events(client.get(url + "?snapshot=1").text)
+    assert [(i, kind) for i, kind, _ in events] == [(str(len(session.events)), "snapshot")]
+    screen = events[0][2]
+    assert len(screen["segments"]) == 30 and "фраза 5" not in [
+        s["text"] for s in screen["segments"]
+    ]
+    assert [n["message"] for n in screen["notices"]] == [f"уведомление {i}" for i in range(2, 7)]
+    assert (screen["state"], screen["meeting_id"]) == ("ended", 7)
+
+    # A reconnect (Last-Event-ID) gets what came after the id it saw, never a snapshot.
+    tail = sse_events(client.get(url + "?snapshot=1", headers={"Last-Event-ID": str(covered)}).text)
+    assert [kind for _, kind, _ in tail] == ["segment", "status"]
+    done = client.get(url + "?snapshot=1", headers={"Last-Event-ID": str(len(session.events))})
+    assert done.status_code == 204
+    # Without the parameter the stream is the whole log, as before.
+    full = sse_events(client.get(url).text)
+    assert [int(i) for i, _, _ in full] == list(range(1, len(session.events) + 1))
+
+
+def test_a_snapshot_of_a_running_call_is_followed_by_new_events(app_env):
+    import threading
+
+    client, app, _, _ = app_env
+    session = app.state.hub.create("Созвон", "agent")
+    session.publish("status", {"state": "live", "title": "Созвон", "source": "agent"})
+    session.publish_segment(1, StoredSegment(Channel.ME, 1.0, 2.0, "первая", ""), final=True)
+
+    def later():
+        session.publish_segment(2, StoredSegment(Channel.ME, 3.0, 4.0, "вторая", ""), final=True)
+        session.end()
+
+    timer = threading.Timer(0.3, later)
+    timer.start()
+    events = sse_events(client.get(f"/api/live/{session.id}/events?snapshot=1").text)
+    timer.join()
+    assert [(int(i), kind) for i, kind, _ in events] == [
+        (2, "snapshot"),
+        (3, "segment"),
+        (4, "status"),
+    ]
+    assert [s["text"] for s in events[0][2]["segments"]] == ["первая"]
 
 
 def test_live_errors(app_env):

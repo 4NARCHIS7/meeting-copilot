@@ -115,6 +115,55 @@ def test_rolling_update_passes_the_previous_summary():
     assert "идущая встреча" in llm.requests[0].system
 
 
+def test_a_delta_refresh_sends_only_new_lines_but_checks_quotes_in_the_whole_meeting():
+    """A live refresh reads the previous summary and only the new utterances. The decision
+    the model carries on from the previous summary is quoted from the start of the meeting,
+    which the model did not see this time: it is still verified there and keeps its time."""
+    conn = open_db(":memory:")
+    previous = parse_summary(GOOD, SEGMENTS[:2])
+    assert [d.timestamp for d in previous.decisions] == ["01:10"]
+    carried = (
+        "САММАРИ:\n- Релиз 14 декабря, регресс у Олега.\nРЕШЕНИЯ:\n"
+        "- [01:10] Перенести релиз на 14 декабря | «релиз переносим на 14 декабря»\n"
+        "ЗАДАЧИ:\n- [02:16] Олег — регресс; срок не назван | «Регресс беру я»\n"
+    )
+    llm = FakeLLM(script=[carried])
+    summary = summarize_segments(
+        conn,
+        llm,
+        SEGMENTS,
+        load_settings(llm_provider="fake"),
+        title="x",
+        previous=previous,
+        delta_segments=SEGMENTS[2:],
+    )
+    request = llm.requests[0]
+    assert request.sources[0].text == "[02:16] Собеседник (Олег): " + SEGMENTS[2].text
+    assert "релиз переносим" not in request.sources[0].text
+    assert "только новые реплики" in request.system
+    assert "Предыдущее саммари" in request.question
+    assert [(d.text, d.timestamp) for d in summary.decisions] == [
+        ("Перенести релиз на 14 декабря", "01:10")
+    ]
+    assert [(a.owner, a.timestamp) for a in summary.action_items] == [("Олег", "02:16")]
+    assert summary.dropped == 0
+
+
+def test_without_a_previous_summary_the_delta_is_ignored():
+    conn = open_db(":memory:")
+    llm = FakeLLM(script=[GOOD])
+    summarize_segments(
+        conn,
+        llm,
+        SEGMENTS,
+        load_settings(llm_provider="fake"),
+        title="x",
+        delta_segments=SEGMENTS[2:],
+    )
+    assert "[01:10]" in llm.requests[0].sources[0].text
+    assert "идущая встреча" not in llm.requests[0].system
+
+
 class Paid(FakeLLM):
     provider, model, local = "claude", "claude-haiku-5-5", False
 

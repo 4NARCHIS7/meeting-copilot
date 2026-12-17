@@ -93,6 +93,8 @@ export function LivePage({ demo }) {
   }, [demo]);
 
   // One EventSource per session; it reconnects by itself and resumes after the last id.
+  // The first connection asks for a snapshot: a tab opened (or reloaded) late in a long
+  // call gets the screen in one event instead of replaying every event since the start.
   useEffect(() => {
     if (!session) return undefined;
     setSegments([]);
@@ -101,8 +103,22 @@ export function LivePage({ demo }) {
     setSource(null);
     setSavedId(null);
     setLost(false);
-    const source = new EventSource(`/api/live/${session}/events`);
+    let received = false;
+    const source = new EventSource(`/api/live/${session}/events?snapshot=1`);
     source.onopen = () => setLost(false);
+    source.addEventListener("snapshot", (e) => {
+      const data = parseEvent(e);
+      if (!data) return;
+      received = true;
+      setState(data.state);
+      if (data.title) setTitle(data.title);
+      setSource(data.source);
+      setSavedId(data.meeting_id || null);
+      setSegments(data.segments);
+      setSummary(data.summary);
+      setNotices(data.notices);
+      if (data.state === "ended") source.close();
+    });
     source.addEventListener("status", (e) => {
       const data = parseEvent(e);
       if (!data) return;
@@ -124,7 +140,6 @@ export function LivePage({ demo }) {
       const data = parseEvent(e);
       if (data) setNotices((n) => [...n.slice(-4), data]);
     });
-    let received = false;
     source.addEventListener("status", () => { received = true; });
     source.onerror = () => {
       if (source.readyState !== EventSource.CLOSED) {

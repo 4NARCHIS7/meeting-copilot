@@ -126,6 +126,10 @@ def test_claude_streams_text_and_native_citations():
 
     body = seen["body"]
     assert body["model"] == "claude-haiku-5-5"
+    # The system prompt is the same for every call: a prompt-cache breakpoint after it.
+    assert body["system"] == [
+        {"type": "text", "text": SYSTEM_NATIVE_CITATIONS, "cache_control": {"type": "ephemeral"}}
+    ]
     assert body["thinking"] == {"type": "disabled"}  # fast first token for live answers
     assert body["output_config"] == {"effort": "low"}
     assert "temperature" not in body
@@ -134,6 +138,33 @@ def test_claude_streams_text_and_native_citations():
     assert docs[0]["title"].startswith("[1] Планёрка")
     assert "context" in docs[1] and "context" not in docs[0]  # suspicious source is flagged
     assert body["messages"][0]["content"][-1] == {"type": "text", "text": "Вопрос: Когда релиз?"}
+
+
+def test_claude_caches_a_system_prompt_of_the_request_and_counts_cache_tokens():
+    """Summaries bring their own system prompt; it gets the cache breakpoint too, and the
+    cache reads and writes the API reports reach the usage (and so the price)."""
+    seen = {}
+    cached = json.loads(json.dumps(CLAUDE_STREAM))
+    cached[0]["message"]["usage"] |= {
+        "input_tokens": 900,
+        "cache_read_input_tokens": 600,
+        "cache_creation_input_tokens": 0,
+    }
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_sse(cached)
+        )
+
+    request = LLMRequest(system="Составь саммари.", question="?", sources=[], max_output_tokens=50)
+    finished = list(claude_with(handler).stream(request))[-1]
+    assert seen["body"]["system"] == [
+        {"type": "text", "text": "Составь саммари.", "cache_control": {"type": "ephemeral"}}
+    ]
+    assert isinstance(finished, Finished)
+    usage = finished.usage
+    assert (usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (900, 600, 0)
 
 
 def test_claude_sonnet_uses_between_tools_and_refusal_fallbacks():

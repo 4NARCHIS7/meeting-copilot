@@ -13,6 +13,7 @@ from meeting_copilot.demo import cache
 from meeting_copilot.demo.limits import RateLimiter, StreamLimiter, questions_left, take_quota
 from meeting_copilot.demo.sandbox import new_visitor_id, sign_visitor, verify_visitor
 from meeting_copilot.demo.seed import (
+    REPLAY_CHECKPOINT_WORDS,
     import_corpus,
     load_examples,
     plan_seed,
@@ -22,10 +23,10 @@ from meeting_copilot.demo.seed import (
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.search import search
 from meeting_copilot.kb.store import ingest_document
-from meeting_copilot.live import LiveHub
+from meeting_copilot.live import ROLLING_MIN_WORDS, LiveHub
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.summary import MeetingSummary
-from meeting_copilot.transcripts import parse_transcript
+from meeting_copilot.transcripts import load_segments, parse_transcript
 from meeting_copilot.workspace import LOCAL, SHARED, sandbox_scope
 
 CORPUS = Path(__file__).parents[1] / "bench" / "kb"
@@ -184,11 +185,24 @@ def test_cached_summarizer_without_checkpoints_says_so_once():
 # --------------------------------------------------------------------------- seed
 
 
-def test_replay_checkpoints_follow_the_rolling_rule():
+def test_replay_checkpoints_follow_their_own_word_step():
     text = "\n".join(f"[00:{i:02d}] Я: " + "слово " * 50 for i in range(1, 8))
     segments = parse_transcript(text, default_title="t").segments
     # 50 words per utterance: refresh after 120+ new words (3 utterances) and at the end.
+    assert REPLAY_CHECKPOINT_WORDS == 120
     assert replay_checkpoints(segments) == [3, 6, 7]
+
+
+def test_every_demo_meeting_shows_a_summary_before_its_end(tmp_path):
+    """A live call refreshes its summary every ROLLING_MIN_WORDS (250) words, more than a
+    whole demo meeting has: the demo keeps its own step, so a replay still shows one (all
+    but the shortest meeting, which reaches it only with its last line)."""
+    conn = open_db(tmp_path / "demo.sqlite3")
+    import_corpus(conn, FakeEmbedder(), CORPUS, max_bytes=2**20)
+    meetings = [load_segments(conn, r[0]) for r in conn.execute("SELECT id FROM meetings")]
+    assert len(meetings) == 7
+    assert all(sum(len(s.text.split()) for s in m) < ROLLING_MIN_WORDS for m in meetings)
+    assert sum(len(replay_checkpoints(m)) >= 2 for m in meetings) == 6
 
 
 def test_seed_fills_the_cache_once(tmp_path):
