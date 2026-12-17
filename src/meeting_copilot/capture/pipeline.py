@@ -42,6 +42,10 @@ log = logging.getLogger("meeting_copilot.capture")
 
 ECHO_SIMILARITY = 0.6  # share of matching characters between a "me" and a "them" phrase
 ECHO_SLACK_S = 1.0  # how far apart in time they may still be one sound
+# Finals that ended this long before a new phrase starts are not compared with it: they
+# cannot be its echo (ECHO_SLACK_S), and an hour-long call has hundreds of them (AUDIT P7).
+# Wider than the longest phrase, so a phrase whose final comes late is still compared.
+ECHO_WINDOW_S = 30.0
 _FINAL, _SETTLED, _DRAFT, _STOP = 0, 1, 2, 3  # queue priorities
 
 
@@ -134,6 +138,7 @@ class LiveCapture:
         self._ids: dict[tuple[Channel, int], int] = {}  # phrase -> segment id in the session
         self._shown: set[int] = set()  # segment ids with text on screen (draft or final)
         self._finals: dict[int, StoredSegment] = {}  # published finals by segment id
+        self._recent_finals: dict[int, StoredSegment] = {}  # those within ECHO_WINDOW_S
         self._on_screen: dict[int, StoredSegment] = {}  # drafts shown, until their final
         self._next_id = itertools.count(1)
         self._finishing = False
@@ -289,6 +294,7 @@ class LiveCapture:
                 self.stats.echoes += finals
             if text:
                 self._finals[seg_id] = segment
+                self._recent_finals[seg_id] = segment
             shown = seg_id in self._shown
             if text:
                 self._shown.add(seg_id)
@@ -303,10 +309,18 @@ class LiveCapture:
         elif shown:  # a draft is on screen: its final is empty, so the line goes away
             self.session.withdraw_segment(seg_id)
 
+    def _recent(self, segment: StoredSegment) -> dict[int, StoredSegment]:
+        """Under the lock: the finals that may still be an echo of ``segment`` or have
+        one; older ones are dropped from the window for good (``_finals`` keeps them)."""
+        horizon = segment.t_start - ECHO_WINDOW_S
+        for i in [i for i, s in self._recent_finals.items() if s.t_end < horizon]:
+            del self._recent_finals[i]
+        return self._recent_finals
+
     def _echoes_them(self, me: StoredSegment) -> bool:
         """Under the lock: does a "me" phrase repeat what the other side said (or is
         saying: its drafts count too)?"""
-        said = [*self._finals.values(), *self._on_screen.values()]
+        said = [*self._recent(me).values(), *self._on_screen.values()]
         return any(is_echo(me, s) for s in said if s.channel is Channel.THEM)
 
     def _take_back_echoes(self, them: StoredSegment) -> tuple[list[int], int]:
@@ -316,9 +330,10 @@ class LiveCapture:
         def echoes(lines: dict[int, StoredSegment]) -> list[int]:
             return [i for i, s in lines.items() if s.channel is Channel.ME and is_echo(s, them)]
 
-        finals, drafts = echoes(self._finals), echoes(self._on_screen)
+        finals, drafts = echoes(self._recent(them)), echoes(self._on_screen)
         for i in finals:
             self._finals.pop(i)
+            self._recent_finals.pop(i)
         for i in drafts:
             self._on_screen.pop(i)
         return finals + drafts, len(finals)

@@ -123,6 +123,17 @@ public func healthCheck(server: URL) -> String {
     webAddress(server: server, path: "/healthz", fragment: nil)
 }
 
+/// The arguments for `uv` when the menu bar app starts `mc serve` in the project folder.
+/// An environment already set up (`.venv/bin/mc` is there) is run as it is: no check
+/// against the lockfile, nothing downloaded, whatever extras it was synced with. A fresh
+/// clone is set up with the default speech engine (GigaAM, ADR 0009) and Vision OCR, which
+/// a bare `uv run` would leave out.
+public func serverCommand(environmentReady: Bool) -> [String] {
+    environmentReady
+        ? ["run", "--no-sync", "mc", "serve"]
+        : ["run", "--extra", "gigaam", "--extra", "ocr", "mc", "serve"]
+}
+
 /// The agent's ws:// or wss:// address turned into an http:// or https:// one on the same
 /// host and port.
 private func webAddress(server: URL, path: String, fragment: String?) -> String {

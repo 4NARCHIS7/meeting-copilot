@@ -11,13 +11,19 @@ The weights (about 490 MB) come from Sber's CDN on first use and are cached in
 The model takes at most 30 s at once. Longer audio, and any audio whose times matter, is cut
 at pauses found by GigaAM's own voice detector, the way its ``transcribe_longform`` does, but
 from samples in memory: ``transcribe_longform`` reads a file through the ``ffmpeg`` command,
-which this project does not require.
+which this project does not require. That detector is a second PyTorch model, loaded only
+when a file needs it: a live phrase is short and knows its own times (the live pipeline cuts
+phrases with Silero VAD on ONNX), so a call never loads it.
+
+PyTorch takes every core by default; a call also needs the CPU for the other channel, the
+voice detection and the browser, so GigaAM gets at most TORCH_THREADS.
 """
 
 from __future__ import annotations
 
 import gc
 import math
+import os
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -34,6 +40,7 @@ from meeting_copilot.stt.base import (
 )
 
 MODEL = "v4_rnnt"
+TORCH_THREADS = 4  # at most; fewer on a machine with fewer cores
 HEAD = "e2e"  # "raw" is lower case without punctuation
 STREAM_CONTEXTS_MS = (160, 320, 640)  # look-ahead the streaming model was trained with
 
@@ -81,23 +88,39 @@ class GigaAM(STTEngine):
     def __init__(self, model: str = MODEL):
         self.model_name = model
         self._model: Any = None  # gigaam's GigaAMDualASR, set by load()
-        self._vad: Any = None  # gigaam's voice detector, for long audio and times
+        self._vad: Any = None  # gigaam's voice detector, for long audio and times: lazy
 
     def load(self) -> None:
         if self._model is not None:
             return
         try:  # imported lazily: torch is an optional extra
             import gigaam
+            import torch
         except ImportError as exc:
             raise extra_missing(self.name, "gigaam") from exc
+        set_threads = getattr(torch, "set_num_threads", None)
+        if set_threads is not None:
+            set_threads(min(TORCH_THREADS, os.cpu_count() or TORCH_THREADS))
         try:
             self._model = gigaam.load_model(self.model_name, fp16_encoder=False, device="cpu")
-            self._vad = gigaam.load_model("vad", device="cpu")
         except OSError as exc:  # urllib's URLError and HTTPError are OSErrors
-            self._model = self._vad = None
+            self._model = None
             raise weights_unavailable(
                 self.name, f"GigaAM {self.model_name}", exc, source="Sber's CDN"
             ) from exc
+
+    def _load_vad(self) -> Any:
+        """GigaAM's voice detector, on the first audio that needs it."""
+        if self._vad is None:
+            import gigaam
+
+            try:
+                self._vad = gigaam.load_model("vad", device="cpu")
+            except OSError as exc:
+                raise weights_unavailable(
+                    self.name, "GigaAM vad", exc, source="Sber's CDN"
+                ) from exc
+        return self._vad
 
     def unload(self) -> None:
         self._model = self._vad = None
@@ -134,10 +157,9 @@ class GigaAM(STTEngine):
     def _speech(self, torch: Any, audio: np.ndarray, total_s: float) -> list[tuple[float, float]]:
         from gigaam.vad_utils import speech_timestamps
 
-        probs = np.asarray(self._vad.speech_probs(torch.from_numpy(audio)), dtype=np.float32)
-        return [
-            (float(s), float(e)) for s, e in speech_timestamps(probs, self._vad.step_sec, total_s)
-        ]
+        vad = self._load_vad()
+        probs = np.asarray(vad.speech_probs(torch.from_numpy(audio)), dtype=np.float32)
+        return [(float(s), float(e)) for s, e in speech_timestamps(probs, vad.step_sec, total_s)]
 
     def _decode(self, torch: Any, piece: np.ndarray) -> str:
         wav = torch.from_numpy(piece)[None]

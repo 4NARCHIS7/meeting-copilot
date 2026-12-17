@@ -49,7 +49,10 @@ and **Начать звонок**.
 - **The server.** If no server answers on `127.0.0.1:8765`, the app runs `uv run mc serve`
   in the clone it was built from, waits until it answers and goes on with the call. Its
   output goes to `~/Library/Logs/Meeting Copilot/server.log`. That server stops when the app
-  quits; a server you started in a terminal is never touched.
+  quits; a server you started in a terminal is never touched. An environment you set up
+  (`uv sync …`) is used as it is (`uv run --no-sync`): after a `git pull` that changes the
+  dependencies, run your `uv sync` again. In a clone with no environment yet, the app sets
+  one up with GigaAM and OCR (`--extra gigaam --extra ocr`).
 - **During the call** the menu bar shows its time, the menu shows both channels' levels and
   the same warnings as the terminal (a silent microphone, a switched input). **Закончить
   звонок** ends it; **Остановить** on the web does too.
@@ -69,7 +72,11 @@ They belong to the app, «Meeting Copilot», not to a terminal:
 
 The ad hoc signature changes with every build, and macOS ties the permissions to it: after a
 rebuild it may ask again. If the switch is on but the app still has no access, remove
-Meeting Copilot from the list (the "−" button) and allow it anew.
+Meeting Copilot from the list (the "−" button) and allow it anew. To keep the permissions
+across rebuilds, sign with a certificate of your own: create one once in Keychain Access
+(*Certificate Assistant → Create a Certificate…*, type *Code Signing*, for example
+«Meeting Copilot Local») and build with
+`CODESIGN_IDENTITY="Meeting Copilot Local" agent/app/make-app.sh --install`.
 
 ### Settings
 

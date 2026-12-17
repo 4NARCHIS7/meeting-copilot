@@ -24,6 +24,16 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   checked against the whole call. An hour of speech: ~39 refreshes and ~53k input tokens
   instead of ~79 and ~1M (estimated). Demo replays keep a summary every 120 words.
 - Claude: the system prompt carries a prompt-cache breakpoint.
+- A call recorded by the Mac agent has the CPU to itself: connected folders are not synced
+  during it (what changed is synced right after), GigaAM loads only its speech model for a
+  live call (its PyTorch speech detector loads when a recording needs timestamps or is
+  longer than 29 s), PyTorch uses at most 4 threads and the e5 search model 2.
+- Indexing: e5 embeds more than one batch shortest text first, 24% faster on the project's
+  docs (AUDIT P6). Long calls: the word count for the rolling summary is kept as phrases
+  come, and an echo is looked for among the last 30 s of phrases only (AUDIT P7).
+- Menu bar app: `make-app.sh` signs with `CODESIGN_IDENTITY` when it is set, so the
+  permissions survive a rebuild; an environment set up with `uv sync` is started as it is
+  (`uv run --no-sync`).
 - GigaAM-v4 is the default speech-to-text engine: it beat Whisper on the author's takes and,
   live, on a public eight-speaker standup (ADR 0009). Install it with
   `uv sync --extra gigaam`; `MC_STT_ENGINE=whisper-mlx` brings Whisper back. `mc bench`
@@ -46,6 +56,8 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   model price (#14).
 
 ### Fixed
+- Menu bar app in a clone with no environment yet: the server it set up had no GigaAM,
+  the default speech engine, and no OCR (`uv run --extra gigaam --extra ocr` now).
 - A call's text is kept when saving it fails (written to `data/unsaved/`), leftover audio is
   removed (#13).
 - Readable errors instead of a traceback when MLX or a model's weights are missing (#17).

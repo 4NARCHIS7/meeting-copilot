@@ -175,25 +175,32 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
                 await ws.close(code=1008)
             return
         state.agent_call = call
-        await send_safe(
-            ws,
-            {
-                "type": "started",
-                "session": call.session.id,
-                "vad": call.vad_name,
-                "stt": call.engine.name,
-            },
-        )
+        folders = ctx.folders
+        if folders is not None:
+            folders.pause()  # no folder pass competes with the call for the CPU
         problem = None
         try:
+            await send_safe(
+                ws,
+                {
+                    "type": "started",
+                    "session": call.session.id,
+                    "vad": call.vad_name,
+                    "stt": call.engine.name,
+                },
+            )
             problem = await record(ws, call)
         finally:
-            # Whatever ended the call (even a server shutdown), its text is kept.
-            with anyio.CancelScope(shield=True):
-                saved = await anyio.to_thread.run_sync(
-                    call.finish, settings.db_path, models.embedder
-                )
-            state.agent_busy = False  # the call is over: a new one may start
+            try:
+                # Whatever ended the call (even a server shutdown), its text is kept.
+                with anyio.CancelScope(shield=True):
+                    saved = await anyio.to_thread.run_sync(
+                        call.finish, settings.db_path, models.embedder
+                    )
+                state.agent_busy = False  # the call is over: a new one may start
+            finally:
+                if folders is not None:
+                    folders.resume()  # what changed during the call is synced now
         for message in (problem, call.save_problem):
             if message is not None:
                 await send_safe(ws, {"type": "error", "message": message})
