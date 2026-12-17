@@ -51,7 +51,8 @@ final class LocalServer {
     }
 
     /// Starts `uv run mc serve` in the project folder unless the server is up already, and
-    /// waits until it answers. Throws ``ServerProblem``, or CancellationError.
+    /// waits until it answers (see ``serverCommand(environmentReady:)`` for how).
+    /// Throws ``ServerProblem``, or CancellationError.
     func ensureUp() async throws {
         if await isUp() { return }
         if !isOurs { try launch() }
@@ -93,7 +94,9 @@ final class LocalServer {
 
         let process = Process()
         process.executableURL = uv
-        process.arguments = ["run", "mc", "serve"]
+        let mc = folder.appendingPathComponent(".venv/bin/mc").path
+        process.arguments = serverCommand(
+            environmentReady: FileManager.default.isExecutableFile(atPath: mc))
         process.currentDirectoryURL = folder  // where its .env is
         // An app gets a bare PATH (/usr/bin:/bin:...): add where uv and Homebrew live.
         var environment = ProcessInfo.processInfo.environment

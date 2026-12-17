@@ -57,6 +57,10 @@ class LiveEvent:
     data: dict[str, Any]
 
 
+def _words(seg: StoredSegment) -> int:
+    return len(seg.text.split())
+
+
 def segment_payload(seq: int, seg: StoredSegment) -> dict[str, Any]:
     return {
         "id": seq,  # a later event with the same id replaces this one (partial -> final)
@@ -101,6 +105,7 @@ class LiveSession:
         default_factory=lambda: deque(maxlen=SNAPSHOT_NOTICES), repr=False
     )
     _ended: dict[str, Any] | None = field(default=None, repr=False)  # the "ended" status
+    _word_count: int = field(default=0, repr=False)  # words in ``segments``, kept as they change
 
     def publish(self, type_: str, data: dict[str, Any]) -> LiveEvent:
         with self._cond:
@@ -131,9 +136,15 @@ class LiveSession:
 
         return unsubscribe
 
+    @property
+    def word_count(self) -> int:
+        """Words in the meeting's finals so far, without counting them again (AUDIT P7)."""
+        return self._word_count
+
     def add_segment(self, seg: StoredSegment) -> LiveEvent:
         with self._cond:
             self.segments.append(seg)
+            self._word_count += _words(seg)
             seq = len(self.segments)
             payload = self._published[seq] = segment_payload(seq, seg)
         return self.publish("segment", payload)
@@ -147,6 +158,7 @@ class LiveSession:
             if final:
                 self._final_by_id[seq] = seg
                 bisect.insort(self.segments, seg, key=lambda s: s.t_start)
+                self._word_count += _words(seg)
             self._published[seq] = payload
         return self.publish("segment", payload)
 
@@ -167,6 +179,7 @@ class LiveSession:
         if old is not None:
             index = next(i for i, s in enumerate(self.segments) if s is old)
             del self.segments[index]
+            self._word_count = max(0, self._word_count - _words(old))
 
     def end(self, **extra: Any) -> None:
         """The last event. ``extra``: e.g. the meeting a recorded call was saved as."""
@@ -342,7 +355,7 @@ class RollingSummarizer:
         self._thread: threading.Thread | None = None
 
     def _words(self) -> int:
-        return sum(len(s.text.split()) for s in self.session.segments)
+        return self.session.word_count
 
     def maybe_run(self, *, force: bool = False) -> threading.Thread | None:
         new_words = self._words() - self.words_at_last
@@ -384,7 +397,7 @@ class RollingSummarizer:
     def _run(self) -> None:
         try:
             segments = list(self.session.segments)
-            words = sum(len(s.text.split()) for s in segments)
+            words = sum(map(_words, segments))
             previous = self.session.summary
             delta = None
             if previous is not None:

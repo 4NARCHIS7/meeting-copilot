@@ -87,11 +87,13 @@ def stubs(monkeypatch):
         assert kwargs["device"] == "cpu"
         return FakeVAD() if name == "vad" else asr
 
+    threads: list[int] = []
     modules = {
         "torch": {
             "from_numpy": lambda a: a,
             "tensor": np.array,
             "inference_mode": contextlib.nullcontext,
+            "set_num_threads": threads.append,
         },
         "gigaam": {"load_model": load_model},
         "gigaam.vad_utils": {"speech_timestamps": fake_speech_timestamps},
@@ -103,6 +105,7 @@ def stubs(monkeypatch):
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
     asr.loaded = loaded
+    asr.threads = threads
     return asr
 
 
@@ -178,13 +181,37 @@ def test_silence_and_a_click_give_no_text(stubs):
     assert stubs.calls == []
 
 
-def test_the_model_and_the_detector_load_once_and_unload(stubs):
+def test_a_call_loads_only_the_speech_model(stubs):
+    """Live phrases are short and timed by the pipeline: GigaAM's own voice detector, a
+    second PyTorch model, is never loaded during a call."""
     engine = GigaAM()
     engine.load()
     engine.transcribe(track((1.0, True)), language="ru", timestamps=False)
+    engine.transcribe(track((2.0, True)), language="ru", timestamps=False)
+    assert stubs.loaded == ["v4_rnnt"]
+    assert engine._vad is None
+
+
+def test_the_detector_loads_once_when_times_are_needed_and_unloads(stubs):
+    engine = GigaAM()
+    engine.load()
+    engine.transcribe(track((1.0, True)), language="ru")
+    engine.transcribe(track((1.0, False), (1.0, True)), language="ru")
     assert stubs.loaded == ["v4_rnnt", "vad"]
     engine.unload()
     assert engine._model is None and engine._vad is None
+    engine.transcribe(track((1.0, True)), language="ru")
+    assert stubs.loaded == ["v4_rnnt", "vad", "v4_rnnt", "vad"]
+
+
+def test_pytorch_gets_at_most_four_threads(stubs, monkeypatch):
+    monkeypatch.setattr("os.cpu_count", lambda: 10)
+    GigaAM().load()
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    GigaAM().load()
+    monkeypatch.setattr("os.cpu_count", lambda: None)
+    GigaAM().load()
+    assert stubs.threads == [4, 2, 4]
 
 
 def test_stream_feeds_chunks_and_flushes(stubs):
@@ -209,11 +236,9 @@ def test_without_the_extra_it_says_what_to_install(monkeypatch):
     assert "uv sync --extra gigaam" in user_message(info.value)
 
 
-def test_a_failed_download_is_explained_and_nothing_stays_half_loaded(stubs, monkeypatch):
+def test_a_failed_download_of_the_speech_model_is_explained(stubs, monkeypatch):
     def offline(name, **kwargs):
-        if name == "vad":
-            raise urllib.error.URLError("cdn unreachable")
-        return stubs
+        raise urllib.error.URLError("cdn unreachable")
 
     monkeypatch.setattr(sys.modules["gigaam"], "load_model", offline)
     engine = GigaAM()
@@ -224,6 +249,25 @@ def test_a_failed_download_is_explained_and_nothing_stays_half_loaded(stubs, mon
     assert engine._model is None
     assert user_message(info.value) == (
         "Не удалось скачать модель распознавания речи GigaAM v4_rnnt: проверьте сеть"
+    )
+
+
+def test_a_failed_download_of_the_detector_is_explained_when_it_is_needed(stubs, monkeypatch):
+    def detector_offline(name, **kwargs):
+        if name == "vad":
+            raise urllib.error.URLError("cdn unreachable")
+        stubs.loaded.append(name)
+        return stubs
+
+    monkeypatch.setattr(sys.modules["gigaam"], "load_model", detector_offline)
+    engine = GigaAM()
+    # A call does not need the detector: its failed download does not stop it.
+    assert engine.transcribe(track((1.0, True)), language="ru", timestamps=False)
+    with pytest.raises(EngineUnavailableError, match=r"gigaam weights .* URLError") as info:
+        engine.transcribe(track((1.0, True)), language="ru")
+    assert engine._vad is None and engine._model is not None  # the next file tries again
+    assert user_message(info.value) == (
+        "Не удалось скачать модель распознавания речи GigaAM vad: проверьте сеть"
     )
 
 

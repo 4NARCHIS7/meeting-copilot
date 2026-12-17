@@ -4,9 +4,18 @@
 #   agent/app/make-app.sh              # build
 #   agent/app/make-app.sh --install    # build and copy to /Applications
 #
-# The app is signed ad hoc (no Apple Developer account needed). macOS ties the Microphone and
-# Screen & System Audio Recording permissions to that signature, so after a rebuild it may
-# ask for them again. The app starts `uv run mc serve` in this clone when no server answers.
+# The app is signed ad hoc by default (no Apple Developer account needed). macOS ties the
+# Microphone and Screen & System Audio Recording permissions to the signature, and an ad hoc
+# one changes with every build, so after a rebuild it may ask for them again. To keep them,
+# sign with a certificate of your own, made once on this Mac:
+#
+#   Keychain Access -> Certificate Assistant -> Create a Certificate...
+#     Name: Meeting Copilot Local, Identity Type: Self Signed Root,
+#     Certificate Type: Code Signing
+#   CODESIGN_IDENTITY="Meeting Copilot Local" agent/app/make-app.sh --install
+#
+# (`security find-identity -p codesigning` lists the names you can use.) The app starts
+# `uv run mc serve` in this clone when no server answers.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +38,8 @@ plutil -replace CFBundleVersion -string "${version:-0.0.0}" "$plist"
 plutil -replace MCProjectFolder -string "$root" "$plist"
 plutil -lint "$plist" >/dev/null
 
-codesign --force --sign - --identifier io.github.4narchis7.meeting-copilot "$app"
+identity="${CODESIGN_IDENTITY:--}"  # "-": ad hoc
+codesign --force --sign "$identity" --identifier io.github.4narchis7.meeting-copilot "$app"
 codesign --verify --strict "$app"
 echo "Built: $app"
 

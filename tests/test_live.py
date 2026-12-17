@@ -503,3 +503,30 @@ def test_live_session_keeps_finals_in_time_order_and_can_take_one_back():
     session.publish_segment(4, b, final=True)
     session.withdraw_segment(4)
     assert len(session.segments) == 2 and session.segments[-1] is a
+
+
+def test_the_word_count_follows_finals_as_they_come_change_and_go():
+    session = LiveHub().create("Звонок", "agent")
+
+    def recount() -> int:
+        return sum(len(s.text.split()) for s in session.segments)
+
+    session.add_segment(StoredSegment(Channel.THEM, 0.0, 1.0, "добрый день всем", "добрый"))
+    assert session.word_count == 3
+    draft = StoredSegment(Channel.ME, 2.0, 3.0, "релиз в", "релиз в")
+    session.publish_segment(2, draft, final=False)
+    assert session.word_count == 3  # a draft is not part of the meeting yet
+    final = StoredSegment(Channel.ME, 2.0, 3.5, "релиз в пятницу утром", "релиз")
+    session.publish_segment(2, final, final=True)
+    assert session.word_count == 7 == recount()
+    revised = StoredSegment(Channel.ME, 2.0, 3.5, "релиз в четверг", "релиз")
+    session.publish_segment(2, revised, final=True)  # the same phrase, transcribed again
+    assert session.word_count == 6 == recount()
+    session.withdraw_segment(2)  # an echo taken back
+    assert session.word_count == 3 == recount()
+    session.withdraw_segment(2)  # twice: nothing more to take
+    assert session.word_count == 3
+
+    # The rolling summary asks for the count on every phrase: it is never recounted.
+    summarizer = summarizer_for(session, Path("unused.sqlite3"), FakeLLM())
+    assert summarizer._words() == 3

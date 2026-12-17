@@ -276,6 +276,52 @@ def test_the_call_is_saved_when_the_agent_vanishes(isolated_env):
     assert [s.text for s in load_segments(conn, session.meeting_id)] == [TEXTS[0.3]]
 
 
+def wait_resumed(folders, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while folders.paused and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_folder_passes_wait_while_a_call_is_recorded(isolated_env):
+    """Parsing, OCR and embeddings would compete with the transcription for the CPU."""
+    _, app = local(isolated_env)
+    folders = app.state.folders
+    with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+        start(ws, channels=["me"])
+        assert folders.paused
+        assert stop(ws)["type"] == "saved"
+    assert not folders.paused
+    # The agent vanished mid-call: the passes come back all the same.
+    with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+        start(ws, channels=["me"])
+        assert folders.paused
+    wait_resumed(folders)
+    assert not folders.paused
+
+
+def test_folder_passes_come_back_even_if_saving_the_call_breaks(isolated_env, monkeypatch):
+    _, app = local(isolated_env)
+    folders = app.state.folders
+
+    def broken(self, db_path, embedder):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(AgentCall, "finish", broken)
+    paused_during = []
+
+    def call() -> None:
+        with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+            start(ws, channels=["me"])
+            paused_during.append(folders.paused)
+            stop(ws)
+
+    with pytest.raises(RuntimeError, match="disk gone"):
+        call()
+    wait_resumed(folders)
+    assert paused_during == [True]
+    assert not folders.paused and not app.state.agent_busy
+
+
 def test_stop_on_the_live_screen_ends_the_call(isolated_env):
     _, app = local(isolated_env)
     client = TestClient(app, client=LOOPBACK, base_url="http://127.0.0.1")

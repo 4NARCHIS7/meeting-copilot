@@ -48,6 +48,7 @@ E5_SMALL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 # The two files the ONNX embedder reads; the Docker image bakes in exactly these.
 E5_MODEL_FILE = "onnx/model.onnx"
 E5_TOKENIZER_FILE = "onnx/tokenizer.json"
+INTRA_OP_THREADS = 2  # ONNX Runtime threads per embedding call
 
 
 class E5OnnxEmbedder:
@@ -104,6 +105,10 @@ class E5OnnxEmbedder:
         )
         options = ort.SessionOptions()
         options.log_severity_level = 3  # errors only
+        # Indexing a folder must not take every core from a call being transcribed;
+        # a query is one short text and does not need more.
+        options.intra_op_num_threads = INTRA_OP_THREADS
+        options.inter_op_num_threads = 1
         session = ort.InferenceSession(
             model_path, sess_options=options, providers=["CPUExecutionProvider"]
         )
@@ -113,12 +118,20 @@ class E5OnnxEmbedder:
         self._session = session  # last: other threads treat a session as "fully loaded"
 
     def _embed(self, texts: list[str]) -> np.ndarray:
+        """Vectors in the order of ``texts``. A batch is padded to its longest text, so
+        more texts than one batch are embedded shortest first (AUDIT P6): short chunks
+        are not padded to a long one's length, and the rows go back in their order."""
         self.load()
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
+        order = list(range(len(texts)))
+        if len(texts) > self.batch_size:
+            order.sort(key=lambda i: len(texts[i]))
         out = []
-        for start in range(0, len(texts), self.batch_size):
-            batch = self._tokenizer.encode_batch(texts[start : start + self.batch_size])
+        for start in range(0, len(order), self.batch_size):
+            batch = self._tokenizer.encode_batch(
+                [texts[i] for i in order[start : start + self.batch_size]]
+            )
             ids = np.array([e.ids for e in batch], dtype=np.int64)
             mask = np.array([e.attention_mask for e in batch], dtype=np.int64)
             feeds = {"input_ids": ids, "attention_mask": mask}
@@ -128,7 +141,9 @@ class E5OnnxEmbedder:
             weights = mask[..., None].astype(np.float32)
             pooled = (hidden * weights).sum(axis=1) / np.clip(weights.sum(axis=1), 1e-9, None)
             out.append(pooled)
-        return _normalize(np.concatenate(out).astype(np.float32))
+        vectors = np.empty((len(texts), self.dim), dtype=np.float32)
+        vectors[order] = np.concatenate(out)
+        return _normalize(vectors)
 
     def embed_passages(self, texts: list[str]) -> np.ndarray:
         return self._embed([f"passage: {t}" for t in texts])

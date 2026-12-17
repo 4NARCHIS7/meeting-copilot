@@ -10,6 +10,11 @@ folder costs one walk with no file read (see the numbers in ADR 0007).
 On top of events: a catch-up pass at start (what changed while nothing ran), a full pass
 every ``rescan_s`` (an event lost is a change found late, not never), and another pass
 soon after one that saw files still being written.
+
+While a call is recorded the watcher is paused: no pass starts (a pass already running
+finishes), events and requests are only noted, and every folder that changed is synced
+as soon as the call ends. Parsing, OCR and embeddings would otherwise compete for the CPU
+with the live transcription.
 """
 
 from __future__ import annotations
@@ -70,6 +75,7 @@ class FolderWatcher:
         self._roots: dict[int, str] = {}
         self._last: dict[int, dict[str, Any]] = {}
         self._running: int | None = None
+        self._paused = 0  # pause() calls not yet matched by resume()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -93,6 +99,22 @@ class FolderWatcher:
             self._observer.stop()
             self._observer.join(timeout)
         self.extractor.close()
+
+    def pause(self) -> None:
+        """Start no pass until ``resume``: a call is being recorded. Calls nest."""
+        with self._lock:
+            self._paused += 1
+
+    def resume(self) -> None:
+        """Undo one ``pause``; at the last one, what was noted meanwhile is synced now."""
+        with self._lock:
+            self._paused = max(0, self._paused - 1)
+        self._wake.set()
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused > 0
 
     def request_sync(self, folder_id: int | None = None) -> None:
         """Sync one folder (or every folder) now; starts the thread if needed."""
@@ -157,7 +179,7 @@ class FolderWatcher:
                 if time.monotonic() - reloaded > RELOAD_FOLDERS_S:
                     self._reload(conn)
                     reloaded = time.monotonic()
-                fid = self._next_due()
+                fid = None if self.paused else self._next_due()
                 if fid is None:
                     self._wake.wait(TICK_S)
                     self._wake.clear()

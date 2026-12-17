@@ -496,6 +496,65 @@ def test_the_watcher_survives_an_unexpected_error(tmp_path, monkeypatch):
         w.stop()
 
 
+def test_a_paused_watcher_notes_changes_and_syncs_them_when_resumed(env, tmp_path, monkeypatch):
+    """While a call is recorded no pass competes with it for the CPU; nothing noted
+    meanwhile is lost: the folder is synced as soon as the last pause is undone."""
+    from meeting_copilot.folders import watch
+    from meeting_copilot.folders.sync import SyncReport
+
+    monkeypatch.setattr(watch, "TICK_S", 0.01)
+    _conn, root, folder, _ex = env
+    passes: list[int] = []
+
+    def counted(conn, embedder, folder_id, *args, **kwargs):
+        passes.append(folder_id)
+        return SyncReport(folder_id, str(root))
+
+    monkeypatch.setattr(watch, "sync_folder", counted)
+
+    class NoExtractor:
+        def close(self):
+            pass
+
+    db = tmp_path / "data" / "db.sqlite3"
+    w = watch.FolderWatcher(
+        db, FakeEmbedder, NoExtractor(), SyncOptions(), watch=False, debounce_s=0, rescan_s=0
+    )
+
+    def wait_for(n: int) -> None:
+        deadline = time.monotonic() + 5
+        while len(passes) < n and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    w.pause()
+    w.pause()  # two calls overlap: both must end
+    w.start()
+    try:
+        w.changed(folder.id)
+        w.request_sync(folder.id)  # the UI's button during the call
+        time.sleep(0.3)
+        assert passes == [] and w.paused
+        assert w.status()[folder.id]["queued"] is True  # the UI shows it waiting
+        w.resume()
+        time.sleep(0.2)
+        assert passes == []  # one call still runs
+        w.resume()
+        wait_for(1)
+        time.sleep(0.1)
+        assert passes == [folder.id]  # once, for everything noted during the call
+        assert not w.paused
+        w.resume()  # one resume too many does not leave the next pause undone
+        w.pause()
+        w.changed(folder.id)
+        time.sleep(0.2)
+        assert passes == [folder.id]
+        w.resume()
+        wait_for(2)
+        assert passes == [folder.id, folder.id]
+    finally:
+        w.stop()
+
+
 def test_a_timeout_is_retried_on_later_passes_up_to_a_limit(env, monkeypatch):
     """A worker too slow under load is not a damaged file: the next passes read it again
     without --retry-failed, and only after MAX_ATTEMPTS in a row does it wait for an edit."""

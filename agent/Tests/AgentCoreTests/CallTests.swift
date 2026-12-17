@@ -84,6 +84,13 @@ func health(_ buffers: Int, _ samples: [Int16], base: ChannelHealth = ChannelHea
         #expect(healthCheck(server: secure) == "https://example.org/healthz")
     }
 
+    @Test func theServerIsStartedInTheEnvironmentAsItIsOrSetUpWithTheDefaultEngine() {
+        #expect(serverCommand(environmentReady: true) == ["run", "--no-sync", "mc", "serve"])
+        #expect(
+            serverCommand(environmentReady: false)
+                == ["run", "--extra", "gigaam", "--extra", "ocr", "mc", "serve"])
+    }
+
     @Test func aLevelMetersFill() {
         #expect(LevelMeter.fraction(nil) == 0 && LevelMeter.fraction(-90) == 0)
         #expect(LevelMeter.fraction(-30) == 0.5 && LevelMeter.fraction(3) == 1)

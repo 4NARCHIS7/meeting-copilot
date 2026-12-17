@@ -201,6 +201,54 @@ def test_same_words_at_another_time_or_other_words_at_the_same_time_are_kept():
     assert is_echo(result[2], result[1]) is False
 
 
+def long_call(capture, blocks: int) -> None:
+    """``blocks`` stretches of 70 windows (2.24 s): the other side says one of ten
+    points each time, and the microphone in turn echoes it after, echoes it before,
+    answers something else, or is quiet. The same words come back every 22 s."""
+    for i in range(blocks):
+        k, kind = i % 10, i % 4
+        capture.feed(Channel.THEM, phrase(0.5 + k / 100))
+        if kind == 0:  # the echo ends after the original: dropped when it arrives
+            capture.feed(Channel.ME, phrase(0.3 + k / 100, start=12))
+        elif kind == 1:  # ends first: shown, then taken back
+            capture.feed(Channel.ME, phrase(0.7 + k / 100, start=8, length=25))
+        elif kind == 2:
+            capture.feed(Channel.ME, phrase(0.6 + k / 100))
+        else:
+            capture.feed(Channel.ME, wins(70))
+
+
+def long_call_engine() -> LevelSTT:
+    texts: dict[float, str] = {}
+    for k in range(10):
+        point = f"Пункт {k}: релиз готов, едем дальше."
+        texts[round(0.5 + k / 100, 2)] = point
+        texts[round(0.3 + k / 100, 2)] = texts[round(0.7 + k / 100, 2)] = point.lower()
+        texts[round(0.6 + k / 100, 2)] = f"нет, подожди, а тесты {k}?"
+    return LevelSTT(texts)
+
+
+def test_echoes_are_looked_for_among_recent_phrases_only_with_the_same_result(monkeypatch):
+    """An hour-long call has hundreds of finals; an echo can only be one of the last few
+    seconds (AUDIT P7). On 220 stretches the window decides exactly as a full scan."""
+    from meeting_copilot.capture import pipeline
+
+    def run(window: float):
+        monkeypatch.setattr(pipeline, "ECHO_WINDOW_S", window)
+        _, capture = make_capture(long_call_engine())
+        long_call(capture, 220)
+        result = capture.finish()
+        return capture, [(s.channel, s.t_start, s.text) for s in result]
+
+    full, everything = run(float("inf"))
+    windowed, recent = run(30.0)
+    assert recent == everything
+    assert windowed.stats.echoes == full.stats.echoes == 110  # both kinds, every time
+    assert len(everything) == 220 + 55  # what they said, and the answers
+    assert len(windowed._finals) == 275  # the meeting keeps everything
+    assert len(windowed._recent_finals) < 40 < len(full._recent_finals)
+
+
 def test_hallucinations_and_empty_results_never_reach_the_screen():
     engine = LevelSTT({0.3: "Продолжение следует...", 0.5: ""})
     session, capture = make_capture(engine)
