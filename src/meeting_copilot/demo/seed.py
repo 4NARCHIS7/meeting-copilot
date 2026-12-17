@@ -21,7 +21,6 @@ from meeting_copilot.config import Settings
 from meeting_copilot.demo import cache
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.store import SUPPORTED_SUFFIXES, import_transcript, ingest_document
-from meeting_copilot.live import ROLLING_MIN_WORDS
 from meeting_copilot.rag.answer import ask
 from meeting_copilot.rag.llm import LLMError, LLMProvider, Usage, estimate_tokens
 from meeting_copilot.rag.summary import (
@@ -36,6 +35,10 @@ from meeting_copilot.transcripts import StoredSegment, load_segments
 from meeting_copilot.workspace import SHARED
 
 EXAMPLES_FILE = "demo_questions.toml"
+# The demo archive's meetings are short (about 160-240 words), shorter than a live call's
+# refresh step (live.ROLLING_MIN_WORDS): a replay shows a summary every this many words, so
+# a visitor still sees it grow mid-meeting. The cached summaries are keyed by these points.
+REPLAY_CHECKPOINT_WORDS = 120
 
 
 @dataclass
@@ -79,12 +82,12 @@ def import_corpus(
 
 
 def replay_checkpoints(segments: list[StoredSegment]) -> list[int]:
-    """After which utterance a live replay refreshes its rolling summary: every time
-    ROLLING_MIN_WORDS new words have been spoken, and once more at the end."""
+    """After which utterance a demo replay shows a new summary: every time
+    REPLAY_CHECKPOINT_WORDS new words have been spoken, and once more at the end."""
     points, words, last = [], 0, 0
     for i, seg in enumerate(segments, start=1):
         words += len(seg.text.split())
-        if words - last >= ROLLING_MIN_WORDS or (i == len(segments) and words > last):
+        if words - last >= REPLAY_CHECKPOINT_WORDS or (i == len(segments) and words > last):
             points.append(i)
             last = words
     return points

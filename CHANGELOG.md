@@ -6,6 +6,8 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 ## Unreleased
 
 ### Added
+- The «Звонок» tab opens or reloads a long call with one `snapshot` event instead of every
+  event since the start (`GET /api/live/{id}/events?snapshot=1`, docs/live-protocol.md).
 - A quick start in the README, this changelog and CONTRIBUTING; GitHub actions and the uv
   image pinned by digest (#24).
 - Web UI: «Нет связи с сервером» with a retry and an automatic look for the server, a
@@ -16,6 +18,12 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - CI runs mypy, a wider ruff rule set and a coverage gate at 88% (#16).
 
 ### Changed
+- Long calls: a rolling summary refresh sends only what was said since the previous one
+  (plus three utterances before it) with the previous summary, after 250 new words and
+  60 s (was 120 words and 20 s, with the whole transcript each time); quotes are still
+  checked against the whole call. An hour of speech: ~39 refreshes and ~53k input tokens
+  instead of ~79 and ~1M (estimated). Demo replays keep a summary every 120 words.
+- Claude: the system prompt carries a prompt-cache breakpoint.
 - GigaAM-v4 is the default speech-to-text engine: it beat Whisper on the author's takes and,
   live, on a public eight-speaker standup (ADR 0009). Install it with
   `uv sync --extra gigaam`; `MC_STT_ENGINE=whisper-mlx` brings Whisper back. `mc bench`

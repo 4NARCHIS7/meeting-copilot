@@ -11,7 +11,7 @@ The UI cannot tell them apart.
 | `POST /api/live/replay` `{"meeting_id": 2, "speed": 5, "summarize": true}` | Start a replay; returns `{"session": {"id", "title", "state", ...}}` |
 | `GET /api/live` | Sessions of this server process, newest first (`source`: `replay` / `agent`) |
 | `POST /api/live/{id}/stop` | Stop a session (it then ends) |
-| `GET /api/live/{id}/events` | The event stream (Server-Sent Events) |
+| `GET /api/live/{id}/events` | The event stream (Server-Sent Events); `?snapshot=1` starts it with the screen so far |
 | `POST /api/ask` `{"question": "...", "live_session_id": "<id>"}` | A question that may cite the last minutes of this meeting |
 
 Write requests need the `X-MC-Client: web` header (see `api/app.py`).
@@ -37,6 +37,26 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 | `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
 | `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items) |
 | `notice` | `{"level": "warning" or "error", "message"}` | Something the user should know (summary failed, budget reached, a phrase that could not be recognised; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return). `error`: the call could not be saved, and the message names the file its text went to |
+
+**Snapshot.** A tab that opens (or reloads) an hour into a call would replay thousands of
+events, old drafts and echoes taken back included. With `?snapshot=1`, a first connection
+(no `Last-Event-ID`) starts with one `snapshot` event instead: the screen as all events so
+far leave it, with the `id` of the last of them, so the stream and any reconnect go on
+from there. A reconnect sends `Last-Event-ID` and never gets a second snapshot. Without the
+parameter the stream is the whole log, as before. A session with no events yet sends no
+snapshot. After an ended session's snapshot the stream closes.
+
+```
+id: 2513
+event: snapshot
+data: {"state": "live", "title": "…", "source": "agent", "meeting_id": null,
+       "segments": [{"id": 1, …}, …], "summary": {…} or null, "notices": [{…}, …]}
+```
+
+`segments`: the latest version of each utterance, in time order (`t_start`, then `id`),
+drafts included and utterances taken back left out. `summary`: as in a `summary` event, or
+`null`. `notices`: the last five. `meeting_id`: what an agent call's `ended` carries (the
+meeting it was saved as), else `null`.
 
 `channel` is `me` (microphone), `them` (system audio) or `mixed` (one-track recording).
 `speaker` is a name inside the channel when known (diarization, later), else `null`.

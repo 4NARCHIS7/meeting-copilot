@@ -66,6 +66,15 @@ ROLLING_NOTE = (
     "\n\nЭто идущая встреча, расшифровка может обрываться на полуслове. "
     "Предыдущее саммари дано для преемственности: обнови его по новой расшифровке."
 )
+# A live meeting's later refreshes see only what was said since the last one (a delta),
+# so the previous summary is the only memory of the start: its items must be carried on.
+DELTA_NOTE = (
+    "\n\nЭто идущая встреча, расшифровка может обрываться на полуслове. "
+    "Тебе дают предыдущее саммари и только новые реплики, сказанные после его обновления "
+    "(первые из них могут повторять уже учтённое). Сохрани актуальные пункты, решения и "
+    "задачи предыдущего саммари вместе с их временем и дословными цитатами, дополни и "
+    "исправь их по новым репликам."
+)
 
 _SECTION = re.compile(r"^\s*(САММАРИ|РЕШЕНИЯ|ЗАДАЧИ)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
 _BULLET = re.compile(r"^\s*[-•*–]\s*(.+?)\s*$")
@@ -190,23 +199,32 @@ def summarize_segments(
     *,
     title: str,
     previous: MeetingSummary | None = None,
+    delta_segments: list[StoredSegment] | None = None,
 ) -> MeetingSummary:
     """Summarize a transcript (a finished meeting, or a live one so far). Logs usage.
+
+    ``delta_segments`` (with ``previous``): a live refresh sends the model only these, the
+    utterances since the previous summary and a few before them, instead of the whole
+    meeting again. Quotes are still checked against all of ``segments``: a decision the
+    previous summary carries on keeps its quote and time from the start of the meeting.
 
     Raises SummaryBudgetError before calling a paid model that would exceed the daily
     budget, and LLMError when the provider fails.
     """
-    text = transcript_text(segments)
+    delta = delta_segments if previous is not None else None
+    text = transcript_text(segments if delta is None else delta)
     if not text:
         return MeetingSummary(provider=llm.provider, model=llm.model)
-    system = SYSTEM_SUMMARY + (ROLLING_NOTE if previous is not None else "")
+    note = DELTA_NOTE if delta is not None else ROLLING_NOTE if previous is not None else ""
+    system = SYSTEM_SUMMARY + note
     question = "Составь саммари встречи строго по формату."
     if previous is not None:
         question += "\n\nПредыдущее саммари:\n" + previous.as_text()
+    heading = "Новые реплики встречи" if delta is not None else "Расшифровка встречи"
     request = LLMRequest(
         system=system,
         question=question,
-        sources=[Source(1, f"Расшифровка встречи «{title}»", text)],
+        sources=[Source(1, f"{heading} «{title}»", text)],
         max_output_tokens=SUMMARY_MAX_OUTPUT_TOKENS,
     )
     price = ledger.price_for(llm.provider, llm.model, settings)

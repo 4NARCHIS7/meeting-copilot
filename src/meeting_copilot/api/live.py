@@ -26,10 +26,16 @@ from meeting_copilot.workspace import SHARED
 KEEPALIVE_S = 15.0
 
 
-async def live_stream(session: LiveSession, cursor: int) -> AsyncGenerator[str, None]:
+async def live_stream(
+    session: LiveSession, cursor: int, *, snapshot: bool = False
+) -> AsyncGenerator[str, None]:
     """The session's events after ``cursor``, as SSE. It waits in the event loop, not
     in a pool thread: every open live tab would otherwise hold one of the pool's ~40
-    threads, which also serve every plain endpoint (audit P4)."""
+    threads, which also serve every plain endpoint (audit P4).
+
+    ``snapshot`` on a first connection (cursor 0): one ``snapshot`` event with the screen
+    so far, numbered as the last event it covers, then only what comes after it. A
+    reconnect sends Last-Event-ID, so it never gets a second snapshot."""
     loop = asyncio.get_running_loop()
     changed = asyncio.Event()
 
@@ -40,6 +46,11 @@ async def live_stream(session: LiveSession, cursor: int) -> AsyncGenerator[str, 
     unsubscribe = session.subscribe(wake)
     try:
         yield "retry: 3000\n\n"
+        if snapshot and cursor == 0 and (snap := session.snapshot()) is not None:
+            cursor, screen = snap
+            yield sse("snapshot", screen, cursor)
+            if screen["state"] == "ended" and cursor >= len(session.events):
+                return
         while True:
             changed.clear()  # before reading: an event published after it sets it again
             batch = session.events_after(cursor, timeout=0)
@@ -132,13 +143,15 @@ def routes(ctx: AppContext) -> APIRouter:
         return {"session": session.info()}
 
     @router.get("/api/live/{session_id}/events")
-    def live_events(session_id: str, request: Request, after: int = 0) -> Response:
+    def live_events(
+        session_id: str, request: Request, after: int = 0, snapshot: bool = False
+    ) -> Response:
         session = own_session(request, session_id)
         last = request.headers.get("last-event-id", "")
         cursor = int(last) if last.isdigit() else max(0, after)
         if session.state == "ended" and cursor >= len(session.events):
             return Response(status_code=204)  # tells EventSource not to reconnect
         stream_key = open_stream(request)
-        return stream_response(live_stream(session, cursor), stream_key)
+        return stream_response(live_stream(session, cursor, snapshot=snapshot), stream_key)
 
     return router

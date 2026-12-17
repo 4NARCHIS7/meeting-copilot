@@ -9,8 +9,9 @@ Events; the event number is the SSE id, so a reconnect resumes exactly where it 
   phrase a draft and then its final under one segment id.
 The UI cannot tell them apart, so the Live screen needs no changes for the Mac agent.
 
-A rolling summary is refreshed from the transcript so far whenever enough new words have
-arrived and enough time has passed, in a background thread so the transcript never stalls.
+A rolling summary is refreshed whenever enough new words have arrived and enough time has
+passed, in a background thread so the transcript never stalls. The first refresh reads the
+transcript so far; each later one reads the previous summary and only the new utterances.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -36,8 +38,13 @@ from meeting_copilot.workspace import SHARED
 log = logging.getLogger("meeting_copilot.live")
 
 MAX_SESSIONS = 16  # live sessions kept in memory, ended ones included
-ROLLING_MIN_WORDS = 120  # new words before the rolling summary is refreshed
-ROLLING_MIN_INTERVAL_S = 20.0  # and at least this much wall time between refreshes
+SNAPSHOT_NOTICES = 5  # notices a snapshot carries, the latest ones (the screen shows 5)
+# A refresh sends the model only what was said since the previous one, plus a few
+# utterances before it for context; an hour-long call then costs ~60 small refreshes at
+# most instead of ever longer prompts with the whole meeting in each.
+ROLLING_MIN_WORDS = 250  # new words before the rolling summary is refreshed
+ROLLING_MIN_INTERVAL_S = 60.0  # and at least this much wall time between refreshes
+ROLLING_OVERLAP_SEGMENTS = 3  # already summarized utterances sent again before the new ones
 MAX_REPLAY_GAP_S = 3.0  # silences in a replay are shortened to at most this
 CONTEXT_WINDOW_S = 180.0  # how much of the current meeting goes into a live question
 CONTEXT_MAX_CHARS = 1500
@@ -86,9 +93,14 @@ class LiveSession:
     created: float = field(default_factory=time.time)
     _cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+    # The latest version of every segment id, as published: what a snapshot shows.
     _published: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
     _final_by_id: dict[int, StoredSegment] = field(default_factory=dict, repr=False)
     _listeners: list[Callable[[], object]] = field(default_factory=list, repr=False)
+    _notices: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=SNAPSHOT_NOTICES), repr=False
+    )
+    _ended: dict[str, Any] | None = field(default=None, repr=False)  # the "ended" status
 
     def publish(self, type_: str, data: dict[str, Any]) -> LiveEvent:
         with self._cond:
@@ -96,6 +108,9 @@ class LiveSession:
             self.events.append(event)
             if type_ == "status" and data.get("state") == "ended":
                 self.state = "ended"
+                self._ended = data
+            elif type_ == "notice":
+                self._notices.append(data)
             self._cond.notify_all()
             listeners = list(self._listeners)
         for wake in listeners:
@@ -120,7 +135,8 @@ class LiveSession:
         with self._cond:
             self.segments.append(seg)
             seq = len(self.segments)
-        return self.publish("segment", segment_payload(seq, seg))
+            payload = self._published[seq] = segment_payload(seq, seg)
+        return self.publish("segment", payload)
 
     def publish_segment(self, seq: int, seg: StoredSegment, *, final: bool) -> LiveEvent:
         """A segment under an id the caller chose: a live phrase publishes a draft and then
@@ -180,6 +196,26 @@ class LiveSession:
                 lambda: len(self.events) > after or self.state == "ended", timeout=timeout
             )
             return self.events[after:]
+
+    def snapshot(self) -> tuple[int, dict[str, Any]] | None:
+        """The screen as the events so far leave it, and the number of the last of them;
+        None before the first event. A tab that opens (or reloads) mid-call gets this one
+        event instead of every draft, final and echo taken back since the start."""
+        with self._cond:
+            if not self.events:
+                return None
+            visible = [s for s in self._published.values() if not (s["final"] and not s["text"])]
+            visible.sort(key=lambda s: (s["t_start"], s["id"]))
+            saved_as = self._ended.get("meeting_id") if self._ended else None
+            return len(self.events), {
+                "state": self.state,
+                "title": self.title,
+                "source": self.source,
+                "meeting_id": saved_as,  # an agent call's saved meeting, as in its "ended"
+                "segments": visible,
+                "summary": summary_payload(self.summary) if self.summary else None,
+                "notices": list(self._notices),
+            }
 
     def context_window(self) -> list[StoredSegment]:
         """The last few minutes of the meeting, for questions asked during it."""
@@ -298,6 +334,10 @@ class RollingSummarizer:
         self.settings = settings
         self.words_at_last = 0
         self.last_run = 0.0
+        # The utterances the current summary was made from, by identity (two phrases may
+        # be equal; a late final can land anywhere in time order). The objects are kept
+        # here so that no new utterance can be given the id of one that is gone.
+        self._summarized: dict[int, StoredSegment] = {}
         self._busy = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -331,13 +371,29 @@ class RollingSummarizer:
         if final_run is not None:
             final_run.join(timeout)
 
+    def _delta(self, segments: list[StoredSegment]) -> list[StoredSegment] | None:
+        """The utterances the current summary has not seen, after up to
+        ROLLING_OVERLAP_SEGMENTS that come just before the first of them, in time order;
+        None when nothing is new."""
+        new = [i for i, s in enumerate(segments) if self._summarized.get(id(s)) is not s]
+        if not new:
+            return None
+        before = range(max(0, new[0] - ROLLING_OVERLAP_SEGMENTS), new[0])
+        return [segments[i] for i in (*before, *new)]
+
     def _run(self) -> None:
         try:
             segments = list(self.session.segments)
             words = sum(len(s.text.split()) for s in segments)
+            previous = self.session.summary
+            delta = None
+            if previous is not None:
+                delta = self._delta(segments)
+                if delta is None:
+                    return
             # last_run moves even on failure (no hammering a failing provider), but the
-            # word count only on success: a failed refresh leaves its words "new", so the
-            # final refresh at the end of the meeting still runs.
+            # word count and what counts as summarized only on success: a failed refresh
+            # leaves its utterances "new", so the next or the final refresh sends them.
             self.last_run = time.monotonic()
             conn = connect(self.db_path, check_same_thread=False)
             try:
@@ -347,11 +403,13 @@ class RollingSummarizer:
                     segments,
                     self.settings,
                     title=self.session.title,
-                    previous=self.session.summary,
+                    previous=previous,
+                    delta_segments=delta,
                 )
             finally:
                 conn.close()
             if summary.points:
+                self._summarized = {id(s): s for s in segments}
                 self.words_at_last = words
                 self.session.summary = summary
                 self.session.publish("summary", summary_payload(summary))

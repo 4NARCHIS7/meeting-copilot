@@ -255,6 +255,171 @@ def test_failed_refresh_does_not_swallow_the_final_summary(db):
     ]
 
 
+# ------------------------------------------------------ rolling summary, the delta
+
+DECISION = "Тогда фиксируем: релиз мобильного приложения переносим с первого декабря на 14 декабря."
+CARRIED = (
+    "САММАРИ:\n- Релиз перенесли, дальше регресс.\nРЕШЕНИЯ:\n"
+    "- [01:10] Релиз 14 декабря | «релиз мобильного приложения переносим"
+    " с первого декабря на 14 декабря»\n"
+    "ЗАДАЧИ:\n- нет\n"
+)
+
+
+def line(t: float, text: str) -> StoredSegment:
+    return StoredSegment(Channel.THEM, t, t + 5, text, text)
+
+
+def summarizer_for(session, path, llm):
+    return RollingSummarizer(session, path, lambda: llm, load_settings(llm_provider="fake"))
+
+
+def sent_lines(request) -> list[str]:
+    return [row.split(": ", 1)[1] for row in request.sources[0].text.splitlines()]
+
+
+def test_a_refresh_sends_only_new_lines_after_a_short_overlap(db):
+    path, _ = db
+    session = LiveHub().create("Планёрка", "agent")
+    said = [line(10.0 * i, f"реплика номер {i}") for i in range(1, 12)]
+    said[6] = line(70.0, DECISION)  # [01:10], then four more lines
+    for seq, seg in enumerate(said, start=1):
+        session.publish_segment(seq, seg, final=True)
+    llm = FakeLLM(script=[SUMMARY, CARRIED])
+    summarizer = summarizer_for(session, path, llm)
+    summarizer.maybe_run(force=True).join(5)
+    assert DECISION in sent_lines(llm.requests[0])  # the first refresh reads everything
+
+    new = [line(200.0 + i, f"новая реплика {i}") for i in range(2)]
+    for seq, seg in enumerate(new, start=20):
+        session.publish_segment(seq, seg, final=True)
+    summarizer.maybe_run(force=True).join(5)
+    second = llm.requests[1]
+    overlap = [s.text for s in session.segments[-5:-2]]
+    assert sent_lines(second) == [*overlap, *(s.text for s in new)]
+    assert DECISION not in sent_lines(second)  # the start of the meeting is not resent
+    assert "Предыдущее саммари" in second.question
+    # The decision the model carried on is checked against the whole call: kept, with its time.
+    decisions = session.summary.decisions
+    assert [(d.text, d.timestamp) for d in decisions] == [("Релиз 14 декабря", "01:10")]
+    assert [e.type for e in session.events].count("summary") == 2
+
+    assert summarizer.maybe_run(force=True) is None  # nothing new: no call at all
+    assert len(llm.requests) == 2
+
+
+def test_a_late_final_earlier_in_time_is_not_missed_by_the_delta(db):
+    path, _ = db
+    session = LiveHub().create("Звонок", "agent")
+    for seq in range(1, 9):
+        session.publish_segment(seq, line(10.0 * seq, f"реплика номер {seq}"), final=True)
+    llm = FakeLLM(script=[SUMMARY, SUMMARY])
+    summarizer = summarizer_for(session, path, llm)
+    summarizer.maybe_run(force=True).join(5)
+    # The other channel's phrase finishes late: it lands between lines 2 and 3 in time order.
+    late = line(25.0, "поздняя фраза другого канала")
+    session.publish_segment(9, late, final=True)
+    assert session.segments.index(late) == 2
+    summarizer.maybe_run(force=True).join(5)
+    assert sent_lines(llm.requests[1]) == ["реплика номер 1", "реплика номер 2", late.text]
+
+
+def test_a_failed_delta_is_sent_again_by_the_final_refresh(db):
+    from meeting_copilot.rag.llm import LLMError
+
+    path, _ = db
+    calls = []
+
+    class FailsSecond(FakeLLM):
+        def stream(self, request):
+            calls.append(request)
+            if len(calls) == 2:
+                raise LLMError("gemini HTTP 503: high demand")
+            yield from super().stream(request)
+
+    session = LiveHub().create("Звонок", "agent")
+    first = [line(10.0 * i, f"реплика номер {i}") for i in range(1, 5)]
+    for seq, seg in enumerate(first, start=1):
+        session.publish_segment(seq, seg, final=True)
+    summarizer = summarizer_for(session, path, FailsSecond(script=[SUMMARY, SUMMARY]))
+    summarizer.maybe_run(force=True).join(5)
+    summarized = dict(summarizer._summarized)
+    words = summarizer.words_at_last
+
+    missed = [line(100.0 + i, f"пропущенная реплика {i}") for i in range(2)]
+    for seq, seg in enumerate(missed, start=10):
+        session.publish_segment(seq, seg, final=True)
+    summarizer.maybe_run(force=True).join(5)  # fails: 503
+    assert summarizer._summarized == summarized and summarizer.words_at_last == words
+
+    later = line(200.0, "реплика после сбоя")
+    session.publish_segment(20, later, final=True)
+    summarizer.finish()
+    assert len(calls) == 3
+    tail = [s.text for s in first[-3:]]
+    assert sent_lines(calls[2]) == [*tail, *(s.text for s in missed), later.text]
+    assert [e.type for e in session.events if e.type in ("notice", "summary")] == [
+        "summary",
+        "notice",
+        "summary",
+    ]
+
+
+# --------------------------------------------------------------------- snapshot
+
+
+def busy_call(notices: int = 7):
+    """A call with drafts, finals, an echo taken back, a summary and many notices."""
+    from meeting_copilot.rag.summary import parse_summary
+
+    session = LiveHub().create("Созвон", "agent")
+    session.publish("status", {"state": "live", "title": "Созвон", "source": "agent"})
+    session.publish_segment(1, line(10.0, "черно"), final=False)
+    session.publish_segment(1, line(10.0, "черновик стал финалом"), final=True)
+    session.publish_segment(2, line(30.0, "эхо колонок"), final=True)
+    session.withdraw_segment(2)
+    session.publish_segment(3, line(40.0, "пока черновик"), final=False)
+    session.publish_segment(4, line(20.0, "поздний финал раньше по времени"), final=True)
+    session.summary = parse_summary(SUMMARY, [line(70.0, DECISION)])
+    session.publish("summary", {"points": session.summary.points})
+    for i in range(notices):
+        session.publish("notice", {"level": "warning", "message": f"уведомление {i}"})
+    return session
+
+
+def test_a_snapshot_is_the_screen_the_events_so_far_leave():
+    assert LiveHub().create("Пусто", "agent").snapshot() is None  # no events yet
+    session = busy_call()
+    last, screen = session.snapshot()
+    assert last == len(session.events)
+    assert (screen["state"], screen["title"], screen["source"]) == ("live", "Созвон", "agent")
+    assert screen["meeting_id"] is None  # not saved yet
+    assert [(s["id"], s["text"], s["final"]) for s in screen["segments"]] == [
+        (1, "черновик стал финалом", True),
+        (4, "поздний финал раньше по времени", True),
+        (3, "пока черновик", False),
+    ]  # in time order; the echo taken back is gone, the draft is shown as a draft
+    assert screen["summary"]["decisions"][0]["timestamp"] == "01:10"
+    assert [n["message"] for n in screen["notices"]] == [f"уведомление {i}" for i in range(2, 7)]
+
+    session.meeting_id = 42
+    session.end(meeting_id=42)
+    last, screen = session.snapshot()
+    assert (last, screen["state"], screen["meeting_id"]) == (len(session.events), "ended", 42)
+
+
+def test_a_replays_snapshot_shows_its_segments_but_no_saved_meeting(db):
+    path, mid = db
+    session = start_replay(
+        LiveHub(), path, mid, speed=60, sleep=lambda s: None, summarizer_factory=None
+    )
+    wait_ended(session)
+    _, screen = session.snapshot()
+    assert len(screen["segments"]) == 13
+    assert screen["state"] == "ended"
+    assert screen["meeting_id"] is None  # the replayed meeting is not "saved as" anything
+
+
 # ------------------------------------------------------------- security audit F09
 
 
