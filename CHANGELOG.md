@@ -3,11 +3,11 @@
 Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
-## Unreleased
+## 0.4.0 - 2026-12-17
 
 ### Added
 - The «Звонок» tab opens or reloads a long call with one `snapshot` event instead of every
-  event since the start (`GET /api/live/{id}/events?snapshot=1`, docs/live-protocol.md).
+  event since the start (`GET /api/live/{id}/events?snapshot=1`, docs/live-protocol.md) (#31).
 - A quick start in the README, this changelog and CONTRIBUTING; GitHub actions and the uv
   image pinned by digest (#24).
 - Web UI: «Нет связи с сервером» with a retry and an automatic look for the server, a
@@ -22,18 +22,18 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   (plus three utterances before it) with the previous summary, after 250 new words and
   60 s (was 120 words and 20 s, with the whole transcript each time); quotes are still
   checked against the whole call. An hour of speech: ~39 refreshes and ~53k input tokens
-  instead of ~79 and ~1M (estimated). Demo replays keep a summary every 120 words.
-- Claude: the system prompt carries a prompt-cache breakpoint.
+  instead of ~79 and ~1M (estimated). Demo replays keep a summary every 120 words (#31).
+- Claude: the system prompt carries a prompt-cache breakpoint (#31).
 - A call recorded by the Mac agent has the CPU to itself: connected folders are not synced
   during it (what changed is synced right after), GigaAM loads only its speech model for a
   live call (its PyTorch speech detector loads when a recording needs timestamps or is
-  longer than 29 s), PyTorch uses at most 4 threads and the e5 search model 2.
+  longer than 29 s), PyTorch uses at most 4 threads and the e5 search model 2 (#32).
 - Indexing: e5 embeds more than one batch shortest text first, 24% faster on the project's
   docs (AUDIT P6). Long calls: the word count for the rolling summary is kept as phrases
-  come, and an echo is looked for among the last 30 s of phrases only (AUDIT P7).
+  come, and an echo is looked for among the last 30 s of phrases only (AUDIT P7, #32).
 - Menu bar app: `make-app.sh` signs with `CODESIGN_IDENTITY` when it is set, so the
   permissions survive a rebuild; an environment set up with `uv sync` is started as it is
-  (`uv run --no-sync`).
+  (`uv run --no-sync`) (#32).
 - GigaAM-v4 is the default speech-to-text engine: it beat Whisper on the author's takes and,
   live, on a public eight-speaker standup (ADR 0009). Install it with
   `uv sync --extra gigaam`; `MC_STT_ENGINE=whisper-mlx` brings Whisper back. `mc bench`
@@ -58,11 +58,11 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 ### Security
 - Public demo: the per-address limits count an IPv6 client's whole /64 as one client,
   `/api/usage` is gone from the demo (404), Caddy drops connections that are slow to send
-  their headers or sit idle, and HSTS covers subdomains (AUDIT S2, S3, S5).
+  their headers or sit idle, and HSTS covers subdomains (AUDIT S2, S3, S5; #30).
 
 ### Fixed
 - Menu bar app in a clone with no environment yet: the server it set up had no GigaAM,
-  the default speech engine, and no OCR (`uv run --extra gigaam --extra ocr` now).
+  the default speech engine, and no OCR (`uv run --extra gigaam --extra ocr` now) (#32).
 - A call's text is kept when saving it fails (written to `data/unsaved/`), leftover audio is
   removed (#13).
 - Readable errors instead of a traceback when MLX or a model's weights are missing (#17).
