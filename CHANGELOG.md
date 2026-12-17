@@ -37,6 +37,11 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - Fair demo quotas: a refused request costs nothing, the demo will not start with an unknown
   model price (#14).
 
+### Security
+- Public demo: the per-address limits count an IPv6 client's whole /64 as one client,
+  `/api/usage` is gone from the demo (404), Caddy drops connections that are slow to send
+  their headers or sit idle, and HSTS covers subdomains (AUDIT S2, S3, S5).
+
 ### Fixed
 - A call's text is kept when saving it fails (written to `data/unsaved/`), leftover audio is
   removed (#13).
