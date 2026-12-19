@@ -10,7 +10,18 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from meeting_copilot import __version__
-from meeting_copilot.api import agent, ask, documents, folders, live, meetings, system
+from meeting_copilot.api import (
+    agent,
+    ask,
+    documents,
+    folders,
+    glossary,
+    issues,
+    live,
+    meetings,
+    search,
+    system,
+)
 from meeting_copilot.api.context import (
     CLIENT_HEADER,
     LOOPBACK_HOSTS,
@@ -99,7 +110,14 @@ def create_app(
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc.lower() != host.lower():
                 return JSONResponse({"detail": "Запрос с другого сайта отклонён"}, status_code=403)
-            if request.headers.get(CLIENT_HEADER) != "web":
+            client_header = request.headers.get(CLIENT_HEADER)
+            mcp_search_allowed = (
+                settings.mode is Mode.LOCAL
+                and request.method == "POST"
+                and request.url.path == "/api/search"
+                and client_header == "mcp"
+            )
+            if client_header != "web" and not mcp_search_allowed:
                 return JSONResponse({"detail": f"Нет заголовка {CLIENT_HEADER}"}, status_code=403)
             if demo and not rate.allow(ctx.client_ip(request)):
                 return JSONResponse(
@@ -137,8 +155,11 @@ def create_app(
     app.include_router(documents.routes(ctx))
     if folders_runner is not None:
         app.include_router(folders.routes(ctx, folders_runner))
+    app.include_router(search.routes(ctx))
     app.include_router(ask.routes(ctx))
     app.include_router(live.routes(ctx))
     if not demo:  # the public demo has no such route, and uvicorn no WebSockets (cli)
+        app.include_router(glossary.routes(ctx))
+        app.include_router(issues.routes(ctx))
         app.include_router(agent.routes(ctx, app.state))
     return app

@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,28 @@ class FolderError(RuntimeError):
     pass
 
 
+class FolderReasonCode(StrEnum):
+    TOO_LARGE = "too_large"
+    SYMLINK = "symlink"
+    NO_TEXT = "no_text"
+    NO_OCR = "no_ocr"
+    OCR_DISABLED = "ocr_disabled"
+    OCR_PENDING = "ocr_pending"
+    OCR_PAGE_LIMIT = "ocr_page_limit"
+    HIDDEN_CONTENT = "hidden_content"
+    UNSUPPORTED = "unsupported"
+    ENCRYPTED = "encrypted"
+    DAMAGED = "damaged"
+    TIMEOUT = "timeout"
+    CRASHED = "crashed"
+    OCR_FAILED = "ocr_failed"
+
+
+class FolderErrorCode(StrEnum):
+    FOLDER_UNAVAILABLE = "folder_unavailable"
+    FILE_LIMIT_REACHED = "file_limit_reached"
+
+
 @dataclass(frozen=True)
 class Folder:
     id: int
@@ -51,6 +74,7 @@ class Folder:
     synced_at: str | None
     sync_ms: int | None
     error: str | None
+    error_code: str | None = None
 
     @property
     def name(self) -> str:
@@ -58,7 +82,15 @@ class Folder:
 
 
 def _row(r: sqlite3.Row) -> Folder:
-    return Folder(r["id"], r["path"], r["synced_at"], r["sync_ms"], r["error"])
+    keys = set(r.keys())
+    return Folder(
+        r["id"],
+        r["path"],
+        r["synced_at"],
+        r["sync_ms"],
+        r["error"],
+        r["error_code"] if "error_code" in keys else None,
+    )
 
 
 def _inside(child: Path, parent: Path) -> bool:
@@ -171,8 +203,10 @@ def folder_stats(conn: sqlite3.Connection, folder_id: int) -> dict[str, Any]:
 def problem_files(conn: sqlite3.Connection, folder_id: int, limit: int = 200) -> list[dict]:
     """Files that are not (fully) searchable, with the reason: for `mc folders show`."""
     rows = conn.execute(
-        "SELECT rel_path, kind, status, reason, ocr_pending FROM folder_files"
-        " WHERE folder_id = ? AND (status != 'indexed' OR reason IS NOT NULL)"
+        "SELECT rel_path, kind, status, reason, reason_code, ocr_pending, attempts"
+        " FROM folder_files"
+        " WHERE folder_id = ? AND (status != 'indexed' OR reason IS NOT NULL"
+        " OR reason_code IS NOT NULL)"
         " ORDER BY status, rel_path LIMIT ?",
         (folder_id, limit),
     ).fetchall()

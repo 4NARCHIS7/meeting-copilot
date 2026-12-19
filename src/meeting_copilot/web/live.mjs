@@ -78,7 +78,7 @@ export function LivePage({ demo }) {
       try {
         const { sessions } = await getJSON("/api/live");
         const call = sessions.find((s) => s.source === "agent" && s.state === "live");
-        if (!gone && call && call.id !== current.current) attach(call);
+        if (!gone && call?.id && call.id !== current.current) attach(call);
       } catch {
         // Not shown here: a server out of reach is shown in the header, which looks for it,
         // and the next look tries again.
@@ -122,6 +122,7 @@ export function LivePage({ demo }) {
     source.addEventListener("status", (e) => {
       const data = parseEvent(e);
       if (!data) return;
+      received = true;
       setState(data.state);
       if (data.title) setTitle(data.title);
       if (data.source) setSource(data.source);
@@ -140,7 +141,6 @@ export function LivePage({ demo }) {
       const data = parseEvent(e);
       if (data) setNotices((n) => [...n.slice(-4), data]);
     });
-    source.addEventListener("status", () => { received = true; });
     source.onerror = () => {
       if (source.readyState !== EventSource.CLOSED) {
         // Reconnecting by itself; say so, or a dead server looks like a quiet meeting.
@@ -194,8 +194,9 @@ export function LivePage({ demo }) {
   }
 
   function jump(seconds) {
-    const target = segments.find((s) => s.t_start <= seconds && seconds <= s.t_end)
-      || segments.find((s) => s.t_start >= seconds);
+    const target =
+      segments.find((s) => s.t_start <= seconds && seconds <= s.t_end) ||
+      segments.find((s) => s.t_start >= seconds);
     if (!target) return;
     follow.current = false;
     refs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -216,17 +217,31 @@ export function LivePage({ demo }) {
         </label>
         <label class="check"><input type="checkbox" checked=${summarize}
           onChange=${(e) => setSummarize(e.currentTarget.checked)} />
-          ${demo ? "скользящее саммари (для архива — заранее подготовленное)" : "скользящее саммари (LLM)"}</label>
-        <button type="button" disabled=${!meetingId || state === "live" || starting} onClick=${start}>Запустить</button>
-        <button type="button" class="secondary" disabled=${state !== "live"} onClick=${stop}>Остановить</button>
-        <span class=${`state state-${state}`}>${{ idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state}</span>
+          ${demo
+            ? "скользящее саммари (для архива — заранее подготовленное)"
+            : "скользящее саммари (LLM)"}</label>
+        <button type="button" disabled=${!meetingId || state === "live" || starting}
+          onClick=${start}>Запустить</button>
+        <button type="button" class="secondary" disabled=${state !== "live"}
+          onClick=${stop}>Остановить</button>
+        <span class=${`state state-${state}`}>${
+          { idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state
+        }</span>
         ${source === "agent" ? html`<span class="badge">звонок с Mac</span>` : null}
-        ${lost && state === "live" ? html`<span class="notice" role="status">Связь с сервером потеряна, переподключаюсь…</span>` : null}
-        ${!demo ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится агент
-          (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>` : null}
+        ${lost && state === "live"
+          ? html`<span class="notice" role="status">
+            Связь с сервером потеряна, переподключаюсь…</span>`
+          : null}
+        ${!demo
+          ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится
+          агент (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>`
+          : null}
       </section>
       <${ErrorBox} error=${error} />
-      ${!meetings.length ? html`<${Empty}>В архиве нет встреч: загрузите аудио или импортируйте транскрипт на вкладке «База знаний».</${Empty}>` : null}
+      ${!meetings.length
+        ? html`<${Empty}>В архиве нет встреч: загрузите аудио или импортируйте
+          транскрипт на вкладке «База знаний».</${Empty}>`
+        : null}
       <div class="live-grid">
         <section class="panel transcript">
           <h3>${title || "Транскрипт"}</h3>

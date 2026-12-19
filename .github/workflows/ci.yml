@@ -52,6 +52,18 @@ jobs:
       - name: Tests and coverage
         run: uv run --frozen pytest --cov
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: "22"
+
+      - uses: biomejs/setup-biome@4c91541eaada48f67d7dbd7833600ce162b68f51  # v2.7.1
+
+      - name: JS lint and format
+        run: biome ci .
+
+      - name: JS unit tests
+        run: node --test tests/js/*.test.mjs
+
       - name: Build the package (no warnings allowed)
         run: |
           uv build 2>&1 | tee build.log

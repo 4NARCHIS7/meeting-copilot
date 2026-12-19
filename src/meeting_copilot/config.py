@@ -135,6 +135,12 @@ class Settings(BaseSettings):
         default="ru-RU,en-US", pattern=r"^[a-z]{2,3}-[A-Za-z]{2,4}(,[a-z]{2,3}-[A-Za-z]{2,4}){0,3}$"
     )
 
+    # Post-call HITL agent (GitHub Issues only, local mode only).
+    github_token: SecretStr | None = None
+    github_repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    github_api_url: str = Field(default="https://api.github.com", pattern=r"^https?://")
+    github_default_labels: str = Field(default="meeting-action", max_length=300)
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "meeting_copilot.sqlite3"

@@ -164,3 +164,64 @@ label.check { flex-direction: row; align-items: center; gap: 6px; }
 .folder p { margin: 2px 0; }
 .problems { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
 button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; }
+
+/* Ask history and Quick Actions */
+.quick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.quick-actions-editor {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg);
+}
+.quick-actions-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.quick-action-row {
+  display: flex; justify-content: space-between; align-items: start; gap: 10px;
+  padding: 6px 0; border-bottom: 1px solid var(--line);
+}
+.quick-action-row p { margin: 2px 0 0; }
+.quick-actions-add { display: flex; flex-direction: column; gap: 6px; }
+.quick-actions-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.ask-history { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
+.ask-history-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding-top: 8px; border-top: 1px solid var(--line);
+}
+.ask-entry {
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel);
+}
+.ask-entry-head { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
+.ask-question { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ask-entry-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* Retrieval debugger */
+.search-debug-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.search-debug-form input[type="text"] { flex: 1 1 240px; min-width: 180px; }
+.search-metrics {
+  display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 8px;
+  padding: 6px 10px; border-radius: 8px; background: var(--bg);
+}
+.search-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.search-hit { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.search-hit-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 8px; margin-bottom: 6px;
+}
+.search-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.search-badges .badge { margin-left: 0; }
+
+/* Glossary editor */
+.glossary-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.glossary-form input[type="text"] { flex: 1 1 200px; min-width: 160px; }
+.glossary-actions { display: flex; gap: 6px; white-space: nowrap; }
+.glossary-preview { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.glossary-preview input[type="text"] { flex: 1 1 240px; min-width: 180px; }
+.glossary-preview-out { margin: 6px 0 0; }
+
+/* Post-call HITL GitHub Issues */
+.issues { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.issue-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.issue-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+}
+.issue-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.issue-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.badge.ok { background: #e7f6ee; color: var(--ok); }
+.badge.error { background: var(--error-soft); color: var(--error); }

@@ -26,7 +26,9 @@ export function Spinner({ label = "Загрузка…" }) {
 }
 
 export function ErrorBox({ error }) {
-  return error ? html`<div class="error" role="alert">${String(error.message || error)}</div>` : null;
+  return error
+    ? html`<div class="error" role="alert">${String(error.message || error)}</div>`
+    : null;
 }
 
 export function Empty({ children }) {
@@ -40,14 +42,35 @@ export function sourceHref(c) {
   return null; // live: the caller scrolls its own transcript
 }
 
+// Copy text to clipboard; throws a Russian error message if clipboard access is unavailable.
+export async function copyText(text) {
+  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    throw new Error("Буфер обмена недоступен в этом браузере");
+  }
+  await navigator.clipboard.writeText(String(text || ""));
+  return true;
+}
+
+// Validate external URLs returned by the backend (never hardcode external URLs in static JS).
+export function safeHttpUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export function Speaker({ segment }) {
   const who = segment.speaker ? `${segment.label} (${segment.speaker})` : segment.label;
   return html`<span class="speaker speaker-${segment.channel}">${who}</span>`;
 }
 
 export function SegmentLine({ segment, highlight, onRef }) {
+  const cls = `segment ${highlight ? "highlight" : ""} ${segment.final === false ? "draft" : ""}`;
   return html`
-    <li class=${`segment ${highlight ? "highlight" : ""} ${segment.final === false ? "draft" : ""}`} ref=${onRef}>
+    <li class=${cls} ref=${onRef}>
       <span class="ts">${formatTime(segment.t_start)}</span>
       <${Speaker} segment=${segment} />
       <span class="text">${segment.text}</span>
@@ -83,7 +106,7 @@ export function SummaryView({ summary, onJump }) {
         ? html`<p class="muted">Отброшено пунктов без подтверждающей цитаты: ${summary.dropped}</p>`
         : null}
       <p class="muted small">${summary.provider}/${summary.model}
-        ${summary.usage && summary.usage.cost_usd != null
+        ${summary.usage?.cost_usd != null
           ? ` · $${summary.usage.cost_usd.toFixed(5)}` : ""}</p>
     </div>`;
 }

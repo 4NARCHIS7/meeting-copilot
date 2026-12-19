@@ -56,7 +56,7 @@ class AgentCall:
         *,
         engine: STTEngine,
         vad: VADModel,
-        glossary: Glossary,
+        glossary: Glossary | Callable[[], Glossary],
         settings: Settings,
         llm_factory: Callable[[], LLMProvider] | None,
         clock: Callable[[], float] = time.monotonic,

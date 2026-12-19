@@ -38,6 +38,8 @@ from meeting_copilot.kb.chunking import (
     chunk_plain_text,
 )
 from meeting_copilot.kb.embeddings import Embedder
+from meeting_copilot.kb.redact import redact_chunks as redact_chunks
+from meeting_copilot.kb.redact import redact_secrets as redact_secrets
 from meeting_copilot.kb.text import fts_document
 from meeting_copilot.transcripts import StoredSegment
 from meeting_copilot.workspace import SHARED
@@ -150,8 +152,11 @@ def _replace_chunks(
     if row is None or (expected_workspace is not None and row[0] != expected_workspace):
         raise NotFoundError(f"{table[:-1].capitalize()} #{owner_id} does not exist")
     workspace = row[0]
+    chunks = redact_chunks(chunks)
     conn.execute(f"DELETE FROM chunks WHERE {owner_column} = ?", (owner_id,))  # noqa: S608
     for chunk, vector in zip(chunks, vectors, strict=True):
+        clean_text = redact_secrets(chunk.text)
+        clean_search = redact_secrets(chunk.search_text)
         cur = conn.execute(
             f"INSERT INTO chunks ({owner_column}, workspace, ordinal, text,"  # noqa: S608
             " search_text, t_start, t_end, page, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -159,8 +164,8 @@ def _replace_chunks(
                 owner_id,
                 workspace,
                 chunk.ordinal,
-                chunk.text,
-                chunk.search_text,
+                clean_text,
+                clean_search,
                 chunk.t_start,
                 chunk.t_end,
                 chunk.page,
@@ -170,7 +175,7 @@ def _replace_chunks(
         chunk_id = cur.lastrowid
         conn.execute(
             "INSERT INTO chunks_fts (rowid, stems) VALUES (?, ?)",
-            (chunk_id, fts_document(chunk.search_text)),
+            (chunk_id, fts_document(clean_search)),
         )
         conn.execute(
             "INSERT INTO chunk_vectors (chunk_id, vector) VALUES (?, ?)",
@@ -215,7 +220,12 @@ def _plan_meeting(
     updates: list[tuple[str, int]] = []
     segments: list[StoredSegment] = []
     for r in rows:
-        text = glossary.apply(r["text_raw"]) if glossary is not None else r["text"]
+        raw_text = redact_secrets(r["text_raw"])
+        text = (
+            redact_secrets(glossary.apply(raw_text))
+            if glossary is not None
+            else redact_secrets(r["text"])
+        )
         if text != r["text"]:
             updates.append((text, r["id"]))
         segments.append(
@@ -290,14 +300,19 @@ def import_transcript(
     )
     if not parsed.segments:
         raise DocumentError(_safe_name(path), "no timestamped lines found", code="no_timestamps")
-    segments = parsed.segments
-    if glossary is not None:
-        segments = [
-            StoredSegment(
-                s.channel, s.t_start, s.t_end, glossary.apply(s.text_raw), s.text_raw, s.speaker
-            )
-            for s in segments
-        ]
+    segments = [
+        StoredSegment(
+            s.channel,
+            s.t_start,
+            s.t_end,
+            redact_secrets(
+                glossary.apply(redact_secrets(s.text_raw)) if glossary is not None else s.text
+            ),
+            redact_secrets(s.text_raw),
+            s.speaker,
+        )
+        for s in parsed.segments
+    ]
     meeting_id = save_meeting(
         conn,
         title=parsed.title,
@@ -361,9 +376,9 @@ def _pdf_pages(data: bytes, name: str) -> list[str]:
 def chunk_document(data: bytes, name: str, kind: str) -> tuple[list[Chunk], int | None]:
     """Parse a document's bytes into chunks; returns (chunks, page count for PDFs)."""
     if kind == "pdf":
-        pages = _pdf_pages(data, name)
+        pages = [redact_secrets(page) for page in _pdf_pages(data, name)]
         return chunk_pages(pages, context=name), len(pages)
-    text = _decode_text(data, name)
+    text = redact_secrets(_decode_text(data, name))
     if kind == "md":
         return chunk_markdown(text, context=name), None
     return chunk_plain_text(text, context=name), None
@@ -487,13 +502,14 @@ def store_document(
         with conn:
             conn.execute("UPDATE documents SET uploaded = 1 WHERE id = ?", (existing[0],))
         return IngestResult(existing[0], existing[1], existing[2], created=False)
-    if max_chunks is not None and len(doc.chunks) > max_chunks:
+    clean_chunks = redact_chunks(doc.chunks)
+    if max_chunks is not None and len(clean_chunks) > max_chunks:
         raise QuotaError(
             doc.name,
-            f"{len(doc.chunks)} search fragments, only {max(0, max_chunks)} more allowed",
+            f"{len(clean_chunks)} search fragments, only {max(0, max_chunks)} more allowed",
         )
     check_embedding_model(conn, embedder)
-    vectors = embedder.embed_passages([c.search_text for c in doc.chunks])
+    vectors = embedder.embed_passages([c.search_text for c in clean_chunks])
     with conn:
         # The same content may have arrived while this one was embedded (a connected folder
         # syncing it, another upload): then it is that document, now uploaded as well.
@@ -504,9 +520,9 @@ def store_document(
         )
         if cur.rowcount == 1:
             document_id = inserted_id(cur)
-            _replace_chunks(conn, "document_id", document_id, doc.chunks, vectors)
+            _replace_chunks(conn, "document_id", document_id, clean_chunks, vectors)
             _record_model(conn, embedder)
-            return IngestResult(document_id, doc.name, len(doc.chunks), created=True)
+            return IngestResult(document_id, doc.name, len(clean_chunks), created=True)
         conn.execute(
             "UPDATE documents SET uploaded = 1 WHERE workspace = ? AND sha256 = ?",
             (workspace, doc.sha256),
@@ -566,8 +582,9 @@ def save_folder_document(
     Embedding takes seconds, and the same content may be stored meanwhile (an upload, a
     second process syncing the same folder): then the file is linked to that document,
     whose chunks stay as they are."""
+    clean_chunks = redact_chunks(chunks)
     check_embedding_model(conn, embedder)
-    vectors = embedder.embed_passages([c.search_text for c in chunks])
+    vectors = embedder.embed_passages([c.search_text for c in clean_chunks])
     with conn:
         fresh = True
         if document_id is None:
@@ -588,7 +605,7 @@ def save_folder_document(
         else:
             conn.execute("UPDATE documents SET pages = ? WHERE id = ?", (pages, document_id))
         if fresh:
-            _replace_chunks(conn, "document_id", document_id, chunks, vectors)
+            _replace_chunks(conn, "document_id", document_id, clean_chunks, vectors)
             _record_model(conn, embedder)
         if link is not None:
             link(conn, document_id)
@@ -612,16 +629,42 @@ def reindex_all(
     meeting_ids = [r[0] for r in conn.execute("SELECT id FROM meetings ORDER BY id")]
     plans = [_plan_meeting(conn, embedder, mid, glossary) for mid in meeting_ids]
     doc_rows = conn.execute(
-        "SELECT id, search_text FROM chunks WHERE document_id IS NOT NULL ORDER BY id"
+        "SELECT id, text, search_text FROM chunks WHERE document_id IS NOT NULL ORDER BY id"
     ).fetchall()
-    doc_vectors = embedder.embed_passages([r["search_text"] for r in doc_rows])
+    clean_doc_rows: list[tuple[int, str, str, bool]] = []
+    for r in doc_rows:
+        clean_text = redact_secrets(r["text"])
+        clean_search = redact_secrets(r["search_text"])
+        changed = clean_text != r["text"] or clean_search != r["search_text"]
+        clean_doc_rows.append((r["id"], clean_text, clean_search, changed))
+    doc_vectors = embedder.embed_passages([item[2] for item in clean_doc_rows])
     documents = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
     with conn:
         for plan in plans:
             _apply_meeting_plan(conn, plan)
+        changed_docs = [item for item in clean_doc_rows if item[3]]
+        if changed_docs:
+            conn.executemany(
+                "UPDATE chunks SET text = ?, search_text = ? WHERE id = ?",
+                [
+                    (clean_text, clean_search, cid)
+                    for cid, clean_text, clean_search, _ in changed_docs
+                ],
+            )
+            conn.executemany(
+                "DELETE FROM chunks_fts WHERE rowid = ?",
+                [(cid,) for cid, _, _, _ in changed_docs],
+            )
+            conn.executemany(
+                "INSERT INTO chunks_fts (rowid, stems) VALUES (?, ?)",
+                [(cid, fts_document(clean_search)) for cid, _, clean_search, _ in changed_docs],
+            )
         conn.executemany(
             "UPDATE chunk_vectors SET vector = ? WHERE chunk_id = ?",
-            [(_vector_blob(v), r["id"]) for r, v in zip(doc_rows, doc_vectors, strict=True)],
+            [
+                (_vector_blob(v), item[0])
+                for item, v in zip(clean_doc_rows, doc_vectors, strict=True)
+            ],
         )
         _record_model(conn, embedder)
     return len(plans), documents

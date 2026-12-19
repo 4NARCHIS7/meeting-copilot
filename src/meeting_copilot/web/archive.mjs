@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { formatDate, formatTime, getJSON, send } from "./api.mjs";
+import { IssuesPanel } from "./issues.mjs";
 import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html, useReconnects } from "./ui.mjs";
 
 export function ArchiveList({ demo }) {
@@ -23,7 +24,11 @@ export function ArchiveList({ demo }) {
   return html`
     <section class="panel">
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th>
+          </tr>
+        </thead>
         <tbody>${meetings.map((m) => html`
           <tr>
             <td><a href=${`#/archive/${m.id}`}>${m.title}</a>
@@ -62,8 +67,10 @@ export function MeetingView({ id, at, demo }) {
   function jump(seconds) {
     if (!data) return;
     const segs = data.segments;
-    const target = segs.find((s) => s.t_start <= seconds && seconds < s.t_end)
-      || segs.find((s) => s.t_start >= seconds) || segs[segs.length - 1];
+    const target =
+      segs.find((s) => s.t_start <= seconds && seconds < s.t_end) ||
+      segs.find((s) => s.t_start >= seconds) ||
+      segs[segs.length - 1];
     if (!target) return;
     setHighlight(target.id);
     refs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -106,6 +113,43 @@ export function MeetingView({ id, at, demo }) {
     });
   };
 
+  async function fetchMarkdown() {
+    const response = await fetch(`/api/meetings/${id}/export?format=md`);
+    if (!response.ok) {
+      let detail = `Ошибка экспорта (HTTP ${response.status})`;
+      try {
+        const body = await response.json();
+        if (typeof body.detail === "string") detail = body.detail;
+      } catch {
+        // non-JSON response: keep status text
+      }
+      throw new Error(detail);
+    }
+    return response.text();
+  }
+
+  const downloadMarkdown = () => run("export", async () => {
+    const md = await fetchMarkdown();
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `meeting-${id}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  const copyMarkdown = () => run("copy", async () => {
+    const md = await fetchMarkdown();
+    if (typeof navigator.clipboard?.writeText !== "function") {
+      throw new Error("Буфер обмена недоступен в этом браузере");
+    }
+    await navigator.clipboard.writeText(md);
+    setMessage("Markdown скопирован в буфер обмена.");
+  });
+
   if (error && !data) return html`<${ErrorBox} error=${error} />`;
   if (!data) return html`<${Spinner} />`;
   const m = data.meeting;
@@ -116,15 +160,31 @@ export function MeetingView({ id, at, demo }) {
         <h2>${m.title}</h2>
         <p class="muted">${formatDate(m.started_at)} · ${formatTime(m.duration_s)}
           ${m.source_name ? ` · ${m.source_name}` : ""} · ${m.stt_engine}</p>
-        ${m.editable ? html`
         <div class="actions">
-          ${demo && data.summary ? null : html`
-          <button type="button" disabled=${!!busy} onClick=${summarize}>
-            ${busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари"}</button>`}
-          <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
-            title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">Переиндексировать</button>
-          <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>Удалить</button>
-        </div>` : html`<p class="muted small">Встреча демо-архива: только для чтения, саммари подготовлено заранее.</p>`}
+          ${m.editable ? html`
+            ${demo && data.summary ? null : html`
+            <button type="button" disabled=${!!busy} onClick=${summarize}>
+              ${busy === "summary"
+                ? "Генерирую…"
+                : data.summary ? "Пересоздать саммари" : "Сделать саммари"}
+            </button>`}
+            <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
+              title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">
+              Переиндексировать
+            </button>
+            <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>
+              Удалить
+            </button>`
+            : null}
+          <button type="button" class="secondary" disabled=${!!busy} onClick=${downloadMarkdown}>
+            ${busy === "export" ? "Готовлю .md…" : "Скачать .md"}</button>
+          <button type="button" class="secondary" disabled=${!!busy} onClick=${copyMarkdown}>
+            ${busy === "copy" ? "Копирую…" : "Копировать Markdown"}</button>
+        </div>
+        ${!m.editable ? html`
+          <p class="muted small">
+            Встреча демо-архива: только для чтения, саммари подготовлено заранее.
+          </p>` : null}
         <${ErrorBox} error=${error} />
         ${message ? html`<p class="ok">${message}</p>` : null}
       </header>
@@ -142,5 +202,8 @@ export function MeetingView({ id, at, demo }) {
             : html`<p class="muted">Саммари ещё нет.</p>`}
         </aside>
       </div>
+      ${!demo && m.editable
+        ? html`<${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} />`
+        : null}
     </div>`;
 }

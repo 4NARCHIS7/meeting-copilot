@@ -1,0 +1,30 @@
+{
+  "files": {
+    "includes": [
+      "src/meeting_copilot/web/*.mjs",
+      "tests/js/*.mjs",
+      "!!src/meeting_copilot/web/vendor"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true
+    }
+  },
+  "assist": {
+    "enabled": false
+  }
+}

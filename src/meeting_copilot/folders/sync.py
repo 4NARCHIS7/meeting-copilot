@@ -32,7 +32,7 @@ from pathlib import Path
 
 from meeting_copilot.extract import ExtractError, kind_of, ocr
 from meeting_copilot.extract.worker import Extractor
-from meeting_copilot.folders import Folder, get_folder
+from meeting_copilot.folders import Folder, FolderErrorCode, FolderReasonCode, get_folder
 from meeting_copilot.folders.scan import Scan, Seen, open_beneath, open_root, scan_folder
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.reader import OcrCache, ReadResult, hash_fd, read_file
@@ -64,6 +64,7 @@ class SyncReport:
     folder_id: int
     path: str
     error: str | None = None  # the folder could not be read at all; nothing was changed
+    error_code: str | None = None
     files: int = 0  # supported files the walk found
     unchanged: int = 0
     added: int = 0  # new content parsed and embedded
@@ -136,18 +137,20 @@ def _upsert(
     sha256: str | None = None,
     document_id: int | None = None,
     reason: str | None = None,
+    reason_code: str | None = None,
     ocr_pending: int = 0,
     size: int | None = None,
     attempts: int = 0,
 ) -> None:
     conn.execute(
         "INSERT INTO folder_files (folder_id, rel_path, kind, size_bytes, mtime_ns, sha256,"
-        " document_id, status, reason, ocr_pending, attempts)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " document_id, status, reason, reason_code, ocr_pending, attempts)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (folder_id, rel_path) DO UPDATE SET kind = excluded.kind,"
         " size_bytes = excluded.size_bytes, mtime_ns = excluded.mtime_ns,"
         " sha256 = excluded.sha256, document_id = excluded.document_id,"
         " status = excluded.status, reason = excluded.reason,"
+        " reason_code = excluded.reason_code,"
         " ocr_pending = excluded.ocr_pending, attempts = excluded.attempts,"
         " updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
         (
@@ -160,6 +163,7 @@ def _upsert(
             document_id,
             status,
             reason,
+            reason_code,
             ocr_pending,
             attempts,
         ),
@@ -178,16 +182,35 @@ def _attempt(exc: ExtractError, before: int) -> tuple[int, str]:
 
 
 def _status_of(
-    result: ReadResult, document_id: int | None, recognizing: bool
-) -> tuple[str, str | None]:
+    result: ReadResult,
+    document_id: int | None,
+    recognizing: bool,
+    *,
+    ocr_enabled: bool = True,
+) -> tuple[str, str | None, str | None]:
     notes = list(result.notes)
     if result.ocr_pending:
-        notes.append(NO_OCR_REASON if not recognizing else "waiting for text recognition")
-        return "ocr", "; ".join(notes)
+        if recognizing:
+            notes.append("waiting for text recognition")
+            code = FolderReasonCode.OCR_PENDING.value
+        elif ocr_enabled:
+            notes.append(NO_OCR_REASON)
+            code = FolderReasonCode.NO_OCR.value
+        else:
+            notes.append(OCR_OFF_REASON)
+            code = FolderReasonCode.OCR_DISABLED.value
+        return "ocr", "; ".join(notes), code
     if document_id is None:
         notes.insert(0, "no text found")
-        return "skipped", "; ".join(notes)
-    return "indexed", "; ".join(notes) or None
+        return "skipped", "; ".join(notes), FolderReasonCode.NO_TEXT.value
+    if notes:
+        code = (
+            FolderReasonCode.OCR_PAGE_LIMIT.value
+            if any(note.startswith("recognising the first ") for note in notes)
+            else FolderReasonCode.HIDDEN_CONTENT.value
+        )
+        return "indexed", "; ".join(notes), code
+    return "indexed", None, None
 
 
 class _Pass:
@@ -245,6 +268,7 @@ class _Pass:
                     seen,
                     status="skipped",
                     reason=f"larger than {limits.max_bytes // 2**20} MB",
+                    reason_code=FolderReasonCode.TOO_LARGE.value,
                 )
             r.skipped += 1
             return
@@ -297,6 +321,7 @@ class _Pass:
                     # Same content read again (a retry): what was searchable stays so.
                     document_id=same["document_id"] if same is not None else None,
                     reason=reason,
+                    reason_code=exc.code,
                     attempts=attempts,
                 )
             r.skipped += status == "skipped"
@@ -317,14 +342,16 @@ class _Pass:
             "SELECT id FROM documents WHERE workspace = ? AND sha256 = ?", (SHARED, sha256)
         ).fetchone()
         twin = self.conn.execute(
-            "SELECT status, reason, ocr_pending, document_id FROM folder_files"
+            "SELECT status, reason, reason_code, ocr_pending, document_id FROM folder_files"
             " WHERE sha256 = ? AND status IN ('indexed', 'ocr')"
             " ORDER BY status = 'indexed' DESC LIMIT 1",
             (sha256,),
         ).fetchone()
         if doc is None and twin is None:
             return False
-        status, reason, pending = ("indexed", None, 0) if twin is None else tuple(twin)[:3]
+        status, reason, reason_code, pending = (
+            ("indexed", None, None, 0) if twin is None else tuple(twin)[:4]
+        )
         with self.conn:
             _upsert(
                 self.conn,
@@ -334,6 +361,7 @@ class _Pass:
                 sha256=sha256,
                 document_id=doc[0] if doc else None,
                 reason=reason,
+                reason_code=reason_code,
                 ocr_pending=pending,
             )
         return True
@@ -346,7 +374,9 @@ class _Pass:
 
         def link(conn: sqlite3.Connection, doc_id: int | None) -> None:
             nonlocal outcome
-            status, reason = _status_of(result, doc_id, recognizing)
+            status, reason, reason_code = _status_of(
+                result, doc_id, recognizing, ocr_enabled=self.options.ocr
+            )
             outcome = status
             _upsert(
                 conn,
@@ -356,14 +386,24 @@ class _Pass:
                 sha256=sha256,
                 document_id=doc_id,
                 reason=reason,
+                reason_code=reason_code,
                 ocr_pending=result.ocr_pending,
             )
             # Copies of the same content waiting for this document get it as well.
             conn.execute(
                 "UPDATE folder_files SET document_id = ?, status = ?, reason = ?,"
-                " ocr_pending = ? WHERE sha256 = ? AND status = 'ocr'"
+                " reason_code = ?, ocr_pending = ? WHERE sha256 = ? AND status = 'ocr'"
                 " AND NOT (folder_id = ? AND rel_path = ?)",
-                (doc_id, status, reason, result.ocr_pending, sha256, folder_id, seen.rel_path),
+                (
+                    doc_id,
+                    status,
+                    reason,
+                    reason_code,
+                    result.ocr_pending,
+                    sha256,
+                    folder_id,
+                    seen.rel_path,
+                ),
             )
 
         if result.chunks:
@@ -413,6 +453,7 @@ class _Pass:
                     seen,
                     status="skipped",
                     reason="symbolic link: not followed",
+                    reason_code=FolderReasonCode.SYMLINK.value,
                 )
 
     def rename_documents(self) -> None:
@@ -451,10 +492,16 @@ class _Pass:
             return
         if not self.recognizer():
             reason = NO_OCR_REASON if self.options.ocr else OCR_OFF_REASON
+            reason_code = (
+                FolderReasonCode.NO_OCR.value
+                if self.options.ocr
+                else FolderReasonCode.OCR_DISABLED.value
+            )
             with self.conn:
                 self.conn.execute(
-                    "UPDATE folder_files SET reason = ? WHERE folder_id = ? AND status = 'ocr'",
-                    (reason, self.folder.id),
+                    "UPDATE folder_files SET reason = ?, reason_code = ?"
+                    " WHERE folder_id = ? AND status = 'ocr'",
+                    (reason, reason_code, self.folder.id),
                 )
             r.ocr_waiting = len(rows)
             return
@@ -512,9 +559,9 @@ class _Pass:
         if attempts < MAX_ATTEMPTS:
             with self.conn:
                 self.conn.execute(
-                    "UPDATE folder_files SET reason = ?, attempts = ?"
+                    "UPDATE folder_files SET reason = ?, reason_code = ?, attempts = ?"
                     " WHERE folder_id = ? AND rel_path = ?",
-                    (reason, attempts, self.folder.id, seen.rel_path),
+                    (reason, exc.code, attempts, self.folder.id, seen.rel_path),
                 )
             r.ocr_waiting += 1
             return
@@ -529,6 +576,7 @@ class _Pass:
                 sha256=row["sha256"],
                 document_id=current["document_id"],
                 reason=reason,
+                reason_code=FolderReasonCode.OCR_FAILED.value,
                 attempts=attempts,
             )
         r.failed += 1
@@ -561,9 +609,17 @@ def sync_folder(
     try:
         root_fd = open_root(folder.path)
     except OSError as exc:
-        report = SyncReport(folder.id, folder.path, error=f"folder unavailable ({exc.strerror})")
+        report = SyncReport(
+            folder.id,
+            folder.path,
+            error=f"folder unavailable ({exc.strerror})",
+            error_code=FolderErrorCode.FOLDER_UNAVAILABLE.value,
+        )
         with conn:
-            conn.execute("UPDATE folders SET error = ? WHERE id = ?", (report.error, folder.id))
+            conn.execute(
+                "UPDATE folders SET error = ?, error_code = ? WHERE id = ?",
+                (report.error, report.error_code, folder.id),
+            )
         return report
     run = _Pass(conn, embedder, extractor, folder, options, root_fd, stop)
     r = run.report
@@ -600,11 +656,12 @@ def sync_folder(
             if scan.complete
             else (f"more than {options.max_files} files: not all were read, nothing was removed")
         )
+        error_code = None if scan.complete else FolderErrorCode.FILE_LIMIT_REACHED.value
         with conn:
             conn.execute(
                 "UPDATE folders SET synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),"
-                " sync_ms = ?, error = ? WHERE id = ?",
-                (round(r.seconds * 1000), error, folder.id),
+                " sync_ms = ?, error = ?, error_code = ? WHERE id = ?",
+                (round(r.seconds * 1000), error, error_code, folder.id),
             )
         r.error = None
     log.info("folder #%s %s: %s", folder.id, folder.path, r.summary())

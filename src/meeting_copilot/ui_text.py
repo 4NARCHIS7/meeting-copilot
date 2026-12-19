@@ -42,6 +42,23 @@ UNREADABLE = {
 }
 UNREADABLE_OTHER = "файл не удалось прочитать"
 
+FOLDER_REASONS = {
+    **UNREADABLE,
+    "symlink": "символическая ссылка не индексируется",
+    "ocr_disabled": "распознавание сканов отключено (MC_FOLDERS_OCR=false)",
+    "ocr_pending": "ожидает распознавания текста со скана",
+    "ocr_page_limit": "распознана только часть страниц по лимиту MC_FOLDERS_OCR_MAX_PAGES",
+    "hidden_content": "проиндексирован, но скрытые слайды, листы или фрагменты пропущены",
+    "ocr_failed": "не удалось распознать текст на скане",
+}
+
+FOLDER_ERRORS = {
+    "folder_unavailable": "папка недоступна для чтения",
+    "file_limit_reached": (
+        "достигнут лимит числа файлов; часть файлов пропущена, удаления не выполнялись"
+    ),
+}
+
 
 class UserError(Exception):
     """An error whose message is already worded for the user, in Russian."""

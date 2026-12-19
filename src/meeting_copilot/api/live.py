@@ -5,21 +5,24 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from meeting_copilot.api.context import LIVE_PER_IP, AppContext, sse
 from meeting_copilot.demo import cache
+from meeting_copilot.kb.chunking import transcript_line
+from meeting_copilot.kb.redact import redact_secrets, redact_value
 from meeting_copilot.live import (
     LiveError,
     LiveSession,
     RollingSummarizer,
     Summarizer,
     start_replay,
+    summary_payload,
 )
 from meeting_copilot.workspace import SHARED
 
@@ -141,6 +144,36 @@ def routes(ctx: AppContext) -> APIRouter:
         session = own_session(request, session_id)
         session.stop()
         return {"session": session.info()}
+
+    @router.get("/api/live/{session_id}/context")
+    def live_context(
+        session_id: str,
+        request: Request,
+        max_segments: Annotated[int, Query(ge=1, le=500)] = 50,
+    ) -> dict[str, Any]:
+        session = own_session(request, session_id)
+        snap = session.snapshot()
+        if snap is None:
+            segments: list[dict[str, Any]] = []
+            summary = summary_payload(session.summary) if session.summary else None
+            notices: list[dict[str, Any]] = []
+        else:
+            _, screen = snap
+            segments = list(screen["segments"])[-max_segments:]
+            summary = screen["summary"]
+            notices = list(screen["notices"])
+        window = session.context_window()
+        context_window_text = redact_secrets("\n".join(transcript_line(s) for s in window))
+        payload: dict[str, Any] = {
+            "active": session.state == "live",
+            "mode": "proxy",
+            "session": session.info(),
+            "segments": segments,
+            "summary": summary,
+            "notices": notices,
+            "context_window_text": context_window_text,
+        }
+        return redact_value(payload)
 
     @router.get("/api/live/{session_id}/events")
     def live_events(

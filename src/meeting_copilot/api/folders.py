@@ -32,6 +32,7 @@ def routes(ctx: AppContext, runner: FolderWatcher) -> APIRouter:
             "synced_at": folder.synced_at,
             "sync_ms": folder.sync_ms,
             "error": folder.error or last.get("error"),
+            "error_code": folder.error_code or last.get("error_code"),
             "stats": folder_stats(conn, folder.id),
             "syncing": bool(state.get("syncing")),
             "queued": bool(state.get("queued")),

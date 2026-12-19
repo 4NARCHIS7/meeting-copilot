@@ -10,12 +10,14 @@ The web part (backend + database + UI) also runs as a public demo on an ordinary
 without a GPU: **[217-30-10-236.sslip.io](https://217-30-10-236.sslip.io/)** (a fictional
 archive; no sign-up).
 
-> Status: **stage 6 of 6** — speech-to-text and the STT benchmark (1), knowledge base with
-> hybrid search (2), grounded answers with verified citations (3), web UI with Live replay,
-> summaries and action items (4), the public demo: sandboxes, hard budget, Docker + Caddy
-> (5), live capture of a call on the Mac: a ScreenCaptureKit agent, live transcription with
-> speech detection and echo suppression (6). Since then: connected folders with Office
-> files and scans.
+> Status: **v0.5.0** — speech-to-text and the STT benchmark (1), knowledge base with
+> hybrid search and retrieval debugger (2), grounded answers with verified citations and Q&A
+> history/Quick Actions (3), web UI with Live replay, summaries, Obsidian `.md` export and action
+> items (4), the public demo: sandboxes, hard budget, Docker + Caddy (5), live capture of a call
+> on the Mac: ScreenCaptureKit agent, live transcription with speech detection and echo
+> suppression (6), connected folders with Office files, Vision OCR and structured `reason_code`,
+> editable IT glossary with hot-reload, deterministic secret redaction, thin-proxy local read-only
+> MCP server (`mc mcp`), and post-call HITL GitHub Issues agent.
 
 **Try it in two minutes**, on any OS, with no models and no keys: deterministic stand-ins
 replace speech-to-text, embeddings and the language model.
@@ -70,13 +72,22 @@ uv run mc serve          # then open http://127.0.0.1:8765
   recorded by the Mac agent (it opens here by itself) or a replay of a stored meeting
   ([docs/live-protocol.md](docs/live-protocol.md)).
 - **Архив встреч** — every meeting with its transcript, summary, decisions and action
-  items. Each item links to its timestamp, and summaries are generated on demand.
+  items. Each item links to its timestamp, summaries are generated on demand, meetings export
+  to Obsidian-ready Markdown («Скачать .md» / «Копировать Markdown» via
+  `GET /api/meetings/{id}/export?format=md`), and local editable meetings include the HITL
+  «Задачи в GitHub Issues» review panel.
 - **База знаний** — upload documents (.md / .txt / .pdf; locally also .docx / .pptx /
-  .xlsx and scans) or meeting audio, and ask the base. Connected folders show their state
-  and what could not be read. Every answer shows citation cards that open the meeting at
-  the right second or the document.
+  .xlsx and scans) or meeting audio, inspect retrieval scores in the «Что найдёт поиск?»
+  debugger (`POST /api/search`), edit the IT glossary («Глоссарий ИТ-терминов», local mode),
+  and ask the base. Q&A keeps in-session history, copies formatted answers with citations, and
+  provides configurable 1-click Quick Actions including manually triggered **«Сверить с
+  прошлыми решениями»** (no background LLM polling). Connected folders show their state and
+  Russian explanations for structured `reason_code` / `error_code` values. Every answer shows
+  citation cards that open the meeting at the right second or the document.
 
-Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered:
+Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered,
+linted with [Biome](biome.json) and unit-tested with `node --test`
+([tests/js/web.test.mjs](tests/js/web.test.mjs)):
 [docs/decisions/0004-web-ui.md](docs/decisions/0004-web-ui.md).
 
 Language: the web UI and the Mac agent speak Russian; code, logs, the `mc` command line and
@@ -142,8 +153,110 @@ uv run mc folders remove 1               # disconnect: the index forgets, the fi
   environments, app bundles, symbolic links (never followed), other disks mounted inside.
   Hidden runs, slides and sheets inside documents are not indexed either.
 - Not read, with the reason shown: old .doc/.ppt/.xls, password-protected files, files over
-  `MC_FOLDERS_MAX_FILE_MB`, damaged files.
+  `MC_FOLDERS_MAX_FILE_MB`, damaged files (stored as structured `reason_code` / `error_code`
+  in SQLite and translated to Russian in the web UI).
 - Settings: `MC_FOLDERS_*` in [.env.example](.env.example).
+
+## MCP Server (`mc mcp`)
+
+`uv run mc mcp` exposes a read-only stdio JSON-RPC 2.0 MCP server (local mode only; disabled
+when `MC_MODE=demo`). When `mc serve` is running (`127.0.0.1:8765`), requests proxy to it
+(`X-MC-Client: mcp`) to reuse the warm `e5-small` hybrid index and active call state without
+loading a second ~650 MB embedding model; when the server is stopped, queries fall back to
+read-only SQLite (`?mode=ro`, `PRAGMA query_only = ON`) + FTS5 (`< 60 MB` RSS, `< 100 ms`
+latency). All returned fields are scrubbed for secrets.
+
+Tools (all annotated `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`,
+`openWorldHint: false`):
+- `meetings_list` — list meetings (`limit`, `offset`, `has_summary`)
+- `meeting_get` — fetch meeting metadata, summary, and segments (`meeting_id`, `include_segments`, `max_segments`)
+- `meetings_search` — search across meeting transcripts (`query`, `k`)
+- `kb_search` — search across meetings and/or documents (`query`, `k`, `kind`)
+- `action_items_list` — list extracted action items and linked issue status (`meeting_id`, `status`, `limit`)
+- `live_context_get` — snapshot of recent segments, rolling summary, and context window of a live call (`session_id`, `max_segments`)
+
+**Claude Code** (`.mcp.json` or CLI):
+
+```bash
+claude mcp add meeting-copilot -- uv --directory /path/to/meeting-copilot run mc mcp
+```
+
+**Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "meeting-copilot": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/meeting-copilot", "run", "mc", "mcp"]
+    }
+  }
+}
+```
+
+**Cursor** (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "meeting-copilot": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/meeting-copilot", "run", "mc", "mcp"]
+    }
+  }
+}
+```
+
+Design and trade-offs: [docs/decisions/0010-mcp-server-and-hitl-github-agent.md](docs/decisions/0010-mcp-server-and-hitl-github-agent.md).
+
+## Retrieval Debugger, Secret Redaction & IT Glossary
+
+- **Retrieval Debugger (`POST /api/search`)**: returns `best_vector_score`,
+  `lexical_coverage`, `identifier_match`, and per-hit `fts_rank`, `vector_score`,
+  `identifier_match`, and RRF `score` across `hybrid` / `fts` / `vector` modes and
+  `all` / `meeting` / `document` scopes.
+- **Deterministic Secret Redaction (`kb/redact.py`)**: linear-time patterns replace PEM
+  private keys, `Bearer` tokens, `sk-*` keys, `ghp_*` / `github_pat_*` GitHub tokens, and
+  `AKIA*` AWS keys with `[REDACTED]` **before** chunking, embedding, SQLite persistence,
+  live context exposure, or MCP output. Run `uv run mc reindex` to scrub legacy chunks in
+  an existing database.
+- **Editable IT Glossary (`mc glossary` & `/api/glossary`)**: terms live in SQLite
+  (`glossary_terms`, migration `0009`) with live Web UI hot-reload into active calls.
+  `Glossary.apply()` uses explicit word-boundary variants and safe suffix rules only for
+  single-word terms `>= 6` characters (no `snowballstemmer`, preventing false matches on
+  short Russian words like «под» vs `Pod`).
+
+```bash
+uv run mc glossary list
+uv run mc glossary add Kubernetes --variants "кубер,кубернетес"
+uv run mc glossary apply "посмотрели кубер и под нагрузкой"
+uv run mc glossary import-toml bench/glossary.toml
+uv run mc glossary delete 1
+```
+
+Design and trade-offs: [docs/decisions/0011-glossary-and-secret-redaction.md](docs/decisions/0011-glossary-and-secret-redaction.md).
+
+## Post-Call HITL Agent (GitHub Issues)
+
+Converts verified meeting `action_items` into **GitHub Issues** (GitHub Issues only;
+completely disabled in `MC_MODE=demo`). Every action item is keyed deterministically
+(`task_key`), its quote is re-verified against transcript segments (`_locate`), secrets are
+redacted, and drafts require explicit human review and confirmation before calling the
+GitHub API. Created issues record `issue_number` / `issue_url` in SQLite for strict
+idempotency (`already_created`) and can be rolled back (comment + close as `not_planned`).
+
+Configure `MC_GITHUB_TOKEN` (stored as `SecretStr`, never logged), `MC_GITHUB_REPO`
+(`owner/repo`), and optionally `MC_GITHUB_DEFAULT_LABELS` in `.env`:
+
+```bash
+uv run mc issues draft 1                         # generate non-clobbering drafts for meeting #1
+uv run mc issues list --meeting 1                # inspect drafts and issue statuses
+uv run mc issues edit 1 --title "..." --labels bug,ops
+uv run mc issues confirm 1                       # interactive [y/N] confirmation (--yes to skip)
+uv run mc issues rollback 1 --reason "duplicate" # comment + close on GitHub, mark rolled_back
+```
+
+Design: [docs/decisions/0010-mcp-server-and-hitl-github-agent.md](docs/decisions/0010-mcp-server-and-hitl-github-agent.md).
 
 ## Public demo
 
@@ -178,7 +291,8 @@ uv sync --extra gigaam --extra mlx   # Python 3.12 venv + dependencies + GigaAM 
                              # mlx adds Whisper and Nemotron on Apple Silicon (elsewhere it
                              # installs nothing, which is expected)
 uv run pytest                # offline tests, network is blocked; any OS
-uv run ruff check . && uv run mypy && uv run pytest --cov   # what CI checks
+uv run ruff check src tests && uv run mypy && uv run pytest --cov   # Python CI checks
+biome ci . && node --test tests/js/*.test.mjs                       # JS CI checks
 uv run mc transcribe call.m4a --split-stereo   # left = me, right = them; also indexed
 uv run mc ingest docs/ notes.md deck.pptx      # documents into the knowledge base
 uv run mc folders add ~/Documents/Проект       # a folder kept in step (see above)
@@ -201,7 +315,8 @@ To compare models on price and quality, run the same eval with each one, e.g.
 latency and cost. Every Claude model has a built-in price; for others set
 `MC_LLM_PRICE_INPUT_PER_MTOK` and `MC_LLM_PRICE_OUTPUT_PER_MTOK`.
 Every command and its options: `uv run mc --help`, `uv run mc <command> --help`
-(also `import-transcript`, `bench`, `bench-tts`, `db-init`, `live-feed`).
+(also `mcp`, `glossary`, `issues`, `import-transcript`, `bench`, `bench-tts`, `db-init`,
+`live-feed`).
 
 Configuration is read from `MC_*` environment variables or `.env` (see `.env.example`).
 Unknown `MC_*` names are rejected, so a typo cannot silently fall back to a default.
@@ -248,7 +363,7 @@ src/meeting_copilot/
   migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
                    0004 meeting summaries; 0005 workspaces, budget reservations, demo cache;
                    0006 ids never reused; 0007 connected folders, folder files, OCR cache;
-                   0008 retry count for folder files
+                   0008 retry count for folder files; 0009 glossary, reason_code, issues
   workspace.py     who sees and changes what: the shared archive and visitor sandboxes
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface
@@ -264,8 +379,9 @@ src/meeting_copilot/
     chunking.py      meetings by time windows, md by headings, txt by paragraphs, pdf by page
     embeddings.py    multilingual-e5-small on ONNX Runtime (CPU), fake embedder for tests
     store.py         ingest_document, import_transcript, reindex_meeting, reindex_all
-    search.py        full-text + vector search, RRF fusion, citations
+    search.py        full-text + vector search, RRF fusion, citations, kind filter
     reader.py        file -> parts -> chunks, OCR through its cache
+    redact.py        pure-stdlib linear-time secret scrubber ([REDACTED])
     eval.py          recall@k / MRR / latency on bench/kb
   extract/         untrusted files to text: Office parsers with zip/XML limits, PDF
                    scanned-page detection, Vision OCR, the restricted worker process
@@ -285,9 +401,11 @@ src/meeting_copilot/
     summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag;
                    Office / scan generators and the folder indexing benchmark
-  api/             FastAPI, one module per part: meetings (summaries, audio jobs),
-                   documents, folders, ask (SSE), live sessions (SSE), the Mac agent's
-                   WebSocket; app.py: loopback/Origin/CSRF guard and security headers
+  api/             FastAPI, one module per part: meetings (summaries, export, audio jobs),
+                   documents, folders, search, glossary, issues, ask (SSE), live sessions
+                   (SSE + /context), Mac agent WebSocket; app.py: loopback/Origin/CSRF guard
+  mcp/             thin-proxy local read-only MCP server over stdio JSON-RPC 2.0
+  agents/          action_items (task_key, shared queries) & HITL GitHub Issues agent
   live.py          live sessions: event log, replay, rolling summary
   capture/         live calls from the Mac agent: Silero VAD, phrase cutting, live speech-to-text
                    with drafts and echo suppression, the WebSocket protocol, `mc live-feed`
@@ -295,9 +413,10 @@ src/meeting_copilot/
   ui_text.py       Russian text for errors that reach the web UI or the Mac agent
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
-  web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries)
+  web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries;
+                   issues.mjs = HITL GitHub Issues panel)
   cli/             `mc` command, one module per group: kb, bench, answers, folders,
-                   serve, live
+                   glossary, issues, mcp, serve, live
 bench/
   texts/           reference texts to read aloud
   glossary.toml    project terms and their known misspellings
@@ -306,7 +425,8 @@ bench/
   kb/demo_questions.toml  the demo's example questions, answered once by `mc seed-demo`
 agent/             the Mac capture agent (Swift, ScreenCaptureKit): the menu bar app and
                    `mc-agent`, one shared call; `swift test`
-tests/             pytest; real-model tests are marked `mlx` / `models`, skipped by default
+tests/             pytest + node --test (tests/js/web.test.mjs); real-model tests skipped by default
+biome.json         Biome lint & format rules for src/meeting_copilot/web/*.mjs and tests/js/*.mjs
 docs/decisions/    architecture decision records (why we chose what we chose)
 docs/deploy.md     server requirements and deployment steps of the public demo
 docs/live-protocol.md  Live events (SSE) and the Mac agent's WebSocket

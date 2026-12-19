@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import sqlite3
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import closing, contextmanager
@@ -19,7 +20,7 @@ from meeting_copilot.db import connect
 from meeting_copilot.demo.limits import StreamLimiter, give_back_quota, take_quota
 from meeting_copilot.folders.sync import extractor_from
 from meeting_copilot.folders.watch import FolderWatcher
-from meeting_copilot.glossary import Glossary
+from meeting_copilot.glossary import Glossary, Term
 from meeting_copilot.jobs import JobQueue
 from meeting_copilot.kb.embeddings import Embedder, create_embedder
 from meeting_copilot.kb.search import VectorIndex
@@ -145,6 +146,54 @@ class Models:
             return self._vad
 
 
+class GlossaryCache:
+    """Thread-safe cache for the effective glossary (DB ``glossary_terms`` or TOML fallback)."""
+
+    def __init__(self, db_path: Path, toml_path: Path | None) -> None:
+        self._db_path = db_path
+        self._toml_path = toml_path
+        self._lock = threading.Lock()
+        self._cached: Glossary | None = None
+
+    def get(self) -> Glossary:
+        cached = self._cached
+        if cached is not None:
+            return cached
+        with self._lock:
+            if self._cached is not None:
+                return self._cached
+            loaded = self._load()
+            self._cached = loaded
+            return loaded
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cached = None
+
+    def _load(self) -> Glossary:
+        if self._db_path.exists():
+            with closing(connect(self._db_path, check_same_thread=False)) as conn:
+                try:
+                    rows = conn.execute(
+                        "SELECT canonical, variants FROM glossary_terms ORDER BY id"
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+                if rows:
+                    terms = [
+                        Term(str(r["canonical"]), tuple(str(v) for v in json.loads(r["variants"])))
+                        for r in rows
+                    ]
+                    return Glossary(terms)
+                seeded = conn.execute(
+                    "SELECT value FROM kb_meta WHERE key = 'glossary_seeded'"
+                ).fetchone()
+                if seeded and seeded[0] == "1":
+                    return Glossary.empty()
+        path = self._toml_path
+        return Glossary.load(path) if path and Path(path).exists() else Glossary.empty()
+
+
 class AppContext:
     def __init__(
         self,
@@ -168,14 +217,17 @@ class AppContext:
         # upload never waits behind a folder pass; the demo keeps md/txt/pdf in-process.
         self.upload_extractor = None if demo else extractor_from(settings)
         self.upload_suffixes = SUPPORTED_SUFFIXES if demo else EXTENDED_SUFFIXES
+        self.glossary_cache = GlossaryCache(settings.db_path, settings.glossary_path)
 
     def db(self):
         # Used by one request at a time; streaming responses may resume on another thread.
         return closing(connect(self.settings.db_path, check_same_thread=False))
 
     def glossary(self) -> Glossary:
-        path = self.settings.glossary_path
-        return Glossary.load(path) if path and Path(path).exists() else Glossary.empty()
+        return self.glossary_cache.get()
+
+    def invalidate_glossary(self) -> None:
+        self.glossary_cache.invalidate()
 
     @staticmethod
     def scope_of(request: Request) -> Scope:

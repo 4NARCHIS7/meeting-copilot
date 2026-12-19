@@ -16,8 +16,8 @@ const TABS = [
   ["kb", "База знаний"],
 ];
 
-function parseRoute(hash) {
-  const [path, query = ""] = hash.replace(/^#\/?/, "").split("?");
+export function parseRoute(hash) {
+  const [path, query = ""] = String(hash || "").replace(/^#\/?/, "").split("?");
   const parts = path.split("/").filter(Boolean);
   const params = new URLSearchParams(query);
   return { tab: parts[0] || "live", parts, params };
@@ -119,18 +119,20 @@ function DemoBanner({ demo }) {
   return html`
     <div class="banner" role="note">
       <p><b>Публичное демо.</b> Встречи и документы архива вымышленные.${" "}
-        <b>Не загружайте приватные файлы: данные песочницы удаляются через ${hours} ${hoursWord(hours)}.</b>${" "}
+        <b>Не загружайте приватные файлы: данные песочницы удаляются через ${hours}${" "}
+          ${hoursWord(hours)}.</b>${" "}
         Ваши загрузки видите только вы.</p>
-      <p class="small">Вопросов к модели на сегодня: осталось ${demo.questions_left} из ${demo.questions_per_day}.
+      <p class="small">Вопросов к модели на сегодня: осталось ${demo.questions_left} из${" "}
+        ${demo.questions_per_day}.
         Примеры вопросов и проигрывание встреч архива бесплатны и без лимита.</p>
       ${demo.budget_exhausted ? html`
-        <p class="small warn-text">Дневной бюджет на модель исчерпан: сейчас работают примеры вопросов,
-          поиск по источникам и проигрывание встреч.</p>` : null}
+        <p class="small warn-text">Дневной бюджет на модель исчерпан: сейчас работают примеры
+          вопросов, поиск по источникам и проигрывание встреч.</p>` : null}
     </div>`;
 }
 
 // A positive whole number from the address, or null: "#/archive/abc" is not a meeting.
-function idFrom(part) {
+export function idFrom(part) {
   return /^[1-9]\d*$/.test(part || "") ? Number(part) : null;
 }
 
@@ -178,6 +180,10 @@ function App() {
     <main><${Page} route=${route} config=${config} /></main>`;
 }
 
-const root = document.getElementById("app");
-root.textContent = ""; // drop the "Загрузка…" placeholder: render() would keep it
-render(html`<${App} />`, root);
+if (typeof document !== "undefined") {
+  const root = document.getElementById("app");
+  if (root) {
+    root.textContent = ""; // drop the "Загрузка…" placeholder: render() would keep it
+    render(html`<${App} />`, root);
+  }
+}

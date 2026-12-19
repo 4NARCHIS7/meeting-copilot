@@ -3,6 +3,40 @@
 Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
+## 0.5.0 - 2026-12-19
+
+### Added
+- Thin-proxy local read-only MCP server (`mc mcp`) over stdio JSON-RPC 2.0 for Claude Code,
+  Claude Desktop, and Cursor (`meetings_list`, `meeting_get`, `meetings_search`, `kb_search`,
+  `action_items_list`, `live_context_get`), proxying to `mc serve` (`X-MC-Client: mcp`) when
+  running and falling back to read-only SQLite + FTS5 (`< 60 MB` RSS, `< 100 ms` latency),
+  plus `GET /api/live/{session_id}/context` (ADR 0010).
+- Retrieval debugger (`POST /api/search` over `search_detailed()` with `kind` filter and
+  `identifier_match`) and «Что найдёт поиск?» panel in the Web UI.
+- Deterministic linear-time secret redaction (`kb/redact.py`: PEM keys, `Bearer`, `sk-*`,
+  `ghp_*`/`github_pat_*`, `AKIA*` -> `[REDACTED]`) applied pre-chunking, pre-embedding,
+  on reindex, on live context windows, and on all MCP outputs (ADR 0011).
+- SQLite migration `0009` (`glossary_terms`, `folder_files.reason_code`, `folders.error_code`,
+  `action_item_issues`): editable IT glossary (`/api/glossary`, `mc glossary`, Web UI editor
+  with live hot-reload into active calls) and structured folder `reason_code` / `error_code`
+  translated to Russian in `web/kb.mjs` (`AUDIT.md` Q9, ADR 0011).
+- Obsidian Markdown export (`GET /api/meetings/{id}/export?format=md`, «Скачать .md» /
+  «Копировать Markdown» in `web/archive.mjs`).
+- In-session Q&A history, «Копировать» button, and configurable 1-click Quick Actions in
+  `web/ask.mjs`, including manually triggered «Сверить с прошлыми решениями».
+- Post-call HITL GitHub Issues agent (`agents/github_issues.py`, `/api/issues*`, `mc issues`,
+  `web/issues.mjs`): quote-verified non-clobbering drafts, preview/edit, explicit confirmation
+  gate, SQLite idempotency (`task_key`), and two-step rollback; completely disabled in
+  `MC_MODE=demo` (ADR 0010).
+- Frontend quality tooling: `biome.json`, `node --test` unit tests (`tests/js/web.test.mjs`),
+  and CI steps in `.github/workflows/ci.yml` (`AUDIT.md` Q14, T1).
+
+### Changed
+- `Glossary.apply()` no longer uses `snowballstemmer`; it matches explicit word-boundary
+  variants and applies safe case-suffix rules only for single-word terms `>= 6` characters,
+  preventing false positives on short Russian words such as «под» vs `Pod` (ADR 0011).
+- `cli/__init__.py` lazy-imports heavy modules and fast-paths `mc mcp` to keep RSS under 60 MB.
+
 ## 0.4.0 - 2026-12-17
 
 ### Added
