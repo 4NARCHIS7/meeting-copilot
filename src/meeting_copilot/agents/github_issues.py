@@ -355,6 +355,43 @@ def _github_error_detail(response: httpx.Response, token: str) -> str:
     return _sanitize_error(detail, token)
 
 
+# Every issue body ends with this hidden line. A retry finds an issue that GitHub made although
+# the answer never came back (a timeout, the server stopping), instead of making a second one.
+MARKER = "<!-- meeting-copilot task {task_key} -->"
+# A draft left "creating" longer than this lost its request (the HTTP timeout is 15 s): it can
+# be confirmed again, and the retry looks for the issue first.
+STALE_CLAIM_S = 120
+LOOKUP_PAGES = 5  # issues updated since the draft was made, 100 a page, newest first
+
+
+def _find_by_marker(
+    http: httpx.Client, base: str, repo: str, token: str, marker: str, since: str
+) -> tuple[int, str] | None:
+    """The issue of ``repo`` whose body holds ``marker``, among those updated since ``since``."""
+    for page in range(1, LOOKUP_PAGES + 1):
+        resp = http.get(
+            f"{base}/repos/{repo}/issues",
+            headers=_github_headers(token),
+            params={
+                "state": "all",
+                "since": since,
+                "sort": "created",
+                "direction": "desc",
+                "per_page": 100,
+                "page": page,
+            },
+        )
+        if resp.status_code != 200:
+            raise GitHubIssueError(_github_error_detail(resp, token), status_code=502)
+        items = resp.json()
+        for item in items:
+            if "pull_request" not in item and marker in (item.get("body") or ""):
+                return int(item["number"]), str(item["html_url"])
+        if len(items) < 100:
+            return None
+    return None
+
+
 @contextmanager
 def _client_ctx(client: httpx.Client | None) -> Iterator[httpx.Client]:
     if client is not None:
@@ -383,7 +420,9 @@ def confirm_and_create(
             conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT * FROM action_item_issues WHERE id = ?", (issue_id,)
+                "SELECT *, (julianday('now') - julianday(updated_at)) * 86400 AS age_s"
+                " FROM action_item_issues WHERE id = ?",
+                (issue_id,),
             ).fetchone()
             if row is None:
                 conn.rollback()
@@ -391,7 +430,10 @@ def confirm_and_create(
             if row["status"] == "created" and row["issue_number"] is not None:
                 conn.rollback()
                 return {"issue": _row_to_dict(row), "already_created": True}
-            if row["status"] in ("creating", "rolled_back"):
+            stale = row["status"] == "creating" and row["age_s"] > STALE_CLAIM_S
+            # A failed or lost attempt may have made the issue all the same.
+            look_first = row["status"] == "failed" or stale
+            if row["status"] == "rolled_back" or (row["status"] == "creating" and not stale):
                 conn.rollback()
                 raise IssueConflictError(
                     f"Issue #{issue_id} cannot be created from status {row['status']!r}"
@@ -417,29 +459,40 @@ def confirm_and_create(
                 "UPDATE action_item_issues"
                 " SET status = 'creating', repo = ?, error_message = NULL,"
                 " updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-                " WHERE id = ? AND status IN ('draft', 'failed')",
+                " WHERE id = ? AND status IN ('draft', 'failed', 'creating')",
                 (effective_repo, issue_id),
             )
             if cur.rowcount != 1:
                 conn.rollback()
                 raise IssueConflictError(f"Issue #{issue_id} could not be claimed for creation")
+            marker = MARKER.format(task_key=row["task_key"])
+            since = str(row["created_at"])
             conn.commit()
         except Exception:
             if conn.in_transaction:
                 conn.rollback()
             raise
 
-    url = f"{settings.github_api_url.rstrip('/')}/repos/{effective_repo}/issues"
+    base = settings.github_api_url.rstrip("/")
     try:
         with _client_ctx(client) as http:
-            resp = http.post(
-                url,
-                headers=_github_headers(token),
-                json={"title": title, "body": body, "labels": labels},
+            found = (
+                _find_by_marker(http, base, effective_repo, token, marker, since)
+                if look_first
+                else None
             )
-        if resp.status_code not in (200, 201):
-            raise GitHubIssueError(_github_error_detail(resp, token), status_code=502)
-        payload = resp.json()
+            if found is None:
+                resp = http.post(
+                    f"{base}/repos/{effective_repo}/issues",
+                    headers=_github_headers(token),
+                    json={"title": title, "body": f"{body.rstrip()}\n\n{marker}", "labels": labels},
+                )
+                if resp.status_code not in (200, 201):
+                    raise GitHubIssueError(_github_error_detail(resp, token), status_code=502)
+                payload = resp.json()
+            else:
+                log.info("Draft %d: found the issue an earlier attempt made", issue_id)
+                payload = {"number": found[0], "html_url": found[1]}
         issue_number = payload.get("number")
         issue_url = payload.get("html_url")
         if not isinstance(issue_number, int) or isinstance(issue_number, bool):

@@ -11,6 +11,7 @@ import ipaddress
 import os
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -152,6 +153,17 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"MC_API_HOST={self.api_host!r} is not a loopback address; "
                 "in local mode the API may listen on 127.0.0.1 / ::1 / localhost only"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _github_token_goes_over_https(self) -> Settings:
+        # The token travels with every request: plain http only to a server on this machine.
+        url = urlsplit(self.github_api_url)
+        if url.scheme != "https" and not _is_loopback(url.hostname or ""):
+            raise ValueError(
+                f"MC_GITHUB_API_URL={self.github_api_url!r} must be https "
+                "(plain http is allowed for localhost only)"
             )
         return self
 

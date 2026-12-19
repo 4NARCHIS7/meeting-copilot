@@ -284,7 +284,16 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated }) {
               </div>`
                 : null
             }`
-              : null
+              : issue.status === "creating"
+                ? html`
+            <p class="small muted">Если статус не меняется дольше двух минут, ответ GitHub
+              потерялся. Повторите: сначала проверю, не создана ли Issue, второй не будет.</p>
+            <div class="actions">
+              <button type="button" class="secondary" disabled=${!!busy} onClick=${confirmCreate}>
+                ${busy === "confirm" ? "Проверяю…" : "Повторить"}
+              </button>
+            </div>`
+                : null
           }
         </div>`
       }

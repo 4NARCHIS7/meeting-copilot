@@ -21,7 +21,7 @@ from meeting_copilot.agents.github_issues import (
 from meeting_copilot.api import create_app
 from meeting_copilot.audio import Channel
 from meeting_copilot.cli import main
-from meeting_copilot.config import load_settings
+from meeting_copilot.config import ConfigError, load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.rag.providers.fake import FakeLLM
@@ -466,3 +466,88 @@ def test_static_prohibitions_no_linear_jira_no_polling_no_stealth():
                 text = file_path.read_text(encoding="utf-8")
                 assert "sharingType = .none" not in text, f"Stealth sharingType in {file_path}"
                 assert "One-Shot 20s" not in text, f"Stealth feature in {file_path}"
+
+
+class _GitHub:
+    """A repository on a fake GitHub: issues it made, and how the next create answers."""
+
+    def __init__(self) -> None:
+        self.issues: list[dict] = []
+        self.posts = 0
+        self.lookups = 0
+        self.lose_answer = False  # make the issue, then time out before answering
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            self.lookups += 1
+            assert request.url.params["state"] == "all" and request.url.params["since"]
+            return httpx.Response(200, json=list(reversed(self.issues)))
+        self.posts += 1
+        number = 100 + len(self.issues)
+        issue = {
+            "number": number,
+            "html_url": f"https://github.com/acme/copilot/issues/{number}",
+            "body": json.loads(request.content)["body"],
+        }
+        self.issues.append(issue)
+        if self.lose_answer:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(201, json=issue)
+
+
+def _draft(isolated_env: Path):
+    settings = load_settings(
+        data_dir=isolated_env / "data",
+        llm_provider="fake",
+        github_token=TOKEN,
+        github_repo="acme/copilot",
+    )
+    mid = _seed_meeting_with_summary(settings)
+    conn = open_db(settings.db_path)
+    return settings, conn, generate_drafts(conn, mid, settings)[0]
+
+
+def test_a_retry_finds_the_issue_whose_answer_was_lost(isolated_env: Path):
+    settings, conn, draft = _draft(isolated_env)
+    gh = _GitHub()
+    client = httpx.Client(transport=httpx.MockTransport(gh))
+    gh.lose_answer = True
+    with pytest.raises(GitHubIssueError):
+        confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+    assert gh.posts == 1 and gh.lookups == 0  # a first attempt does not look
+    assert f"<!-- meeting-copilot task {draft['task_key']} -->" in gh.issues[0]["body"]
+
+    gh.lose_answer = False
+    res = confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+    assert gh.posts == 1 and gh.lookups == 1  # found by its marker, not made again
+    assert (res["issue"]["status"], res["issue"]["issue_number"]) == ("created", 100)
+    conn.close()
+
+
+def test_a_draft_stuck_creating_can_be_confirmed_again_after_a_while(isolated_env: Path):
+    settings, conn, draft = _draft(isolated_env)
+    gh = _GitHub()
+    client = httpx.Client(transport=httpx.MockTransport(gh))
+    conn.execute("UPDATE action_item_issues SET status = 'creating' WHERE id = ?", (draft["id"],))
+    conn.commit()
+    with pytest.raises(IssueConflictError):  # it may still be on its way
+        confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+
+    # The server stopped mid-request three minutes ago: nothing reached GitHub.
+    conn.execute(
+        "UPDATE action_item_issues"
+        " SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 minutes') WHERE id = ?",
+        (draft["id"],),
+    )
+    conn.commit()
+    res = confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+    assert gh.lookups == 1 and gh.posts == 1
+    assert res["issue"]["status"] == "created"
+    conn.close()
+
+
+def test_the_token_is_never_sent_over_plain_http(isolated_env: Path):
+    with pytest.raises(ConfigError, match="must be https"):
+        load_settings(data_dir=isolated_env, github_api_url="http://api.github.com")
+    local = load_settings(data_dir=isolated_env, github_api_url="http://127.0.0.1:9000")
+    assert local.github_api_url == "http://127.0.0.1:9000"  # a test server on this machine

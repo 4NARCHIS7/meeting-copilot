@@ -224,7 +224,8 @@ Design and trade-offs: [docs/decisions/0010-mcp-server-and-hitl-github-agent.md]
   (`glossary_terms`, migration `0011`) with live Web UI hot-reload into active calls.
   `Glossary.apply()` uses explicit word-boundary variants and safe suffix rules only for
   single-word terms `>= 6` characters (no `snowballstemmer`, preventing false matches on
-  short Russian words like «под» vs `Pod`).
+  short Russian words like «под» vs `Pod`). `MC_GLOSSARY_PATH` seeds an empty table once;
+  after that the table is the glossary, and edits to the TOML file are not read.
 
 ```bash
 uv run mc glossary list

@@ -75,6 +75,12 @@ never overwritten.
   `threading.Lock`, `created` rows return `already_created=True` with zero GitHub calls,
   `creating`/`rolled_back` rows raise `409`, and eligible rows atomically transition to `creating`
   before `POST /repos/{owner}/{repo}/issues`. Tokens are never logged or persisted in errors.
+- A request can reach GitHub and lose its answer (a timeout, the server stopping). Every body
+  ends with a hidden `<!-- meeting-copilot task {task_key} -->` line, and a retry of a `failed`
+  row, or of a `creating` row untouched for 2 minutes (`STALE_CLAIM_S`; the HTTP timeout is
+  15 s), first lists the repository's issues updated since the draft was made and takes the one
+  with its marker instead of creating a second. The issues list is read rather than the search
+  API, which lags behind new issues. `MC_GITHUB_API_URL` must be https (http for localhost only).
 - `rollback_issue()` requires `confirm=True`, posts `"Rolled back by Meeting Copilot."` (plus
   optional scrubbed reason) to `/issues/{number}/comments`, closes the issue with
   `state_reason: "not_planned"`, and transitions the local row to `rolled_back` only after both
