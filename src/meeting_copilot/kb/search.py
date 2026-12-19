@@ -28,12 +28,13 @@ from enum import StrEnum
 
 import numpy as np
 
+from meeting_copilot.constants import MAX_QUERY_CHARS
 from meeting_copilot.kb.embeddings import Embedder
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.store import check_embedding_model
 from meeting_copilot.kb.text import fts_query, stems
 from meeting_copilot.transcripts import format_timestamp
 
-MAX_QUERY_CHARS = 1000
 RRF_K = 60
 CANDIDATES = 30
 
@@ -61,6 +62,7 @@ class SearchHit:
     vector_rank: int | None
     vector_score: float | None
     document_kind: str | None = None  # "pdf", "pptx", ...: says what ``page`` counts
+    identifier_match: bool = False
 
     @property
     def citation(self) -> str:
@@ -89,6 +91,7 @@ class _Snapshot:
     ids: np.ndarray  # chunk ids, ascending; row i of the matrix belongs to ids[i]
     matrix: np.ndarray
     workspaces: np.ndarray  # workspace of each row
+    is_meeting: np.ndarray  # True for a meeting's chunk, False for a document's
     deletes: str | None = None  # kb_meta counters when it was taken (migration 0010)
     rewrites: str | None = None
 
@@ -98,11 +101,12 @@ _EMPTY = _Snapshot(
     np.zeros(0, dtype=np.int64),
     np.zeros((0, 0), dtype=np.float32),
     np.zeros(0, dtype=object),
+    np.zeros(0, dtype=bool),
 )
 
 _INDEX_KEYS = ("index_version", "index_deletes", "index_rewrites")
 _VECTORS = (
-    "SELECT v.chunk_id, v.vector, c.workspace FROM chunk_vectors v"
+    "SELECT v.chunk_id, v.vector, c.workspace, c.meeting_id IS NOT NULL FROM chunk_vectors v"
     " JOIN chunks c ON c.id = v.chunk_id WHERE v.chunk_id > ? ORDER BY v.chunk_id"
 )
 
@@ -150,7 +154,13 @@ class VectorIndex:
                 last = int(current.ids[-1]) if len(current.ids) else 0
                 fresh = self._load(conn, kept, after=last)
             self._snapshot = _Snapshot(
-                version, fresh.ids, fresh.matrix, fresh.workspaces, deletes, rewrites
+                version,
+                fresh.ids,
+                fresh.matrix,
+                fresh.workspaces,
+                fresh.is_meeting,
+                deletes,
+                rewrites,
             )
             return self._snapshot
 
@@ -165,7 +175,13 @@ class VectorIndex:
         keep = np.isin(snap.ids, alive, assume_unique=True)
         if keep.all():
             return snap
-        return _Snapshot(snap.version, snap.ids[keep], snap.matrix[keep], snap.workspaces[keep])
+        return _Snapshot(
+            snap.version,
+            snap.ids[keep],
+            snap.matrix[keep],
+            snap.workspaces[keep],
+            snap.is_meeting[keep],
+        )
 
     @staticmethod
     def _load(conn: sqlite3.Connection, base: _Snapshot, *, after: int) -> _Snapshot:
@@ -176,11 +192,13 @@ class VectorIndex:
         ids = np.array([r[0] for r in rows], dtype=np.int64)
         matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
         workspaces = np.array([r[2] for r in rows], dtype=object)
+        is_meeting = np.array([bool(r[3]) for r in rows], dtype=bool)
         if len(base.ids):
             ids = np.concatenate([base.ids, ids])
             matrix = np.concatenate([base.matrix, matrix])
             workspaces = np.concatenate([base.workspaces, workspaces])
-        return _Snapshot(base.version, ids, matrix, workspaces)
+            is_meeting = np.concatenate([base.is_meeting, is_meeting])
+        return _Snapshot(base.version, ids, matrix, workspaces, is_meeting)
 
     def refresh(self, conn: sqlite3.Connection) -> None:
         self.snapshot(conn)
@@ -191,11 +209,20 @@ class VectorIndex:
         query_vector: np.ndarray,
         n: int,
         workspaces: Sequence[str] | None = None,
+        kinds: Sequence[str] | None = None,
     ) -> list[tuple[int, float]]:
+        want_meeting, want_doc = _kind_filter(kinds)
+        if not want_meeting and not want_doc:
+            return []
         snap = self.snapshot(conn)
-        rows = np.arange(len(snap.ids))
+        mask = np.ones(len(snap.ids), dtype=bool)
         if workspaces is not None:
-            rows = rows[np.isin(snap.workspaces, list(workspaces))]
+            mask &= np.isin(snap.workspaces, list(workspaces))
+        if want_meeting and not want_doc:
+            mask &= snap.is_meeting
+        elif want_doc and not want_meeting:
+            mask &= ~snap.is_meeting
+        rows = np.flatnonzero(mask)
         if not len(rows):
             return []
         # Score every row, then pick: indexing the matrix by rows first copies the matrix
@@ -207,27 +234,51 @@ class VectorIndex:
         return [(int(snap.ids[rows[i]]), float(scores[i])) for i in best]
 
 
+def _kind_filter(kinds: Sequence[str] | None) -> tuple[bool, bool]:
+    if kinds is None:
+        return True, True
+    kind_set = set(kinds)
+    return "meeting" in kind_set, "document" in kind_set
+
+
 def _fts_top(
-    conn: sqlite3.Connection, query: str, n: int, workspaces: Sequence[str] | None = None
+    conn: sqlite3.Connection,
+    query: str,
+    n: int,
+    workspaces: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> list[tuple[int, float]]:
+    want_meeting, want_doc = _kind_filter(kinds)
+    if not want_meeting and not want_doc:
+        return []
     match = fts_query(query)
     if match is None:
         return []
-    if workspaces is None:
+    if workspaces is None and want_meeting and want_doc:
         rows = conn.execute(
             "SELECT rowid, bm25(chunks_fts) FROM chunks_fts WHERE chunks_fts MATCH ?"
             " ORDER BY bm25(chunks_fts) LIMIT ?",
             (match, n),
         ).fetchall()
     else:
-        placeholders = ",".join("?" * len(workspaces))  # only "?" characters reach the SQL
+        clauses = ["chunks_fts MATCH ?"]
+        params: list[object] = [match]
+        if workspaces is not None:
+            placeholders = ",".join("?" * len(workspaces))  # only "?" characters reach the SQL
+            clauses.append(f"c.workspace IN ({placeholders})")
+            params.extend(workspaces)
+        if want_meeting and not want_doc:
+            clauses.append("c.meeting_id IS NOT NULL")
+        elif want_doc and not want_meeting:
+            clauses.append("c.document_id IS NOT NULL")
+        params.append(n)
         sql = (
             "SELECT f.rowid, bm25(chunks_fts) FROM chunks_fts f"  # noqa: S608
             " JOIN chunks c ON c.id = f.rowid"
-            f" WHERE chunks_fts MATCH ? AND c.workspace IN ({placeholders})"
+            f" WHERE {' AND '.join(clauses)}"
             " ORDER BY bm25(chunks_fts) LIMIT ?"
         )
-        rows = conn.execute(sql, (match, *workspaces, n)).fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [(int(r[0]), -float(r[1])) for r in rows]  # bm25(): lower is better
 
 
@@ -310,6 +361,7 @@ def search(
     index: VectorIndex | None = None,
     candidates: int = CANDIDATES,
     workspaces: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> list[SearchHit]:
     return search_detailed(
         conn,
@@ -320,6 +372,7 @@ def search(
         index=index,
         candidates=candidates,
         workspaces=workspaces,
+        kinds=kinds,
     ).hits
 
 
@@ -333,19 +386,25 @@ def search_detailed(
     index: VectorIndex | None = None,
     candidates: int = CANDIDATES,
     workspaces: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> SearchResult:
     """Like ``search`` plus the relevance evidence the answer pipeline needs for its gate.
     ``workspaces``: search only these (None: all)."""
     mode = Mode(mode)
     query = query.strip()[:MAX_QUERY_CHARS]
-    if not query:
+    want_meeting, want_doc = _kind_filter(kinds)
+    if not query or (not want_meeting and not want_doc):
         return SearchResult([], None, 0.0, False)
-    fts = _fts_top(conn, query, candidates, workspaces) if mode in (Mode.HYBRID, Mode.FTS) else []
+    fts = (
+        _fts_top(conn, query, candidates, workspaces, kinds=kinds)
+        if mode in (Mode.HYBRID, Mode.FTS)
+        else []
+    )
     vec: list[tuple[int, float]] = []
     if mode in (Mode.HYBRID, Mode.VECTOR):
         check_embedding_model(conn, embedder)
         vec = (index or VectorIndex()).top(
-            conn, embedder.embed_query(query), candidates, workspaces
+            conn, embedder.embed_query(query), candidates, workspaces, kinds=kinds
         )
 
     fts_rank = {cid: i for i, (cid, _) in enumerate(fts, start=1)}
@@ -358,6 +417,7 @@ def search_detailed(
     exact = [
         cid for cid, _ in fts if identifiers and identifiers <= candidate_stems.get(cid, set())
     ]
+    exact_set = set(exact)
     exact_rank = {cid: i for i, cid in enumerate(exact, start=1)}
     coverage = (
         max(
@@ -393,7 +453,8 @@ def search_detailed(
             SearchHit(
                 chunk_id=cid,
                 score=score,
-                text=r["text"],
+                # Chunks are scrubbed when written; this covers ones indexed before 0.5.0.
+                text=redact_secrets(r["text"]),
                 kind="meeting" if is_meeting else "document",
                 source_id=r["meeting_id"] if is_meeting else r["document_id"],
                 source_title=r["meeting_title"] if is_meeting else r["document_name"],
@@ -406,6 +467,7 @@ def search_detailed(
                 vector_rank=vec_rank.get(cid),
                 vector_score=vec_score.get(cid),
                 document_kind=None if is_meeting else r["document_kind"],
+                identifier_match=cid in exact_set,
             )
         )
     best_vector = vec[0][1] if vec else None

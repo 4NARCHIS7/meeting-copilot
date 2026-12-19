@@ -110,7 +110,7 @@ class LiveCapture:
         *,
         channels: list[Channel],
         language: str,
-        glossary: Glossary,
+        glossary: Glossary | Callable[[], Glossary],
         cutter: CutterConfig | None = None,
         on_final: Callable[[], object] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -118,8 +118,8 @@ class LiveCapture:
         self.session = session
         self.engine = engine
         self.language = language
-        self.glossary = glossary
-        self.prompt = glossary.prompt() if engine.supports_prompt else None
+        self._glossary_source = glossary
+        self.prompt = self._get_glossary().prompt() if engine.supports_prompt else None
         self.on_final = on_final
         self.clock = clock
         self.stats = CaptureStats()
@@ -144,6 +144,15 @@ class LiveCapture:
         self._finishing = False
         self._worker = threading.Thread(target=self._run, daemon=True, name=f"capture-{session.id}")
         self._worker.start()
+
+    def _get_glossary(self) -> Glossary:
+        if callable(self._glossary_source):
+            return self._glossary_source()
+        return self._glossary_source
+
+    @property
+    def glossary(self) -> Glossary:
+        return self._get_glossary()
 
     @property
     def duration_s(self) -> float:
@@ -207,10 +216,12 @@ class LiveCapture:
     def _recognize(self, samples: np.ndarray) -> tuple[str, str]:
         if not len(samples):
             return "", ""
+        glossary = self._get_glossary()
+        prompt = glossary.prompt() if self.engine.supports_prompt else None
         began = self.clock()
         try:
             segments = self.engine.transcribe(
-                samples, language=self.language, prompt=self.prompt, timestamps=False
+                samples, language=self.language, prompt=prompt, timestamps=False
             )
         finally:
             self.stats.passes += 1
@@ -218,7 +229,7 @@ class LiveCapture:
         raw = " ".join(s.text.strip() for s in segments if s.text.strip())
         if not raw or is_hallucination(raw):
             return "", raw
-        return self.glossary.apply(raw), raw
+        return glossary.apply(raw), raw
 
     def _draft(self, channel: Channel, key: tuple[Channel, int], queued: float) -> None:
         with self._lock:

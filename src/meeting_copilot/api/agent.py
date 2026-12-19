@@ -113,7 +113,7 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
                 start,
                 engine=engine,
                 vad=vad_model,
-                glossary=glossary(),
+                glossary=glossary,
                 settings=settings,
                 llm_factory=models.llm,
             )

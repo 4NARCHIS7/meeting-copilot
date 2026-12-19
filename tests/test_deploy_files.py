@@ -110,6 +110,11 @@ def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
         assert command in commands("test"), command
     assert "swift" not in commands("test")  # the Mac part cannot break the Linux job
 
+    for job in CI["jobs"].values():
+        for step in job["steps"]:
+            if "uses" in step:
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+
     assert set(CI["jobs"]) == {"test", "web", "demo-image"}  # the agent has its own workflow
 
     web = commands("web")

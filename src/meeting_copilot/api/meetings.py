@@ -3,12 +3,14 @@ their transcription jobs."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 
 from meeting_copilot.api.context import (
     DEMO_FULL,
@@ -21,12 +23,19 @@ from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.demo.sandbox import visitors_chunks
 from meeting_copilot.jobs import UPLOADS_DIR, Job
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.store import KnowledgeBaseError, NotFoundError, reindex_meeting
 from meeting_copilot.live import summary_payload
 from meeting_copilot.rag.llm import LLMError
-from meeting_copilot.rag.summary import SummaryBudgetError, stored_summary, summarize_meeting
+from meeting_copilot.rag.summary import (
+    MeetingSummary,
+    SummaryBudgetError,
+    stored_summary,
+    summarize_meeting,
+)
 from meeting_copilot.transcripts import (
     CHANNEL_LABELS,
+    StoredSegment,
     format_timestamp,
     load_segments,
     meeting_count,
@@ -38,6 +47,83 @@ from meeting_copilot.ui_text import UserError, user_message
 from meeting_copilot.workspace import SHARED, Scope
 
 AUDIO_SUFFIXES = frozenset({".wav", ".m4a", ".mp3", ".ogg", ".opus", ".flac", ".aac", ".webm"})
+
+
+def _yaml_scalar(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _quote_block(text: str) -> str:
+    lines = redact_secrets(text).splitlines() or [""]
+    first = f"  > «{lines[0]}"
+    if len(lines) == 1:
+        return f"{first}»"
+    rest = [f"  > {line}" for line in lines[1:-1]]
+    last = f"  > {lines[-1]}»"
+    return "\n".join([first, *rest, last])
+
+
+def _format_meeting_markdown(
+    row: Any,
+    segments: list[StoredSegment],
+    summary: MeetingSummary | None,
+) -> str:
+    title = redact_secrets(row["title"])
+    started_at = row["started_at"] or ""
+    date_part = started_at[:10] if len(started_at) >= 10 else ""
+    duration_s = row["duration_s"]
+    frontmatter = "\n".join(
+        [
+            "---",
+            f"id: {row['id']}",
+            f"title: {_yaml_scalar(title)}",
+            f"date: {date_part or _yaml_scalar('')}",
+            f"started_at: {_yaml_scalar(started_at)}",
+            f"duration_s: {_yaml_scalar(duration_s)}",
+            f"source: {_yaml_scalar(row['source'])}",
+            f"stt_engine: {_yaml_scalar(row['stt_engine'])}",
+            f"language: {_yaml_scalar(row['language'])}",
+            "tags: [meeting-copilot]",
+            "---",
+        ]
+    )
+    sections: list[str] = [frontmatter, f"# {title}"]
+    if summary is not None:
+        points = [f"- {redact_secrets(p)}" for p in summary.points] or ["- нет"]
+        sections.append("## Саммари\n\n" + "\n".join(points))
+
+        decisions = [
+            f"- [{d.timestamp}] {redact_secrets(d.text)}\n{_quote_block(d.quote)}"
+            for d in summary.decisions
+        ] or ["- нет"]
+        sections.append("## Решения\n\n" + "\n".join(decisions))
+
+        tasks = []
+        for item in summary.action_items:
+            owner = redact_secrets(item.owner) if item.owner else "не назначен"
+            due = f" (срок: {redact_secrets(item.due)})" if item.due else ""
+            tasks.append(
+                f"- [ ] [{item.timestamp}] **{owner}** — {redact_secrets(item.text)}{due}\n"
+                f"{_quote_block(item.quote)}"
+            )
+        sections.append("## Задачи\n\n" + "\n".join(tasks or ["- нет"]))
+
+    transcript_lines = []
+    for seg in segments:
+        speaker = redact_secrets(seg.speaker) if seg.speaker else None
+        who = f"{seg.label} ({speaker})" if speaker else seg.label
+        transcript_lines.append(
+            f"[{format_timestamp(seg.t_start)}] **{who}**: {redact_secrets(seg.text)}"
+        )
+    transcript_body = "\n\n".join(transcript_lines) if transcript_lines else "_Транскрипт пуст._"
+    sections.append(f"## Транскрипт\n\n{transcript_body}")
+    return "\n\n".join(sections) + "\n"
 
 
 def routes(ctx: AppContext) -> APIRouter:
@@ -92,6 +178,25 @@ def routes(ctx: AppContext) -> APIRouter:
             ],
             "summary": summary_payload(summary) if summary else None,
         }
+
+    @router.get("/api/meetings/{meeting_id}/export")
+    def export_meeting(
+        meeting_id: int,
+        request: Request,
+        format: Literal["md"] = "md",
+    ) -> Response:
+        _ = format
+        scope = scope_of(request)
+        with db() as conn, read_snapshot(conn):
+            row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
+            segments = load_segments(conn, meeting_id)
+            summary = stored_summary(conn, meeting_id)
+        md = _format_meeting_markdown(row, segments, summary)
+        return Response(
+            content=md,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="meeting-{meeting_id}.md"'},
+        )
 
     @router.delete("/api/meetings/{meeting_id}")
     def delete_meeting(meeting_id: int, request: Request) -> dict[str, Any]:

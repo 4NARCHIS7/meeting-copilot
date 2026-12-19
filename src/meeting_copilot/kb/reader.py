@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from meeting_copilot.constants import MIB
 from meeting_copilot.extract import (
@@ -23,6 +23,7 @@ from meeting_copilot.extract import (
 )
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.kb.chunking import Chunk, chunk_markdown, chunk_parts, chunk_plain_text
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.notes import Note
 
 UNITS = {"pptx": "слайд"}  # what Part.page counts; PDF pages otherwise ("стр.")
@@ -55,10 +56,11 @@ class OcrCache:
         return row[0] if row else None
 
     def put(self, sha256: str, page: int, text: str) -> None:
+        clean_text = redact_secrets(text)
         with self.conn:  # at once: an interruption keeps every page already read
             self.conn.execute(
                 "INSERT OR REPLACE INTO ocr_cache (sha256, page, engine, text) VALUES (?, ?, ?, ?)",
-                (sha256, page, self.engine, text),
+                (sha256, page, self.engine, clean_text),
             )
 
 
@@ -84,7 +86,7 @@ def _text_file(fd: int, kind: str, name: str, max_bytes: int) -> list[Chunk]:
         if len(data) > max_bytes:
             raise ExtractError("too_large", f"larger than {max_bytes // MIB} MB")
     sniff(bytes(data[:1024]), kind)
-    text = decode_text(bytes(data))
+    text = redact_secrets(decode_text(bytes(data)))
     if kind == "md":
         return chunk_markdown(text, context=name)
     return chunk_plain_text(text, context=name)
@@ -112,16 +114,17 @@ def read_file(
     notes = list(extracted.notes)
     if len(extracted.ocr_pages) > len(wanted):
         notes.append(Note("ocr_first_pages", len(wanted), len(extracted.ocr_pages)))
-    parts = list(extracted.parts)
+    parts = [replace(p, text=redact_secrets(p.text)) for p in extracted.parts]
     done = read_now = 0
     for page in wanted:
         text = cache.get(sha256, page) if cache is not None else None
         if text is None and recognize:
-            text = extractor.recognize(fd, kind, page)
+            text = redact_secrets(extractor.recognize(fd, kind, page))
             read_now += 1
             if cache is not None:
                 cache.put(sha256, page, text)
         if text is not None:
+            text = redact_secrets(text)
             done += 1
             if text.strip():
                 parts.append(Part(text=text, page=page if kind == "pdf" else None))
