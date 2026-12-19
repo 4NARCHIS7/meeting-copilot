@@ -6,6 +6,7 @@ buffered, every MC_* name a real setting. Stage 6: nothing of the Mac agent or i
 detector reaches the image, and CI checks the agent on macOS and the image itself.
 """
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -109,7 +110,12 @@ def test_ci_keeps_the_linux_job_and_checks_the_agent_and_the_demo_image():
         assert command in commands("test"), command
     assert "swift" not in commands("test")  # the Mac part cannot break the Linux job
 
-    assert set(CI["jobs"]) == {"test", "demo-image"}  # the agent has its own workflow
+    assert set(CI["jobs"]) == {"test", "web", "demo-image"}  # the agent has its own workflow
+
+    web = commands("web")
+    biome = json.loads((ROOT / "biome.json").read_text())["$schema"].split("/")[-2]
+    assert f"@biomejs/biome@{biome} ci ." in web  # the version CI runs is the one configured
+    assert "node --test tests/web/*.test.mjs" in web
 
     image = commands("demo-image")
     assert "docker build" in image
