@@ -48,7 +48,10 @@ E5_SMALL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 # The two files the ONNX embedder reads; the Docker image bakes in exactly these.
 E5_MODEL_FILE = "onnx/model.onnx"
 E5_TOKENIZER_FILE = "onnx/tokenizer.json"
-INTRA_OP_THREADS = 2  # ONNX Runtime threads per embedding call
+# ONNX Runtime threads per embedding call. Four, like GigaAM's PyTorch limit: connected
+# folders wait for the end of a call, so indexing rarely shares the CPU with one, and on an
+# M1 Pro 170 chunks took 9.8 s with 4 threads, 8.1 s with all cores and 2.3x longer with 2.
+INTRA_OP_THREADS = 4
 
 
 class E5OnnxEmbedder:
