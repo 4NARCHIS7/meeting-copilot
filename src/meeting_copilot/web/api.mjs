@@ -134,8 +134,7 @@ export function createSSEParser(onEvent) {
   function drain() {
     // A "\r" at the very end may be the first half of "\r\n": wait for the next chunk.
     buffer = buffer.replace(/\r\n|\r(?!$)/g, "\n");
-    let end;
-    while ((end = buffer.indexOf("\n\n")) >= 0) {
+    for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
       const block = buffer.slice(0, end);
       buffer = buffer.slice(end + 2);
       dispatch(block);

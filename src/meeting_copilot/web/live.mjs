@@ -2,10 +2,10 @@
 // Fed by a live session over Server-Sent Events (docs/live-protocol.md): a replay of a
 // stored meeting, or a call recorded by the Mac agent. A call opens here by itself.
 
-import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { every, getJSON, send } from "./api.mjs";
 import { AskPanel } from "./ask.mjs";
-import { Empty, ErrorBox, SegmentLine, SummaryView, html, useReconnects } from "./ui.mjs";
+import { Empty, ErrorBox, html, SegmentLine, SummaryView, useReconnects } from "./ui.mjs";
+import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 
 const SPEEDS = [1, 5, 20];
 const AGENT_POLL_MS = 3000; // how often the screen looks for a call from the Mac agent
@@ -140,7 +140,9 @@ export function LivePage({ demo }) {
       const data = parseEvent(e);
       if (data) setNotices((n) => [...n.slice(-4), data]);
     });
-    source.addEventListener("status", () => { received = true; });
+    source.addEventListener("status", () => {
+      received = true;
+    });
     source.onerror = () => {
       if (source.readyState !== EventSource.CLOSED) {
         // Reconnecting by itself; say so, or a dead server looks like a quiet meeting.
@@ -194,8 +196,9 @@ export function LivePage({ demo }) {
   }
 
   function jump(seconds) {
-    const target = segments.find((s) => s.t_start <= seconds && seconds <= s.t_end)
-      || segments.find((s) => s.t_start >= seconds);
+    const target =
+      segments.find((s) => s.t_start <= seconds && seconds <= s.t_end) ||
+      segments.find((s) => s.t_start >= seconds);
     if (!target) return;
     follow.current = false;
     refs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -222,40 +225,61 @@ export function LivePage({ demo }) {
         <span class=${`state state-${state}`}>${{ idle: "нет сессии", live: "идёт", ended: "закончена" }[state] || state}</span>
         ${source === "agent" ? html`<span class="badge">звонок с Mac</span>` : null}
         ${lost && state === "live" ? html`<span class="notice" role="status">Связь с сервером потеряна, переподключаюсь…</span>` : null}
-        ${!demo ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится агент
-          (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>` : null}
+        ${
+          !demo
+            ? html`<p class="muted">Звонок с Mac откроется здесь сам, как только запустится агент
+          (<code>agent/.build/release/mc-agent</code>, см. agent/README.md).</p>`
+            : null
+        }
       </section>
       <${ErrorBox} error=${error} />
       ${!meetings.length ? html`<${Empty}>В архиве нет встреч: загрузите аудио или импортируйте транскрипт на вкладке «База знаний».</${Empty}>` : null}
       <div class="live-grid">
         <section class="panel transcript">
           <h3>${title || "Транскрипт"}</h3>
-          ${savedId ? html`<p class="muted">Звонок сохранён в архив: <a
-            href=${`#/archive/${savedId}`}>открыть встречу</a></p>` : null}
+          ${
+            savedId
+              ? html`<p class="muted">Звонок сохранён в архив: <a
+            href=${`#/archive/${savedId}`}>открыть встречу</a></p>`
+              : null
+          }
           <ol class="segments" ref=${list}
             onScroll=${(e) => {
               const box = e.currentTarget;
               follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
             }}>
-            ${segments.map((s) => html`<${SegmentLine} key=${s.id} segment=${s}
-              onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`)}
+            ${segments.map(
+              (s) => html`<${SegmentLine} key=${s.id} segment=${s}
+              onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`,
+            )}
           </ol>
           ${session && !segments.length ? html`<p class="muted">Ждём первую реплику…</p>` : null}
         </section>
         <aside class="side">
           <section class="panel">
             <h3>Саммари</h3>
-            ${summary ? html`<${SummaryView} summary=${summary} onJump=${jump} />`
-              : html`<p class="muted">${!summarize ? "Выключено."
-                : state === "ended" ? "Сессия закончилась, саммари не получилось."
-                : "Появится, когда наберётся достаточно реплик."}</p>`}
+            ${
+              summary
+                ? html`<${SummaryView} summary=${summary} onJump=${jump} />`
+                : html`<p class="muted">${
+                    !summarize
+                      ? "Выключено."
+                      : state === "ended"
+                        ? "Сессия закончилась, саммари не получилось."
+                        : "Появится, когда наберётся достаточно реплик."
+                  }</p>`
+            }
             ${notices.map((n) => html`<p class=${`notice ${n.level}`}>${n.message}</p>`)}
           </section>
           <section class="panel">
             <h3>${state === "idle" ? "Вопрос по базе" : "Вопрос по встрече и базе"}</h3>
-            ${state === "idle" ? html`<p class="muted small">Звонка сейчас нет: вопрос уйдёт в архив
+            ${
+              state === "idle"
+                ? html`<p class="muted small">Звонка сейчас нет: вопрос уйдёт в архив
               встреч и документы. Во время звонка или проигрывания в ответ войдёт и то, что сказано
-              в нём.</p>` : null}
+              в нём.</p>`
+                : null
+            }
             <${AskPanel} liveSessionId=${state === "idle" ? null : session} onJump=${jump}
               examples=${demo ? demo.examples : null}
               placeholder="Например: что сейчас решили по релизу?" />

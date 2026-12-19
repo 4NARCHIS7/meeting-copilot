@@ -2,10 +2,10 @@
 // names) is rendered as a text node: Preact escapes it. No HTML strings are ever inserted,
 // so a planted "<img onerror=...>" in a document stays visible text and does nothing.
 
+import { formatTime, RECONNECTED } from "./api.mjs";
 import htm from "./vendor/htm.mjs";
 import { h } from "./vendor/preact.mjs";
 import { useEffect, useState } from "./vendor/preact-hooks.mjs";
-import { RECONNECTED, formatTime } from "./api.mjs";
 
 export const html = htm.bind(h);
 
@@ -26,7 +26,9 @@ export function Spinner({ label = "Загрузка…" }) {
 }
 
 export function ErrorBox({ error }) {
-  return error ? html`<div class="error" role="alert">${String(error.message || error)}</div>` : null;
+  return error
+    ? html`<div class="error" role="alert">${String(error.message || error)}</div>`
+    : null;
 }
 
 export function Empty({ children }) {
@@ -70,20 +72,31 @@ export function SummaryView({ summary, onJump }) {
       <h4>Главное</h4>
       ${items(summary.points, (p) => html`<li>${p}</li>`)}
       <h4>Решения</h4>
-      ${items(summary.decisions, (d) => html`
+      ${items(
+        summary.decisions,
+        (d) => html`
         <li><${TimeLink} seconds=${d.t_start} onJump=${onJump} /> ${d.text}
-          <q class="quote">${d.quote}</q></li>`)}
+          <q class="quote">${d.quote}</q></li>`,
+      )}
       <h4>Задачи</h4>
-      ${items(summary.action_items, (a) => html`
+      ${items(
+        summary.action_items,
+        (a) => html`
         <li><${TimeLink} seconds=${a.t_start} onJump=${onJump} />${" "}
           <b>${a.owner || "не назначен"}</b> — ${a.text}
           ${a.due ? html` <span class="due">срок: ${a.due}</span>` : null}
-          <q class="quote">${a.quote}</q></li>`)}
-      ${summary.dropped
-        ? html`<p class="muted">Отброшено пунктов без подтверждающей цитаты: ${summary.dropped}</p>`
-        : null}
+          <q class="quote">${a.quote}</q></li>`,
+      )}
+      ${
+        summary.dropped
+          ? html`<p class="muted">Отброшено пунктов без подтверждающей цитаты: ${summary.dropped}</p>`
+          : null
+      }
       <p class="muted small">${summary.provider}/${summary.model}
-        ${summary.usage && summary.usage.cost_usd != null
-          ? ` · $${summary.usage.cost_usd.toFixed(5)}` : ""}</p>
+        ${
+          summary.usage && summary.usage.cost_usd != null
+            ? ` · $${summary.usage.cost_usd.toFixed(5)}`
+            : ""
+        }</p>
     </div>`;
 }

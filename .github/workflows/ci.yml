@@ -3,6 +3,8 @@
 #   already deselect the mlx and models markers and block the network, so nothing is
 #   downloaded beyond the locked dependencies (the mlx extra is not installed). Coverage
 #   below [tool.coverage.report] fail_under in pyproject.toml fails the job;
+# - web: the browser code (src/meeting_copilot/web) is linted and formatted by Biome
+#   (pinned below and in biome.json), and its pure functions are tested with node --test;
 # - demo-image: the public demo's Docker image builds, holds nothing of the agent or the
 #   VAD model, and the running demo has no audio intake.
 # The Mac capture agent (Swift) has its own workflow, agent.yml, run when agent/ changes.
@@ -59,6 +61,18 @@ jobs:
             echo "::error::uv build printed a warning"
             exit 1
           fi
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Lint and format (Biome)
+        run: npx --yes @biomejs/biome@2.6.11 ci .
+
+      - name: Tests of the UI's pure functions (node --test)
+        run: node --test tests/web/*.test.mjs
 
   demo-image:
     runs-on: ubuntu-latest
