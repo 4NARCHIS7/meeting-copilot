@@ -58,7 +58,16 @@ def test_vendored_files_match_their_recorded_checksums():
         assert hashlib.sha256((WEB / "vendor" / name).read_bytes()).hexdigest() == digest, name
 
 
-@pytest.mark.parametrize("name", ["MAX_TITLE_CHARS", "MAX_QUESTION_CHARS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MAX_TITLE_CHARS",
+        "MAX_QUESTION_CHARS",
+        "MAX_QUERY_CHARS",
+        "MAX_ISSUE_TITLE_CHARS",
+        "MAX_REASON_CHARS",
+    ],
+)
 def test_input_limits_match_the_server(name):
     from meeting_copilot import constants
 

@@ -14,6 +14,7 @@ from meeting_copilot.constants import MAX_QUESTION_CHARS
 from meeting_copilot.demo import cache
 from meeting_copilot.demo.limits import give_back_quota, take_quota
 from meeting_copilot.kb.chunking import transcript_line
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.search import SearchHit
 from meeting_copilot.rag.answer import AskEvent, ask, refusal
 from meeting_copilot.rag.llm import LLMError
@@ -48,7 +49,7 @@ def routes(ctx: AppContext) -> APIRouter:
                     SearchHit(
                         chunk_id=0,
                         score=1.0,
-                        text="\n".join(transcript_line(s) for s in window),
+                        text=redact_secrets("\n".join(transcript_line(s) for s in window)),
                         kind="live",
                         source_id=session.meeting_id or 0,
                         source_title=f"{LIVE_SOURCE_TITLE} «{session.title}»",

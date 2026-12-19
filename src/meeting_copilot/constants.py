@@ -10,6 +10,9 @@ SAMPLE_RATE = 16_000  # Hz, mono float32: what the VAD and every speech engine t
 
 MAX_TITLE_CHARS = 200  # a meeting's title or a document's name
 MAX_QUESTION_CHARS = 1000  # a question to the knowledge base
+MAX_QUERY_CHARS = 1000  # a search query; longer ones are cut, the search debugger refuses them
+MAX_ISSUE_TITLE_CHARS = 120  # a GitHub issue drafted from an action item
+MAX_REASON_CHARS = 1000  # why a created issue is rolled back
 MAX_SECTION_CHARS = 200  # a chunk's heading path: it is shown, and quoted in every prompt
 
 ID_HEX_CHARS = 12  # job and live session ids: 48 random bits, plenty for one server
