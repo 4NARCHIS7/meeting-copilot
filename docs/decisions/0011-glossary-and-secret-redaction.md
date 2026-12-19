@@ -56,15 +56,20 @@ UI (`ui_text.NOTE_TEXTS`). See ADR 0007.
 `redact_chunks()` (zero `numpy`/`av`/`torch`/`kb.chunking` imports so lightweight tools like
 `mc mcp` can share it). Five linear-time patterns scrub secrets to `[REDACTED]`:
 1. Multiline PEM private keys (`-----BEGIN ... PRIVATE KEY-----...-----END ... PRIVATE KEY-----`),
-2. `Bearer` tokens,
+2. `Bearer` tokens (case-insensitive; a token has a digit and 16+ characters, or 40+, so
+   "Bearer authentication" in a sentence stays as it is),
 3. OpenAI / Anthropic `sk-*` keys,
 4. GitHub tokens (`ghp_*`, `gho_*`, `ghu_*`, `ghs_*`, `ghr_*`, `github_pat_*`),
 5. AWS Access Key IDs (`AKIA*`).
 
-Redaction runs **before** chunk splitting (`kb/store.py`, `kb/reader.py`), before embedding
-(`store_document`, `save_folder_document`, `_plan_meeting`, `import_transcript`), inside
-`_replace_chunks()` and `reindex_all()` (which also rewrites `chunks_fts` rows), on live context
-windows (`api/ask.py`, `api/live.py`), and recursively on all MCP tool outputs (`mcp/server.py`).
+Documents are scrubbed **before** chunk splitting (`kb/store.py`, `kb/reader.py`): their chunks
+are all that is kept of them. A meeting's segments are different: they are the record of what was
+said, so they are stored as recognised or imported, and what is made of them is scrubbed: chunks
+before embedding (`_plan_meeting`), the transcript a summary sends to the model
+(`rag/summary.transcript_text`), live context windows (`api/ask.py`, `api/live.py`), the
+Markdown export, and recursively all MCP tool outputs (`mcp/server.py`). `_replace_chunks()` and
+`reindex_all()` (which also rewrites `chunks_fts` rows) scrub again, and search hits are scrubbed
+on the way out, which covers chunks written before 0.5.0 until `mc reindex` rewrites them.
 
 ## Alternatives
 
@@ -83,4 +88,5 @@ windows (`api/ask.py`, `api/live.py`), and recursively on all MCP tool outputs (
   live Web UI editing and hot-reload.
 - Connected folder errors follow the project's boundary-translation rule (`AUDIT.md` Q9).
 - Recognized secrets never enter SQLite chunks, FTS5, vector embeddings, RAG prompts, or MCP tool
-  responses; re-indexing an older database via `mc reindex` scrubs legacy chunks in place.
+  responses; re-indexing an older database via `mc reindex` scrubs legacy chunks in place. The
+  segments of a meeting keep them: the archive shows the owner what was said, on their own Mac.

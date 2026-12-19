@@ -30,6 +30,7 @@ import numpy as np
 
 from meeting_copilot.constants import MAX_QUERY_CHARS
 from meeting_copilot.kb.embeddings import Embedder
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.store import check_embedding_model
 from meeting_copilot.kb.text import fts_query, stems
 from meeting_copilot.transcripts import format_timestamp
@@ -452,7 +453,8 @@ def search_detailed(
             SearchHit(
                 chunk_id=cid,
                 score=score,
-                text=r["text"],
+                # Chunks are scrubbed when written; this covers ones indexed before 0.5.0.
+                text=redact_secrets(r["text"]),
                 kind="meeting" if is_meeting else "document",
                 source_id=r["meeting_id"] if is_meeting else r["document_id"],
                 source_title=r["meeting_title"] if is_meeting else r["document_name"],

@@ -28,6 +28,7 @@ from typing import Any
 from meeting_copilot.config import Settings
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.kb.chunking import transcript_line
+from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.rag import usage as ledger
 from meeting_copilot.rag.citations import quote_in_source, strip_links
 from meeting_copilot.rag.llm import (
@@ -135,13 +136,14 @@ class MeetingSummary:
 
 
 def transcript_text(segments: list[StoredSegment]) -> str:
-    text = "\n".join(transcript_line(s) for s in segments if s.text)
+    """The transcript as the model reads it: secrets scrubbed (kb/redact.py, ADR 0011)."""
+    text = redact_secrets("\n".join(transcript_line(s) for s in segments if s.text))
     return text if len(text) <= MAX_TRANSCRIPT_CHARS else text[-MAX_TRANSCRIPT_CHARS:]
 
 
 def _locate(quote: str, segments: list[StoredSegment]) -> float | None:
     """Start time of the utterance (or pair of neighbouring utterances) holding the quote."""
-    lines = [transcript_line(s) for s in segments]
+    lines = [redact_secrets(transcript_line(s)) for s in segments]  # as the model read them
     for i, line in enumerate(lines):
         if quote_in_source(quote, line):
             return segments[i].t_start

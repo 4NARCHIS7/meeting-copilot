@@ -20,6 +20,8 @@ from meeting_copilot.extract import Extracted, Part
 from meeting_copilot.kb.chunking import Chunk
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.reader import OcrCache, read_file
+from meeting_copilot.kb.redact import redact_secrets
+from meeting_copilot.kb.search import Mode, search
 from meeting_copilot.kb.store import (
     PreparedDocument,
     import_transcript,
@@ -32,7 +34,8 @@ from meeting_copilot.kb.store import (
 from meeting_copilot.kb.text import fts_document
 from meeting_copilot.mcp.server import MCPServer
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.transcripts import StoredSegment, save_meeting
+from meeting_copilot.rag.summary import transcript_text
+from meeting_copilot.transcripts import StoredSegment, load_segments, save_meeting
 
 BASE = "http://127.0.0.1:8765"
 WEB = {"X-MC-Client": "web"}
@@ -389,3 +392,59 @@ def test_secret_redaction_in_live_context_and_ask_stream(isolated_env: Path):
     assert llm.requests
     sent_sources = "\n".join(s.text for s in llm.requests[-1].sources)
     _assert_no_secrets(sent_sources)
+
+
+def test_bearer_needs_a_token_so_ordinary_words_survive():
+    for text in (
+        "Используем Bearer authentication",
+        "Bearer tokenization",
+        "bearer tokenization scheme",
+        "Bearer v2",
+    ):
+        assert redact_secrets(text) == text
+    assert redact_secrets("Authorization: bearer 9f8e7d6c5b4a39281706f5e4") == (
+        "Authorization: [REDACTED]"
+    )
+    assert redact_secrets("Bearer " + "x" * 40) == "[REDACTED]"
+    assert redact_secrets(f"Auth: {SECRET_BEARER}") == "Auth: [REDACTED]"
+
+
+def test_a_transcript_keeps_what_was_said_and_only_what_leaves_is_scrubbed(isolated_env: Path):
+    conn = open_db(isolated_env / "data" / "db.sqlite3")
+    embedder = FakeEmbedder()
+    said = f"ключ {SECRET_AWS}, схема Bearer authentication"
+    tr = isolated_env / "call.md"
+    tr.write_text(f"# Call\n\n[00:05] Я: {said}\n", encoding="utf-8")
+    mid, _ = import_transcript(conn, embedder, tr, max_bytes=2**20)
+    reindex_meeting(conn, embedder, mid)
+    reindex_all(conn, embedder)
+
+    segment = conn.execute(
+        "SELECT text, text_raw FROM segments WHERE meeting_id = ?", (mid,)
+    ).fetchone()
+    assert segment["text_raw"] == said and segment["text"] == said  # nothing lost
+    chunks = "\n".join(r[0] for r in conn.execute("SELECT text FROM chunks"))
+    assert SECRET_AWS not in chunks and "[REDACTED]" in chunks
+    assert "Bearer authentication" in chunks
+    prompt = transcript_text(load_segments(conn, mid))  # what a summary sends to the model
+    assert SECRET_AWS not in prompt and "Bearer authentication" in prompt
+
+    # A chunk written before 0.5.0 still holds a secret: search scrubs it on the way out.
+    doc = conn.execute(
+        "INSERT INTO documents (workspace, name, kind, sha256, size_bytes)"
+        " VALUES ('shared', 'old.txt', 'txt', ?, 10)",
+        ("d" * 64,),
+    ).lastrowid
+    cid = conn.execute(
+        "INSERT INTO chunks (document_id, workspace, ordinal, text, search_text)"
+        " VALUES (?, 'shared', 0, ?, ?)",
+        (doc, f"Старый {SECRET_GITHUB}", f"old.txt: Старый {SECRET_GITHUB}"),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO chunks_fts (rowid, stems) VALUES (?, ?)",
+        (cid, fts_document(f"old.txt: Старый {SECRET_GITHUB}")),
+    )
+    conn.commit()
+    (hit,) = search(conn, embedder, "Старый", mode=Mode.FTS, kinds=["document"])
+    assert hit.text == "Старый [REDACTED]"
+    conn.close()

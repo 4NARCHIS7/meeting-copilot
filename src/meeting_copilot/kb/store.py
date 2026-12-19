@@ -252,12 +252,8 @@ def _plan_meeting(
     updates: list[tuple[str, int]] = []
     segments: list[StoredSegment] = []
     for r in rows:
-        raw_text = redact_secrets(r["text_raw"])
-        text = (
-            redact_secrets(glossary.apply(raw_text))
-            if glossary is not None
-            else redact_secrets(r["text"])
-        )
+        # Segments keep what was said; secrets are scrubbed from the chunks made of them.
+        text = glossary.apply(r["text_raw"]) if glossary is not None else r["text"]
         if text != r["text"]:
             updates.append((text, r["id"]))
         segments.append(
@@ -265,8 +261,8 @@ def _plan_meeting(
                 Channel(r["channel"]), r["t_start"], r["t_end"], text, r["text_raw"], r["speaker"]
             )
         )
-    chunks = chunk_meeting(
-        segments, context=meeting_context(meeting["title"], meeting["started_at"])
+    chunks = redact_chunks(
+        chunk_meeting(segments, context=meeting_context(meeting["title"], meeting["started_at"]))
     )
     vectors = embedder.embed_passages([c.search_text for c in chunks])
     return _MeetingPlan(meeting_id, meeting["workspace"], updates, chunks, vectors)
@@ -337,10 +333,8 @@ def import_transcript(
             s.channel,
             s.t_start,
             s.t_end,
-            redact_secrets(
-                glossary.apply(redact_secrets(s.text_raw)) if glossary is not None else s.text
-            ),
-            redact_secrets(s.text_raw),
+            glossary.apply(s.text_raw) if glossary is not None else s.text,
+            s.text_raw,
             s.speaker,
         )
         for s in parsed.segments

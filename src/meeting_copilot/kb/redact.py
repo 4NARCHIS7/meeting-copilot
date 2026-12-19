@@ -22,8 +22,12 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----",
         re.DOTALL,
     ),
-    # 2. Bearer tokens
-    re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]{8,}=*"),
+    # 2. Bearer tokens. A token has a digit and 16+ characters, or is 40+ long: "Bearer
+    #    authentication" or "bearer tokenization" in a sentence is not one.
+    re.compile(
+        r"\bBearer\s+(?:(?=[A-Za-z0-9\-._~+/]*\d)[A-Za-z0-9\-._~+/]{16,}|[A-Za-z0-9\-._~+/]{40,})=*",
+        re.IGNORECASE,
+    ),
     # 3. OpenAI / Anthropic sk-* keys
     re.compile(r"\bsk-(?:proj-|ant-[A-Za-z0-9\-]+-)?[A-Za-z0-9_\-]{16,}\b"),
     # 4. GitHub tokens (ghp_*, gho_*, ghu_*, ghs_*, ghr_*, github_pat_*)

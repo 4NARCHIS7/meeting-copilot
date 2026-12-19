@@ -217,9 +217,9 @@ Design and trade-offs: [docs/decisions/0010-mcp-server-and-hitl-github-agent.md]
   `all` / `meeting` / `document` scopes.
 - **Deterministic Secret Redaction (`kb/redact.py`)**: linear-time patterns replace PEM
   private keys, `Bearer` tokens, `sk-*` keys, `ghp_*` / `github_pat_*` GitHub tokens, and
-  `AKIA*` AWS keys with `[REDACTED]` **before** chunking, embedding, SQLite persistence,
-  live context exposure, or MCP output. Run `uv run mc reindex` to scrub legacy chunks in
-  an existing database.
+  `AKIA*` AWS keys with `[REDACTED]` before chunking and embedding, in what is sent to a
+  model, in live context, export and MCP output. A meeting's own transcript keeps what was
+  said. Search scrubs older chunks on the way out; `uv run mc reindex` rewrites them.
 - **Editable IT Glossary (`mc glossary` & `/api/glossary`)**: terms live in SQLite
   (`glossary_terms`, migration `0011`) with live Web UI hot-reload into active calls.
   `Glossary.apply()` uses explicit word-boundary variants and safe suffix rules only for
