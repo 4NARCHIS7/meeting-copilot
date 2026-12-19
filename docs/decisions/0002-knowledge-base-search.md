@@ -19,6 +19,9 @@ small: a year of meetings is tens of thousands of chunks.
 - **Vectors:** `intfloat/multilingual-e5-small` (MIT, 384-d) on ONNX Runtime, CPU only, revision
   pinned. Stored as float32 BLOBs, searched by brute force in numpy. The model name is recorded
   in the database, and vectors from different models are never mixed (`mc reindex --all`).
+  The matrix stays in memory; after a write the next search reads only the new chunks and
+  drops deleted ones (migration 0010: 8,000 chunks, 37 ms for a full read, 4 ms after a new
+  document).
 - **Fusion:** Reciprocal Rank Fusion, `1 / (60 + rank)` from each list, so BM25 scores and
   cosines never need to be calibrated against each other. A third list, weighted 2x, holds
   chunks that contain every identifier of the question (a token with a digit: `INC-4821`,
