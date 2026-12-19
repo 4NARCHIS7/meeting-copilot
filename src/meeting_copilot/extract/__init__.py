@@ -21,6 +21,7 @@ from pathlib import PurePath
 from typing import Any
 
 from meeting_copilot.constants import MIB
+from meeting_copilot.notes import Note
 
 MAX_DOCUMENT_CHARS = 2_000_000  # text kept per document, whatever its kind
 
@@ -135,7 +136,7 @@ class Extracted:
     parts: list[Part] = field(default_factory=list)
     pages: int | None = None  # PDF pages, slides or sheets
     ocr_pages: list[int] = field(default_factory=list)  # 1-based pages that are pictures
-    notes: list[str] = field(default_factory=list)  # what was left out, for the user
+    notes: list[Note] = field(default_factory=list)  # what was left out, for the user
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -147,7 +148,7 @@ class Extracted:
             parts=[Part(**p) for p in data["parts"]],
             pages=data["pages"],
             ocr_pages=list(data["ocr_pages"]),
-            notes=list(data["notes"]),
+            notes=[Note(**n) for n in data["notes"]],
         )
 
     @property

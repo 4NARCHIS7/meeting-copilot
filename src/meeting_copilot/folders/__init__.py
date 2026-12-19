@@ -11,11 +11,13 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from meeting_copilot import notes
 from meeting_copilot.db import inserted_id
+from meeting_copilot.notes import Note
 
 # Never connected: the whole disk, system locations, and folders that hold everything.
 _SYSTEM_PREFIXES = (
@@ -51,6 +53,7 @@ class Folder:
     synced_at: str | None
     sync_ms: int | None
     error: str | None
+    error_notes: list[Note] = field(default_factory=list)  # the error as codes, for the UI
 
     @property
     def name(self) -> str:
@@ -58,7 +61,9 @@ class Folder:
 
 
 def _row(r: sqlite3.Row) -> Folder:
-    return Folder(r["id"], r["path"], r["synced_at"], r["sync_ms"], r["error"])
+    return Folder(
+        r["id"], r["path"], r["synced_at"], r["sync_ms"], r["error"], notes.load(r["error_codes"])
+    )
 
 
 def _inside(child: Path, parent: Path) -> bool:
@@ -179,11 +184,17 @@ def folder_file_of(conn: sqlite3.Connection, document_id: int) -> str | None:
 
 
 def problem_files(conn: sqlite3.Connection, folder_id: int, limit: int = 200) -> list[dict]:
-    """Files that are not (fully) searchable, with the reason: for `mc folders show`."""
+    """Files that are not (fully) searchable, with the reason: in English (``reason``) for
+    `mc folders show`, as notes (``notes``) for the web UI."""
     rows = conn.execute(
-        "SELECT rel_path, kind, status, reason, ocr_pending FROM folder_files"
+        "SELECT rel_path, kind, status, reason, reason_codes, ocr_pending FROM folder_files"
         " WHERE folder_id = ? AND (status != 'indexed' OR reason IS NOT NULL)"
         " ORDER BY status, rel_path LIMIT ?",
         (folder_id, limit),
     ).fetchall()
-    return [dict(r) for r in rows]
+    found = []
+    for r in rows:
+        item = dict(r)
+        item["notes"] = notes.load(item.pop("reason_codes"))
+        found.append(item)
+    return found

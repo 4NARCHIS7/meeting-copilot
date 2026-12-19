@@ -17,6 +17,7 @@ from meeting_copilot.extract import ExtractError, Limits, extract_bytes, ocr
 from meeting_copilot.extract import worker as worker_module
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.kb.reader import OcrCache, hash_fd, read_file
+from meeting_copilot.notes import Note
 
 
 @pytest.fixture
@@ -222,7 +223,7 @@ def test_without_recognition_scans_are_counted_as_pending(tmp_path):
         finally:
             os.close(fd)
     assert out.chunks == [] and out.ocr_total == 2 and out.ocr_pending == 2
-    assert out.notes == ["recognising the first 2 of 3 scanned pages"]
+    assert out.notes == [Note("ocr_first_pages", 2, 3)]
 
 
 def test_slides_are_cited_as_slides_and_sheets_by_rows(tmp_path):

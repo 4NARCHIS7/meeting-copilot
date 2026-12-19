@@ -19,6 +19,7 @@ from meeting_copilot.kb.store import (
     KnowledgeBaseError,
     NotFoundError,
 )
+from meeting_copilot.notes import Note
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.summary import SummaryBudgetError
 from meeting_copilot.stt.base import EngineUnavailableError
@@ -41,6 +42,38 @@ UNREADABLE = {
     "quota": "документ не помещается в лимит фрагментов поиска",
 }
 UNREADABLE_OTHER = "файл не удалось прочитать"
+
+# The notes of notes.TEXTS, in Russian; {n} and {total} are the note's numbers.
+NOTE_TEXTS = {
+    "hidden_slides": "скрытые слайды не прочитаны: {n}",
+    "hidden_sheets": "скрытые листы не прочитаны: {n}",
+    "hidden_rows": "скрытые строки не прочитаны: {n}",
+    "text_cut": "текст обрезан по лимиту размера",
+    "ocr_first_pages": "распознаются первые {n} из {total} отсканированных страниц",
+    "larger_than_mb": "файл больше {n} МБ",
+    "symlink": "символическая ссылка: по ссылкам папка не ходит",
+    "no_text": UNREADABLE["no_text"],
+    "ocr_waiting": "ждёт распознавания текста",
+    "ocr_unavailable": (
+        "ждёт распознавания текста: нужен macOS и дополнение ocr (uv sync --extra ocr)"
+    ),
+    "ocr_off": "ждёт распознавания текста: распознавание выключено (MC_FOLDERS_OCR=false)",
+    "ocr_failed": "распознать текст не удалось",
+    "typed_pages_kept": "напечатанные страницы по-прежнему находятся поиском",
+    "retry": "попытка {n} из {total}, следующая при следующей проверке",
+    "gave_up": "неудачных попыток подряд: {n}",
+    "folder_unavailable": "папка недоступна",
+    "too_many_files": "в папке больше {n} файлов: прочитаны не все, ничего не удалено",
+    "internal": "внутренняя ошибка, подробности в логе",
+}
+# A connected folder's file without notes (written before they had codes): its status.
+FILE_STATUS = {
+    "failed": "не удалось прочитать",
+    "skipped": "пропущен",
+    "ocr": "ждёт распознавания текста",
+    "indexed": "прочитан с замечаниями",
+}
+FOLDER_FAILED = "Папку не удалось проверить, подробности в логе"
 
 
 class UserError(Exception):
@@ -95,6 +128,26 @@ def user_message(exc: BaseException) -> str:
     if isinstance(exc, AudioDecodeError):
         return f"Не удалось прочитать аудио ({exc})"
     return INTERNAL
+
+
+def note_text(note: Note) -> str:
+    """One note in Russian. A detail from the system (an OS error) is kept as it is; an
+    unreadable file's English message is not: its code says it in Russian."""
+    template = NOTE_TEXTS.get(note.code)
+    if template is None:
+        return UNREADABLE.get(note.code, UNREADABLE_OTHER)
+    text = template.format(n=note.n, total=note.total)
+    return f"{text} ({note.detail})" if note.detail else text
+
+
+def file_reason(status: str, notes: list[Note]) -> str:
+    """Why a connected folder's file is not (fully) searchable, in Russian."""
+    return "; ".join(note_text(n) for n in notes) or FILE_STATUS.get(status, status)
+
+
+def folder_error(notes: list[Note]) -> str:
+    """Why a connected folder was not (fully) read, in Russian."""
+    return _sentence("; ".join(note_text(n) for n in notes)) or FOLDER_FAILED
 
 
 def _sentence(text: str) -> str:

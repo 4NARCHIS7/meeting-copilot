@@ -26,6 +26,7 @@ from defusedxml.ElementTree import fromstring, iterparse
 
 from meeting_copilot.constants import MAX_SECTION_CHARS, MIB
 from meeting_copilot.extract import Extracted, ExtractError, Limits, Part
+from meeting_copilot.notes import Note
 
 # ------------------------------------------------------------------------ package
 
@@ -455,7 +456,7 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
             label = "Сноски" if kind.endswith("/footnotes") else "Концевые сноски"
             if (part := budget.part(text, section=label)) is not None:
                 parts.append(part)
-    notes = ["text cut at the size limit"] if budget.cut else []
+    notes = [Note("text_cut")] if budget.cut else []
     return Extracted(kind="docx", parts=[p for p in parts if p.text], notes=notes)
 
 
@@ -580,11 +581,11 @@ def extract_pptx(data: bytes, limits: Limits) -> Extracted:
         text = _clean("\n\n".join(lines))
         if text and (part := budget.part(text, page=number, section=title)) is not None:
             parts.append(part)
-    notes = []
+    notes: list[Note] = []
     if hidden:
-        notes.append(f"hidden slides left out: {hidden}")
+        notes.append(Note("hidden_slides", hidden))
     if budget.cut:
-        notes.append("text cut at the size limit")
+        notes.append(Note("text_cut"))
     return Extracted(kind="pptx", parts=parts, pages=len(slides), notes=notes)
 
 
@@ -698,7 +699,7 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
     date1904 = pr is not None and _attr(pr, "date1904") in ("1", "true")
 
     parts: list[Part] = []
-    notes: list[str] = []
+    notes: list[Note] = []
     budget = _Budget(limits.max_chars)
     cells_seen = 0
     sheets = list(_descendants(book, "sheet"))
@@ -754,11 +755,11 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
             )
         parts.extend(_row_parts(name, rows, budget))
     if hidden:
-        notes.append(f"hidden sheets left out: {hidden}")
+        notes.append(Note("hidden_sheets", hidden))
     if hidden_rows:
-        notes.append(f"hidden rows left out: {hidden_rows}")
+        notes.append(Note("hidden_rows", hidden_rows))
     if budget.cut:
-        notes.append("text cut at the size limit")
+        notes.append(Note("text_cut"))
     return Extracted(kind="xlsx", parts=parts, pages=len(sheets) - hidden, notes=notes)
 
 

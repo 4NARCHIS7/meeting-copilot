@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from contextlib import closing
 
@@ -51,7 +52,8 @@ def test_folders_are_listed_synced_on_request_and_their_problems_shown(local):
     assert client.post(f"/api/folders/{folder.id}/sync", headers=WEB).status_code == 202
     synced = wait_synced(client, folder.id)
     assert synced["stats"]["indexed"] == 4 and synced["error"] is None
-    assert any(p["rel_path"] == "deck/roadmap.pptx" for p in synced["problems"])
+    problems = {p["rel_path"]: p["reason"] for p in synced["problems"]}
+    assert problems["deck/roadmap.pptx"] == "скрытые слайды не прочитаны: 1"  # Russian, by code
     assert client.get("/api/folders/999").status_code == 404
     assert client.post("/api/folders/999/sync", headers=WEB).status_code == 404
 
@@ -132,3 +134,31 @@ def test_folder_benchmark_runs_offline(isolated_env, capsys):
     assert renamed.report["linked"] == 1 and deleted.report["removed"] == 1
     assert main(["bench-folders", "--sets", "1", "--scans", "0", "--embedding", "fake"]) == 0
     assert "Unchanged folder" in capsys.readouterr().out
+
+
+def test_folder_problems_and_errors_reach_the_ui_in_russian(local, isolated_env):
+    client, folder, root, _ = local
+    (root / "broken.docx").write_bytes(b"PK\x03\x04 not really a zip")
+    settle(root / "broken.docx")
+    client.post(f"/api/folders/{folder.id}/sync", headers=WEB)
+    problems = {p["rel_path"]: p for p in wait_synced(client, folder.id)["problems"]}
+    assert problems["broken.docx"]["status"] == "failed"
+    assert problems["broken.docx"]["reason"] == "файл повреждён, прочитать его не удалось"
+    assert "notes" not in problems["broken.docx"]
+    db_path = load_settings(data_dir=isolated_env / "data").db_path
+    with closing(open_db(db_path)) as conn:  # a row from before the codes
+        conn.execute("UPDATE folder_files SET reason_codes = NULL WHERE rel_path = 'broken.docx'")
+        conn.commit()
+    reasons = {
+        p["rel_path"]: p["reason"]
+        for p in client.get(f"/api/folders/{folder.id}").json()["problems"]
+    }
+    assert reasons["broken.docx"] == "не удалось прочитать"
+
+    shutil.rmtree(root)
+    client.post(f"/api/folders/{folder.id}/sync", headers=WEB)
+    deadline = time.monotonic() + 30
+    while (f := client.get(f"/api/folders/{folder.id}").json())["error"] is None:
+        assert time.monotonic() < deadline, "the pass did not finish"
+        time.sleep(0.05)
+    assert f["error"].startswith("Папка недоступна (")  # the OS's own words in brackets

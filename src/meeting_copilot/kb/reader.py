@@ -23,6 +23,7 @@ from meeting_copilot.extract import (
 )
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.kb.chunking import Chunk, chunk_markdown, chunk_parts, chunk_plain_text
+from meeting_copilot.notes import Note
 
 UNITS = {"pptx": "слайд"}  # what Part.page counts; PDF pages otherwise ("стр.")
 
@@ -69,7 +70,7 @@ class ReadResult:
     ocr_total: int = 0  # pages that are pictures of text (to be read, up to the limit)
     ocr_done: int = 0  # of those, how many have their text (recognised now or cached)
     ocr_read_now: int = 0  # recognised during this call (the slow part)
-    notes: list[str] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
 
     @property
     def ocr_pending(self) -> int:
@@ -110,9 +111,7 @@ def read_file(
     wanted = extracted.ocr_pages[:ocr_max_pages]
     notes = list(extracted.notes)
     if len(extracted.ocr_pages) > len(wanted):
-        notes.append(
-            f"recognising the first {len(wanted)} of {len(extracted.ocr_pages)} scanned pages"
-        )
+        notes.append(Note("ocr_first_pages", len(wanted), len(extracted.ocr_pages)))
     parts = list(extracted.parts)
     done = read_now = 0
     for page in wanted:
