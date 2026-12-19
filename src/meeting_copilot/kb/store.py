@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from meeting_copilot.audio import Channel
+from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
 from meeting_copilot.db import inserted_id, read_snapshot
 from meeting_copilot.extract import (
     MAX_DOCUMENT_CHARS,
@@ -52,7 +53,6 @@ SUPPORTED_SUFFIXES = {".md": "md", ".markdown": "md", ".txt": "txt", ".pdf": "pd
 # PowerPoint, Excel and pictures, parsed in the isolated worker, scans recognised.
 EXTENDED_SUFFIXES = frozenset(SUFFIX_KINDS)
 MAX_PDF_PAGES = 300
-MAX_NAME_CHARS = 200
 
 
 class KnowledgeBaseError(RuntimeError):
@@ -283,7 +283,7 @@ def import_transcript(
 
     if path.stat().st_size > max_bytes:
         raise DocumentError(
-            _safe_name(path), f"larger than {max_bytes / 2**20:.0f} MB", code="too_large"
+            _safe_name(path), f"larger than {max_bytes / MIB:.0f} MB", code="too_large"
         )
     parsed = parse_transcript(
         _decode_text(path.read_bytes(), _safe_name(path)), default_title=path.stem
@@ -327,7 +327,7 @@ def _safe_name(path: Path) -> str:
     """File name only (no directories, even Windows-style), no control characters."""
     raw = path.name.replace("\\", "/").rsplit("/", 1)[-1]
     name = re.sub(r"[\x00-\x1f\x7f]", "", raw).strip() or "document"
-    return name[:MAX_NAME_CHARS]
+    return name[:MAX_TITLE_CHARS]
 
 
 def _decode_text(data: bytes, name: str) -> str:
@@ -412,7 +412,7 @@ def prepare_document(
     if size > max_bytes:  # checked before reading anything into memory
         raise DocumentError(
             name,
-            f"{size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB",
+            f"{size / MIB:.1f} MB, the limit is {max_bytes / MIB:.0f} MB",
             code="too_large",
         )
     data = path.read_bytes()
@@ -441,7 +441,7 @@ def _prepare_extended(
     if size > max_bytes:
         raise DocumentError(
             name,
-            f"{size / 2**20:.1f} MB, the limit is {max_bytes / 2**20:.0f} MB",
+            f"{size / MIB:.1f} MB, the limit is {max_bytes / MIB:.0f} MB",
             code="too_large",
         )
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -575,7 +575,7 @@ def save_folder_document(
                 "INSERT INTO documents (workspace, name, kind, sha256, size_bytes, pages,"
                 " uploaded) VALUES (?, ?, ?, ?, ?, ?, 0)"
                 " ON CONFLICT (workspace, sha256) DO NOTHING",
-                (SHARED, name[:MAX_NAME_CHARS], kind, sha256, size, pages),
+                (SHARED, name[:MAX_TITLE_CHARS], kind, sha256, size, pages),
             )
             if cur.rowcount == 1:
                 document_id = inserted_id(cur)

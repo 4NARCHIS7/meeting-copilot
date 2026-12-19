@@ -3,7 +3,7 @@
 // "answer" event replaces it with the server-verified text and structured citations.
 
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
-import { configChanged, postStream } from "./api.mjs";
+import { MAX_QUESTION_CHARS, configChanged, postStream } from "./api.mjs";
 import { ErrorBox, html, sourceHref } from "./ui.mjs";
 
 // "[2]" markers become buttons that highlight the matching citation card.
@@ -113,7 +113,7 @@ export function AskPanel({ liveSessionId, placeholder, onJump, examples }) {
   return html`
     <section class="ask">
       <form onSubmit=${submit}>
-        <textarea rows="2" maxlength="1000" placeholder=${placeholder || "Спросите базу знаний…"}
+        <textarea rows="2" maxlength=${MAX_QUESTION_CHARS} placeholder=${placeholder || "Спросите базу знаний…"}
           aria-label="Вопрос"
           value=${question} onInput=${(e) => setQuestion(e.currentTarget.value)}
           onKeyDown=${(e) => {

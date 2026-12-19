@@ -64,6 +64,7 @@ def test_first_pass_indexes_every_kind_and_skips_junk(env):
     conn, _root, folder, ex = env
     report = run(conn, folder, ex)
     assert (report.files, report.added, report.failed, report.error) == (4, 4, 0, None)
+    assert report.ignored == 1 and "1 of other kinds not read" in report.summary()  # photo.raw
     assert files(conn, folder) == {
         "runbook.docx": "indexed",
         "deck/roadmap.pptx": "indexed",

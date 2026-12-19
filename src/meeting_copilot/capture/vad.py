@@ -19,9 +19,10 @@ from typing import Protocol
 
 import numpy as np
 
+from meeting_copilot.constants import SAMPLE_RATE
+
 log = logging.getLogger("meeting_copilot.capture.vad")
 
-SAMPLE_RATE = 16_000
 WINDOW = 512  # samples per decision: 32 ms at 16 kHz, the only window Silero takes
 _CONTEXT = 64  # Silero also sees the last 64 samples of the previous window
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from meeting_copilot.config import Settings
+from meeting_copilot.constants import ID_HEX_CHARS
 from meeting_copilot.db import connect, read_snapshot
 from meeting_copilot.rag.llm import LLMError, LLMProvider
 from meeting_copilot.rag.summary import MeetingSummary, SummaryBudgetError, summarize_segments
@@ -308,7 +309,7 @@ class LiveHub:
             for other in replaced:
                 other.stop()
             session = LiveSession(
-                uuid.uuid4().hex[:12], title, source, meeting_id, owner, address=address
+                uuid.uuid4().hex[:ID_HEX_CHARS], title, source, meeting_id, owner, address=address
             )
             self._sessions[session.id] = session
             return session

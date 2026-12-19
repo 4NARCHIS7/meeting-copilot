@@ -14,7 +14,7 @@ from pathlib import Path
 import av
 import numpy as np
 
-SAMPLE_RATE = 16_000
+from meeting_copilot.constants import SAMPLE_RATE
 
 
 class Channel(StrEnum):

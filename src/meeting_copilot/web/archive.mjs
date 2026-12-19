@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 import { formatDate, formatTime, getJSON, send } from "./api.mjs";
 import { Empty, ErrorBox, SegmentLine, Spinner, SummaryView, html, useReconnects } from "./ui.mjs";
 
+const JUMP_DELAY_MS = 50; // a link to a moment scrolls after the transcript is in the page
+
 export function ArchiveList({ demo }) {
   const [meetings, setMeetings] = useState(null);
   const [error, setError] = useState(null);
@@ -71,7 +73,7 @@ export function MeetingView({ id, at, demo }) {
 
   useEffect(() => {
     if (!data || at == null) return undefined;
-    const timer = setTimeout(() => jump(at), 50); // after the transcript is in the page
+    const timer = setTimeout(() => jump(at), JUMP_DELAY_MS);
     return () => clearTimeout(timer);
   }, [data, at]);
 

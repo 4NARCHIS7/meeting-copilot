@@ -31,6 +31,7 @@ from meeting_copilot.bench.office import (
     pptx_bytes,
     xlsx_bytes,
 )
+from meeting_copilot.constants import MIB
 from meeting_copilot.db import open_db
 from meeting_copilot.extract import ocr
 from meeting_copilot.extract.worker import Extractor
@@ -192,7 +193,7 @@ def run_folder_bench(embedder: Embedder, *, sets: int = 20, scans: int = 3) -> F
         chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         conn.close()
     return FolderBench(
-        created_at=datetime.now().isoformat(timespec="seconds"),
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         embedding=embedder.name,
         ocr=ocr.installed(),
         files=files,
@@ -211,7 +212,7 @@ def render_markdown(bench: FolderBench) -> str:
         f"Embedding: `{bench.embedding}`. OCR: {'Vision' if bench.ocr else 'not available'}.",
         f"Folder: {total_files} files ("
         + ", ".join(f"{n} {k}" for k, n in bench.files.items())
-        + f"), {bench.bytes / 2**20:.1f} MB, {bench.chunks} chunks after the passes.",
+        + f"), {bench.bytes / MIB:.1f} MB, {bench.chunks} chunks after the passes.",
         "",
         "| Pass | Time, s | Files read | Added | Changed | Renamed/copied | Removed | OCR pages |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -235,7 +236,7 @@ def render_markdown(bench: FolderBench) -> str:
 
 def save_report(bench: FolderBench, directory: Path) -> tuple[Path, Path]:
     directory.mkdir(parents=True, exist_ok=True)
-    stamp = bench.created_at.replace(":", "").replace("-", "")
+    stamp = bench.created_at[:19].replace(":", "").replace("-", "")  # local, no offset
     md = directory / f"folders-{stamp}.md"
     js = directory / f"folders-{stamp}.json"
     md.write_text(render_markdown(bench), encoding="utf-8")

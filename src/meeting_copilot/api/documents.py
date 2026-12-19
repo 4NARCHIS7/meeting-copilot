@@ -10,6 +10,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from meeting_copilot.api.context import DEMO_FULL, AppContext, save_limited, upload_name
+from meeting_copilot.constants import MIB
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.kb.store import (
     KnowledgeBaseError,
@@ -128,7 +129,7 @@ def routes(ctx: AppContext) -> APIRouter:
             with db() as conn:
                 sandbox_room(conn, scope.own)
         with upload_slot(request):
-            doc = read_document(file, name, settings.max_document_mb * 2**20)
+            doc = read_document(file, name, settings.max_document_mb * MIB)
             # Demo: embeddings take the CPU, so documents are stored one at a time. The
             # lock also makes "check the sandbox limits, then add" one step: a visitor's
             # parallel uploads cannot all pass the check before any of them is added.

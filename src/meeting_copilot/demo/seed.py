@@ -43,8 +43,6 @@ REPLAY_CHECKPOINT_WORDS = 120
 
 @dataclass
 class SeedReport:
-    meetings_imported: int = 0
-    documents_added: int = 0
     summaries: int = 0
     replay_summaries: int = 0
     answers: int = 0

@@ -30,13 +30,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
 from meeting_copilot.extract import ExtractError, kind_of, ocr
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.folders import Folder, get_folder
 from meeting_copilot.folders.scan import Scan, Seen, open_beneath, open_root, scan_folder
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.reader import OcrCache, ReadResult, hash_fd, read_file
-from meeting_copilot.kb.store import MAX_NAME_CHARS, save_folder_document
+from meeting_copilot.kb.store import save_folder_document
 from meeting_copilot.workspace import SHARED
 
 log = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ class SyncReport:
     path: str
     error: str | None = None  # the folder could not be read at all; nothing was changed
     files: int = 0  # supported files the walk found
+    ignored: int = 0  # files of kinds we do not read (not counted in files)
     unchanged: int = 0
     added: int = 0  # new content parsed and embedded
     updated: int = 0  # an existing path with new content, parsed and embedded
@@ -103,6 +105,8 @@ class SyncReport:
             parts.append(f"{self.ocr_pages} pages recognised, {self.ocr_waiting} files waiting")
         if self.pending:
             parts.append(f"{self.pending} still being written")
+        if self.ignored:
+            parts.append(f"{self.ignored} of other kinds not read")
         return ", ".join(parts) + f" in {self.seconds:.2f} s"
 
 
@@ -114,7 +118,7 @@ def display_name(folder_path: str, rel_path: str) -> str:
     and the path inside it ("Документы/Проект/roadmap.pptx"), never the absolute path.
     Too long a path keeps its end: the file name says the most."""
     name = _CONTROL.sub("", f"{Path(folder_path).name}/{rel_path}")
-    return name if len(name) <= MAX_NAME_CHARS else "…" + name[-(MAX_NAME_CHARS - 1) :]
+    return name if len(name) <= MAX_TITLE_CHARS else "…" + name[-(MAX_TITLE_CHARS - 1) :]
 
 
 def _excluded(folder_path: str, data_dir: Path | None) -> frozenset[str]:
@@ -244,7 +248,7 @@ class _Pass:
                     self.folder.id,
                     seen,
                     status="skipped",
-                    reason=f"larger than {limits.max_bytes // 2**20} MB",
+                    reason=f"larger than {limits.max_bytes // MIB} MB",
                 )
             r.skipped += 1
             return
@@ -571,7 +575,7 @@ def sync_folder(
         scan = scan_folder(
             root_fd, max_files=options.max_files, exclude=_excluded(folder.path, data_dir)
         )
-        r.files, r.complete = len(scan.files), scan.complete
+        r.files, r.ignored, r.complete = len(scan.files), scan.ignored, scan.complete
         existing = {
             row["rel_path"]: row
             for row in conn.execute("SELECT * FROM folder_files WHERE folder_id = ?", (folder.id,))
@@ -625,7 +629,7 @@ def extractor_from(settings) -> Extractor:
     from meeting_copilot.extract import Limits
 
     return Extractor(
-        Limits(max_bytes=settings.folders_max_file_mb * 2**20),
+        Limits(max_bytes=settings.folders_max_file_mb * MIB),
         timeout_s=settings.folders_parse_timeout_s,
         ocr_languages=tuple(settings.folders_ocr_languages.split(",")),
     )

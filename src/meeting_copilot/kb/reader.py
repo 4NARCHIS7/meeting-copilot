@@ -12,6 +12,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 
+from meeting_copilot.constants import MIB
 from meeting_copilot.extract import (
     TEXT_KINDS,
     Extracted,
@@ -30,10 +31,10 @@ def hash_fd(fd: int, max_bytes: int) -> tuple[str, int]:
     """SHA-256 and size of an opened file, read from its start (pread: the offset is
     shared with the worker, so it is never moved)."""
     digest, offset = hashlib.sha256(), 0
-    while chunk := os.pread(fd, 1 << 20, offset):
+    while chunk := os.pread(fd, MIB, offset):
         offset += len(chunk)
         if offset > max_bytes:
-            raise ExtractError("too_large", f"larger than {max_bytes // 2**20} MB")
+            raise ExtractError("too_large", f"larger than {max_bytes // MIB} MB")
         digest.update(chunk)
     return digest.hexdigest(), offset
 
@@ -77,10 +78,10 @@ class ReadResult:
 
 def _text_file(fd: int, kind: str, name: str, max_bytes: int) -> list[Chunk]:
     data = bytearray()
-    while chunk := os.pread(fd, 1 << 20, len(data)):
+    while chunk := os.pread(fd, MIB, len(data)):
         data += chunk
         if len(data) > max_bytes:
-            raise ExtractError("too_large", f"larger than {max_bytes // 2**20} MB")
+            raise ExtractError("too_large", f"larger than {max_bytes // MIB} MB")
     sniff(bytes(data[:1024]), kind)
     text = decode_text(bytes(data))
     if kind == "md":

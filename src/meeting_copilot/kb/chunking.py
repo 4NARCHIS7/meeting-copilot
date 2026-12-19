@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from meeting_copilot.constants import MAX_SECTION_CHARS
 from meeting_copilot.extract import Part
 from meeting_copilot.transcripts import StoredSegment, format_timestamp
 
@@ -25,7 +26,6 @@ TARGET_WORDS = 150
 MAX_WORDS = 220
 MAX_CHUNK_CHARS = 2000  # normal text reaches MAX_WORDS long before this
 MAX_HEADING_CHARS = 100  # one heading in a section path
-MAX_SECTION_CHARS = 200  # the whole path: it is shown, and quoted in every prompt
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")  # closing #'s are stripped in code, not here

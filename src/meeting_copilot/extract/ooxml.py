@@ -24,6 +24,7 @@ from xml.etree.ElementTree import Element
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring, iterparse
 
+from meeting_copilot.constants import MAX_SECTION_CHARS, MIB
 from meeting_copilot.extract import Extracted, ExtractError, Limits, Part
 
 # ------------------------------------------------------------------------ package
@@ -94,7 +95,7 @@ class SafeZip:
         lim = self.limits
         if info.file_size > lim.max_part_bytes:
             raise ExtractError("too_large", f"part {info.filename} is over the size limit")
-        if info.file_size > 2**20 and info.file_size > lim.max_ratio * max(info.compress_size, 1):
+        if info.file_size > MIB and info.file_size > lim.max_ratio * max(info.compress_size, 1):
             raise ExtractError(
                 "too_large", f"part {info.filename} is compressed suspiciously well (zip bomb?)"
             )
@@ -170,7 +171,6 @@ def _main_part(z: SafeZip, rel_suffix: str, default: str) -> str:
 
 # As kb.chunking (not imported here: the worker loads only what parsing needs).
 MAX_HEADING_CHARS = 100  # one heading, slide title or sheet name
-MAX_SECTION_CHARS = 200  # a whole heading path
 
 
 def _clip(text: str, limit: int) -> str:
@@ -626,7 +626,8 @@ def _date_styles(styles: Element | None) -> set[int]:
 
 
 def _excel_date(serial: float, date1904: bool) -> str:
-    base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)
+    # An Excel serial date is a wall-clock date with no zone, and so is what we print.
+    base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)  # noqa: DTZ001
     try:
         moment = base + timedelta(days=serial)
     except (OverflowError, ValueError):

@@ -10,11 +10,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from meeting_copilot.api.context import AppContext, sse
+from meeting_copilot.constants import MAX_QUESTION_CHARS
 from meeting_copilot.demo import cache
 from meeting_copilot.demo.limits import give_back_quota, take_quota
 from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.kb.search import SearchHit
-from meeting_copilot.rag.answer import MAX_QUESTION_CHARS, AskEvent, ask, refusal
+from meeting_copilot.rag.answer import AskEvent, ask, refusal
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
 from meeting_copilot.ui_text import INTERNAL, llm_failed, user_message

@@ -17,6 +17,7 @@ from meeting_copilot.api.context import (
     save_limited,
     upload_name,
 )
+from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.jobs import UPLOADS_DIR, Job
 from meeting_copilot.kb.store import KnowledgeBaseError, NotFoundError, reindex_meeting
@@ -157,7 +158,7 @@ def routes(ctx: AppContext) -> APIRouter:
     def upload_audio(
         request: Request,
         file: Annotated[UploadFile, File()],
-        title: Annotated[str, Form(max_length=200)] = "",
+        title: Annotated[str, Form(max_length=MAX_TITLE_CHARS)] = "",
         split_stereo: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         scope = scope_of(request)
@@ -176,7 +177,7 @@ def routes(ctx: AppContext) -> APIRouter:
         stored = uploads / f"{uuid.uuid4().hex}{suffix}"
         with upload_slot(request):
             try:
-                save_limited(file, stored, settings.max_audio_mb * 2**20)
+                save_limited(file, stored, settings.max_audio_mb * MIB)
             except BaseException:  # too large, or the disk is full: no half-written file
                 stored.unlink(missing_ok=True)
                 raise

@@ -33,10 +33,11 @@ import time
 from dataclasses import asdict
 from typing import Any
 
+from meeting_copilot.constants import MIB
 from meeting_copilot.extract import Extracted, ExtractError, Limits
 
 RECYCLE_AFTER = 200
-MAX_RESPONSE_BYTES = 64 * 2**20
+MAX_RESPONSE_BYTES = 64 * MIB
 _LEN = struct.Struct("!I")
 ADDRESS_SPACE_BYTES = 3 * 2**30  # Linux only: macOS does not enforce RLIMIT_AS
 
@@ -203,7 +204,7 @@ def _recv_exact(sock: socket.socket, n: int, deadline: float) -> bytes:
         if left <= 0:
             raise TimeoutError
         sock.settimeout(left)
-        chunk = sock.recv(min(n - len(buf), 1 << 20))
+        chunk = sock.recv(min(n - len(buf), MIB))
         if not chunk:
             raise EOFError("worker closed the socket")
         buf += chunk
@@ -257,13 +258,13 @@ def _read_fd(fd: int, max_bytes: int) -> bytes:
     chunks, total = [], 0
     offset = 0
     while True:
-        chunk = os.pread(fd, 1 << 20, offset)
+        chunk = os.pread(fd, MIB, offset)
         if not chunk:
             break
         offset += len(chunk)
         total += len(chunk)
         if total > max_bytes:
-            raise ExtractError("too_large", f"larger than {max_bytes // 2**20} MB")
+            raise ExtractError("too_large", f"larger than {max_bytes // MIB} MB")
         chunks.append(chunk)
     return b"".join(chunks)
 

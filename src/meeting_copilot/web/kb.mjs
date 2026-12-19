@@ -1,7 +1,7 @@
 // Knowledge base: documents, uploads (documents and meeting audio), questions to the base.
 
 import { useEffect, useState } from "./vendor/preact-hooks.mjs";
-import { every, formatDate, getJSON, send, upload } from "./api.mjs";
+import { MAX_TITLE_CHARS, every, formatDate, getJSON, send, upload } from "./api.mjs";
 import { AskPanel } from "./ask.mjs";
 import { Empty, ErrorBox, Spinner, html, useReconnects } from "./ui.mjs";
 
@@ -14,6 +14,8 @@ export function placeLabel(kind, page) {
   return page ? `${kind === "pptx" ? "слайд" : "стр."} ${page}` : "";
 }
 const AUDIO_TYPES = ".wav,.m4a,.mp3,.ogg,.opus,.flac,.aac,.webm";
+const JOB_POLL_MS = 1500; // a transcription job: its progress line moves at this pace
+const FOLDERS_POLL_MS = 4000; // connected folders: passes run in the background
 
 function DocumentUpload({ onDone, demo }) {
   const [results, setResults] = useState([]);
@@ -68,7 +70,7 @@ function AudioUpload() {
   const jobState = job?.state;
   useEffect(() => {
     if (!jobId || jobState === "done" || jobState === "error") return undefined;
-    return every(1500, async () => {
+    return every(JOB_POLL_MS, async () => {
       try {
         setJob((await getJSON(`/api/jobs/${jobId}`)).job);
         setError(null);
@@ -97,7 +99,7 @@ function AudioUpload() {
   return html`
     <form class="audio-form" onSubmit=${submit}>
       <input type="file" name="audio" accept=${AUDIO_TYPES} required aria-label="Аудиофайл встречи" />
-      <input type="text" placeholder="Название (необязательно)" maxlength="200"
+      <input type="text" placeholder="Название (необязательно)" maxlength=${MAX_TITLE_CHARS}
         aria-label="Название встречи, необязательно"
         value=${title} onInput=${(e) => setTitle(e.currentTarget.value)} />
       <label class="check"><input type="checkbox" checked=${stereo}
@@ -168,7 +170,7 @@ function FoldersPanel() {
       .catch(setError);
   useEffect(() => {
     load();
-    return every(4000, load); // passes run in the background
+    return every(FOLDERS_POLL_MS, load);
   }, [reconnects]);
 
   async function sync(folder) {

@@ -3,6 +3,10 @@
 
 const CLIENT = { "X-MC-Client": "web" };
 
+// Input limits as the server checks them (meeting_copilot/constants.py; a test keeps them equal).
+export const MAX_TITLE_CHARS = 200;
+export const MAX_QUESTION_CHARS = 1000;
+
 // Fired after anything that may change /api/config (a question spent quota or budget).
 export const CONFIG_STALE = "mc:config-stale";
 export function configChanged() {

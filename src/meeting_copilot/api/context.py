@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from meeting_copilot.capture.vad import SileroVAD, VADModel
 from meeting_copilot.config import Mode, Settings
+from meeting_copilot.constants import MIB
 from meeting_copilot.db import connect
 from meeting_copilot.demo.limits import StreamLimiter, give_back_quota, take_quota
 from meeting_copilot.folders.sync import extractor_from
@@ -94,10 +95,10 @@ def upload_name(filename: str | None) -> str:
 def save_limited(upload: UploadFile, target: Path, max_bytes: int) -> int:
     size = 0
     with target.open("wb") as out:
-        while chunk := upload.file.read(1 << 20):
+        while chunk := upload.file.read(MIB):
             size += len(chunk)
             if size > max_bytes:
-                raise HTTPException(413, f"Файл больше {max_bytes // 2**20} MB")
+                raise HTTPException(413, f"Файл больше {max_bytes // MIB} MB")
             out.write(chunk)
     return size
 
