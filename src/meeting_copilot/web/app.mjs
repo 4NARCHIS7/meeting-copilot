@@ -2,13 +2,13 @@
 // /api/config tells whether this is the public demo; then a banner explains the sandbox and
 // the pages offer the free example questions and hide what a visitor cannot change.
 
-import { render } from "./vendor/preact.mjs";
-import { useEffect, useState } from "./vendor/preact-hooks.mjs";
-import { CONFIG_STALE, CONNECTION, RECONNECTED, getJSON, isReachable } from "./api.mjs";
+import { CONFIG_STALE, CONNECTION, getJSON, isReachable, RECONNECTED } from "./api.mjs";
 import { ArchiveList, MeetingView } from "./archive.mjs";
 import { DocumentView, KnowledgePage } from "./kb.mjs";
 import { LivePage } from "./live.mjs";
 import { Empty, html } from "./ui.mjs";
+import { render } from "./vendor/preact.mjs";
+import { useEffect, useState } from "./vendor/preact-hooks.mjs";
 
 const TABS = [
   ["live", "Звонок"],
@@ -123,9 +123,13 @@ function DemoBanner({ demo }) {
         Ваши загрузки видите только вы.</p>
       <p class="small">Вопросов к модели на сегодня: осталось ${demo.questions_left} из ${demo.questions_per_day}.
         Примеры вопросов и проигрывание встреч архива бесплатны и без лимита.</p>
-      ${demo.budget_exhausted ? html`
+      ${
+        demo.budget_exhausted
+          ? html`
         <p class="small warn-text">Дневной бюджет на модель исчерпан: сейчас работают примеры вопросов,
-          поиск по источникам и проигрывание встреч.</p>` : null}
+          поиск по источникам и проигрывание встреч.</p>`
+          : null
+      }
     </div>`;
 }
 
@@ -168,9 +172,11 @@ function App() {
   return html`
     <header class="top">
       <h1 class="brand">Meeting Copilot</h1>
-      <nav aria-label="Разделы">${TABS.map(([id, label]) => html`
+      <nav aria-label="Разделы">${TABS.map(
+        ([id, label]) => html`
         <a href=${`#/${id}`} class=${route.tab === id ? "active" : ""}
-          aria-current=${route.tab === id ? "page" : undefined}>${label}</a>`)}</nav>
+          aria-current=${route.tab === id ? "page" : undefined}>${label}</a>`,
+      )}</nav>
       ${reachable ? null : html`<${Offline} />`}
       ${config.demo ? html`<span class="badge demo">демо</span>` : null}
     </header>

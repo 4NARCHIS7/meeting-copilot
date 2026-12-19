@@ -134,7 +134,7 @@ def run_rag_eval(
     build_corpus(conn, corpus, embedder, glossary)
     index = VectorIndex()
     report = RagReport(
-        created_at=datetime.now().isoformat(timespec="seconds"),
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         provider=llm.provider,
         model=llm.model,
         embedding=embedder.name,
@@ -311,7 +311,7 @@ def render_markdown(report: RagReport) -> str:
 
 def save_report(report: RagReport, out_dir: Path) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = report.created_at.replace(":", "").replace("-", "")
+    stamp = report.created_at[:19].replace(":", "").replace("-", "")  # local, no offset
     md_path, json_path = out_dir / f"rag-{stamp}.md", out_dir / f"rag-{stamp}.json"
     md_path.write_text(render_markdown(report), encoding="utf-8")
     data = asdict(report)

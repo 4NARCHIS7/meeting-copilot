@@ -8,6 +8,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 from meeting_copilot.config import LLMProviderName, Settings
+from meeting_copilot.constants import MIB
 from meeting_copilot.db import open_db
 from meeting_copilot.glossary import Glossary
 
@@ -27,7 +28,7 @@ def load_glossary(settings: Settings, override: Path | None) -> Glossary:
 
 
 def max_document_bytes(settings: Settings) -> int:
-    return settings.max_document_mb * 2**20
+    return settings.max_document_mb * MIB
 
 
 def with_llm_overrides(settings: Settings, args: argparse.Namespace) -> Settings:

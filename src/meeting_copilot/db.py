@@ -37,6 +37,30 @@ def inserted_id(cur: sqlite3.Cursor) -> int:
     return cur.lastrowid
 
 
+# Tables whose rows carry a workspace and are read or deleted by id from the web API.
+WORKSPACE_TABLES = frozenset({"documents", "meetings"})
+
+
+def row_by_id(conn: sqlite3.Connection, table: str, row_id: int) -> sqlite3.Row | None:
+    """The whole row of a ``WORKSPACE_TABLES`` table, whoever owns it: the caller checks."""
+    if table not in WORKSPACE_TABLES:
+        raise ValueError(f"not a workspace table: {table}")
+    return conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+
+
+def delete_in_workspace(conn: sqlite3.Connection, table: str, row_id: int, workspace: str) -> bool:
+    """Delete the row if it is still in ``workspace``: an id checked a moment ago may have
+    changed hands since. False when nothing was deleted."""
+    if table not in WORKSPACE_TABLES:
+        raise ValueError(f"not a workspace table: {table}")
+    with conn:
+        cur = conn.execute(
+            f"DELETE FROM {table} WHERE id = ? AND workspace = ?",  # noqa: S608
+            (row_id, workspace),
+        )
+    return cur.rowcount > 0
+
+
 @contextmanager
 def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """Several SELECTs that see one consistent state of the database (a deferred read

@@ -3,6 +3,32 @@
 Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
+## Unreleased
+
+### Added
+- Biome lints and formats the web UI, `node --test` unit-tests its pure functions (the SSE
+  parser, time formatting, segment merging, source links); CI runs both (#33).
+- Tests for whole CLI commands and for the extract worker's side of the socket (#33).
+
+### Changed
+- Search after a write reads only what changed: new chunks are appended to the in-memory
+  index, deleted ones dropped, and a full reload happens only when vectors are rewritten
+  (migration 0010). 8,000 chunks: 37 ms for a full load, 4 ms after a new document (#33).
+- Connected folders: why a file or a folder failed is stored as a code next to the English
+  text (migration 0009), and the web UI shows it in Russian (#33).
+- The e5 search model embeds with 4 threads again: connected folders wait for the end of a
+  call, so indexing rarely shares the CPU with one (#33).
+- Limits that several modules share (title and question length, the sample rate, sizes) are
+  in one module, and the web UI's input limits are checked against the server's (#33).
+- A folder pass reports how many files of other kinds it did not read (#33).
+- API handlers hold no SQL; the queries moved to `db.py`, `kb/store.py`, `transcripts.py`,
+  `demo/sandbox.py` and `folders/` (#33).
+- Times a person sees (a call's default title, report stamps) are explicitly local; reports
+  carry the UTC offset (#33).
+
+### Fixed
+- `deploy/Caddyfile` is formatted as `caddy fmt` writes it, so Caddy no longer warns at start (#33).
+
 ## 0.4.0 - 2026-12-17
 
 ### Added

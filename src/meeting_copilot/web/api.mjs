@@ -3,6 +3,10 @@
 
 const CLIENT = { "X-MC-Client": "web" };
 
+// Input limits as the server checks them (meeting_copilot/constants.py; a test keeps them equal).
+export const MAX_TITLE_CHARS = 200;
+export const MAX_QUESTION_CHARS = 1000;
+
 // Fired after anything that may change /api/config (a question spent quota or budget).
 export const CONFIG_STALE = "mc:config-stale";
 export function configChanged() {
@@ -130,8 +134,7 @@ export function createSSEParser(onEvent) {
   function drain() {
     // A "\r" at the very end may be the first half of "\r\n": wait for the next chunk.
     buffer = buffer.replace(/\r\n|\r(?!$)/g, "\n");
-    let end;
-    while ((end = buffer.indexOf("\n\n")) >= 0) {
+    for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
       const block = buffer.slice(0, end);
       buffer = buffer.slice(end + 2);
       dispatch(block);

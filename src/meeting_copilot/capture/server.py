@@ -45,7 +45,7 @@ UNSAVED_DIR = "unsaved"  # under the data directory: calls the database did not 
 
 
 def default_title(now: datetime | None = None) -> str:
-    return f"Звонок {(now or datetime.now()):%d.%m.%Y %H:%M}"
+    return f"Звонок {(now or datetime.now().astimezone()):%d.%m.%Y %H:%M}"  # the Mac's clock
 
 
 class AgentCall:
@@ -198,7 +198,7 @@ class AgentCall:
 
     def _keep_unsaved(self, segments: list[StoredSegment]) -> str:
         """The transcript as a file ``mc import-transcript`` reads. Returns what to tell."""
-        now = datetime.now()
+        now = datetime.now().astimezone()
         folder = self.settings.data_dir / UNSAVED_DIR
         path = folder / f"{now:%Y%m%d-%H%M%S}-{self.session.id}.md"
         try:

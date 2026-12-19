@@ -24,7 +24,9 @@ from xml.etree.ElementTree import Element
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring, iterparse
 
+from meeting_copilot.constants import MAX_SECTION_CHARS, MIB
 from meeting_copilot.extract import Extracted, ExtractError, Limits, Part
+from meeting_copilot.notes import Note
 
 # ------------------------------------------------------------------------ package
 
@@ -94,7 +96,7 @@ class SafeZip:
         lim = self.limits
         if info.file_size > lim.max_part_bytes:
             raise ExtractError("too_large", f"part {info.filename} is over the size limit")
-        if info.file_size > 2**20 and info.file_size > lim.max_ratio * max(info.compress_size, 1):
+        if info.file_size > MIB and info.file_size > lim.max_ratio * max(info.compress_size, 1):
             raise ExtractError(
                 "too_large", f"part {info.filename} is compressed suspiciously well (zip bomb?)"
             )
@@ -170,7 +172,6 @@ def _main_part(z: SafeZip, rel_suffix: str, default: str) -> str:
 
 # As kb.chunking (not imported here: the worker loads only what parsing needs).
 MAX_HEADING_CHARS = 100  # one heading, slide title or sheet name
-MAX_SECTION_CHARS = 200  # a whole heading path
 
 
 def _clip(text: str, limit: int) -> str:
@@ -455,7 +456,7 @@ def extract_docx(data: bytes, limits: Limits) -> Extracted:
             label = "Сноски" if kind.endswith("/footnotes") else "Концевые сноски"
             if (part := budget.part(text, section=label)) is not None:
                 parts.append(part)
-    notes = ["text cut at the size limit"] if budget.cut else []
+    notes = [Note("text_cut")] if budget.cut else []
     return Extracted(kind="docx", parts=[p for p in parts if p.text], notes=notes)
 
 
@@ -580,11 +581,11 @@ def extract_pptx(data: bytes, limits: Limits) -> Extracted:
         text = _clean("\n\n".join(lines))
         if text and (part := budget.part(text, page=number, section=title)) is not None:
             parts.append(part)
-    notes = []
+    notes: list[Note] = []
     if hidden:
-        notes.append(f"hidden slides left out: {hidden}")
+        notes.append(Note("hidden_slides", hidden))
     if budget.cut:
-        notes.append("text cut at the size limit")
+        notes.append(Note("text_cut"))
     return Extracted(kind="pptx", parts=parts, pages=len(slides), notes=notes)
 
 
@@ -626,7 +627,8 @@ def _date_styles(styles: Element | None) -> set[int]:
 
 
 def _excel_date(serial: float, date1904: bool) -> str:
-    base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)
+    # An Excel serial date is a wall-clock date with no zone, and so is what we print.
+    base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)  # noqa: DTZ001
     try:
         moment = base + timedelta(days=serial)
     except (OverflowError, ValueError):
@@ -697,7 +699,7 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
     date1904 = pr is not None and _attr(pr, "date1904") in ("1", "true")
 
     parts: list[Part] = []
-    notes: list[str] = []
+    notes: list[Note] = []
     budget = _Budget(limits.max_chars)
     cells_seen = 0
     sheets = list(_descendants(book, "sheet"))
@@ -753,11 +755,11 @@ def extract_xlsx(data: bytes, limits: Limits) -> Extracted:
             )
         parts.extend(_row_parts(name, rows, budget))
     if hidden:
-        notes.append(f"hidden sheets left out: {hidden}")
+        notes.append(Note("hidden_sheets", hidden))
     if hidden_rows:
-        notes.append(f"hidden rows left out: {hidden_rows}")
+        notes.append(Note("hidden_rows", hidden_rows))
     if budget.cut:
-        notes.append("text cut at the size limit")
+        notes.append(Note("text_cut"))
     return Extracted(kind="xlsx", parts=parts, pages=len(sheets) - hidden, notes=notes)
 
 

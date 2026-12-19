@@ -21,7 +21,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from meeting_copilot.audio import Channel
-from meeting_copilot.capture.vad import SAMPLE_RATE
+from meeting_copilot.constants import MAX_TITLE_CHARS, MIB, SAMPLE_RATE
 
 PROTOCOL: Final = 1
 AGENT_PATH = "/api/live/agent"
@@ -30,7 +30,7 @@ CHANNEL_CODES: dict[int, Channel] = {0: Channel.ME, 1: Channel.THEM, 2: Channel.
 CODE_OF: dict[Channel, int] = {ch: code for code, ch in CHANNEL_CODES.items()}
 MAX_FRAME_SAMPLES = SAMPLE_RATE  # at most one second of audio per frame
 MAX_FRAME_BYTES = 1 + 2 * MAX_FRAME_SAMPLES
-MAX_MESSAGE_BYTES = 1 << 20  # uvicorn drops anything larger before it reaches the app
+MAX_MESSAGE_BYTES = MIB  # uvicorn drops anything larger before it reaches the app
 
 
 class ProtocolError(ValueError):
@@ -42,7 +42,7 @@ class StartMessage(BaseModel):
 
     type: Literal["start"]
     protocol: Literal[1] = PROTOCOL
-    title: str = Field(default="", max_length=200)
+    title: str = Field(default="", max_length=MAX_TITLE_CHARS)
     channels: list[Literal["me", "them", "mixed"]] = Field(min_length=1, max_length=3)
     summarize: bool = True
 

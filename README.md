@@ -248,7 +248,10 @@ src/meeting_copilot/
   migrations/      0001 meetings, segments; 0002 knowledge base; 0003 llm_usage ledger;
                    0004 meeting summaries; 0005 workspaces, budget reservations, demo cache;
                    0006 ids never reused; 0007 connected folders, folder files, OCR cache;
-                   0008 retry count for folder files
+                   0008 retry count for folder files; 0009 folder notes as codes;
+                   0010 the search index reads only what changed
+  constants.py     limits several modules and the web UI agree on (sizes, lengths, 16 kHz)
+  notes.py         why a file or folder was not (fully) read: codes, English text
   workspace.py     who sees and changes what: the shared archive and visitor sandboxes
   audio.py         any audio file -> 16 kHz mono float32 tracks; stereo -> me + them
   stt/             speech-to-text engines behind one interface

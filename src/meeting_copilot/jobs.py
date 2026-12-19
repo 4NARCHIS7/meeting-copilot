@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from meeting_copilot.constants import ID_HEX_CHARS
+
 log = logging.getLogger("meeting_copilot.jobs")
 
 MAX_KEPT_JOBS = 50
@@ -83,7 +85,7 @@ class JobQueue:
     def submit(
         self, kind: str, title: str, work: Callable[[Job], dict[str, Any]], owner: str = "shared"
     ) -> Job:
-        job = Job(uuid.uuid4().hex[:12], kind, title, owner)
+        job = Job(uuid.uuid4().hex[:ID_HEX_CHARS], kind, title, owner)
         with self._lock:
             self._jobs[job.id] = job
             finished = [j for j in self._jobs.values() if j.state in ("done", "error")]

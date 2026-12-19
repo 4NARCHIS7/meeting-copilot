@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from meeting_copilot.config import Settings
+from meeting_copilot.constants import MAX_QUESTION_CHARS
 from meeting_copilot.kb.embeddings import Embedder, min_cosine_for
 from meeting_copilot.kb.search import SearchHit, SearchResult, VectorIndex, search_detailed
 from meeting_copilot.rag import usage as ledger
@@ -53,7 +54,6 @@ from meeting_copilot.rag.prompt import (
 
 log = logging.getLogger("meeting_copilot.answer")
 
-MAX_QUESTION_CHARS = 1000
 
 REFUSAL_MESSAGES = {
     "empty_question": "Задайте вопрос.",

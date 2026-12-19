@@ -86,9 +86,11 @@ class SearchHit:
 @dataclass(frozen=True)
 class _Snapshot:
     version: str | None
-    ids: np.ndarray  # chunk ids, row i of the matrix belongs to ids[i]
+    ids: np.ndarray  # chunk ids, ascending; row i of the matrix belongs to ids[i]
     matrix: np.ndarray
     workspaces: np.ndarray  # workspace of each row
+    deletes: str | None = None  # kb_meta counters when it was taken (migration 0010)
+    rewrites: str | None = None
 
 
 _EMPTY = _Snapshot(
@@ -98,43 +100,87 @@ _EMPTY = _Snapshot(
     np.zeros(0, dtype=object),
 )
 
+_INDEX_KEYS = ("index_version", "index_deletes", "index_rewrites")
+_VECTORS = (
+    "SELECT v.chunk_id, v.vector, c.workspace FROM chunk_vectors v"
+    " JOIN chunks c ON c.id = v.chunk_id WHERE v.chunk_id > ? ORDER BY v.chunk_id"
+)
+
 
 class VectorIndex:
-    """All chunk vectors in one numpy matrix, reloaded only when the index version moves.
+    """All chunk vectors in one numpy matrix, brought up to date when the index moves.
 
-    Shared by concurrent requests: a reload builds a new immutable snapshot and swaps it in
-    under a lock, and every search works on one snapshot, so ids and vectors always belong
-    together and two threads never load the same version twice.
+    Shared by concurrent requests: an update builds a new immutable snapshot and swaps it
+    in under a lock, and every search works on one snapshot, so ids and vectors always
+    belong together and two threads never load the same version twice.
+
+    After a write only what changed is read: chunk ids only grow, so new chunks are the ids
+    above the last one loaded, and deleted chunks are dropped by their ids. A vector
+    rewritten in place (another model) makes it read everything again.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._snapshot = _EMPTY
+        self.full_loads = 0  # how many times every vector was read (tests, benchmarks)
 
     def snapshot(self, conn: sqlite3.Connection) -> _Snapshot:
-        row = conn.execute("SELECT value FROM kb_meta WHERE key = 'index_version'").fetchone()
-        version = row[0] if row else None
+        rows = conn.execute(
+            "SELECT key, value FROM kb_meta WHERE key IN (?, ?, ?)", _INDEX_KEYS
+        ).fetchall()
+        meta = dict(rows)
+        version = meta.get("index_version")
         current = self._snapshot
         if version == current.version:
             return current
         with self._lock:
             current = self._snapshot
-            if version == current.version:  # another thread reloaded while we waited
+            if version == current.version:  # another thread loaded it while we waited
                 return current
-            # Version first, rows second: if a write lands in between, the snapshot is
-            # labelled older than its rows and is simply reloaded on the next search.
-            rows = conn.execute(
-                "SELECT v.chunk_id, v.vector, c.workspace FROM chunk_vectors v"
-                " JOIN chunks c ON c.id = v.chunk_id ORDER BY v.chunk_id"
-            ).fetchall()
-            if rows:
-                ids = np.array([r[0] for r in rows], dtype=np.int64)
-                matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
-                workspaces = np.array([r[2] for r in rows], dtype=object)
+            # Counters first, rows second: if a write lands in between, the snapshot is
+            # labelled older than its rows and is brought up to date on the next search.
+            deletes, rewrites = meta.get("index_deletes"), meta.get("index_rewrites")
+            if current.version is None or rewrites != current.rewrites:
+                fresh = self._load(conn, _EMPTY, after=0)
+                self.full_loads += 1
             else:
-                ids, matrix, workspaces = _EMPTY.ids, _EMPTY.matrix, _EMPTY.workspaces
-            self._snapshot = _Snapshot(version, ids, matrix, workspaces)
+                kept = current
+                if deletes != current.deletes:
+                    kept = self._without_deleted(conn, current)
+                last = int(current.ids[-1]) if len(current.ids) else 0
+                fresh = self._load(conn, kept, after=last)
+            self._snapshot = _Snapshot(
+                version, fresh.ids, fresh.matrix, fresh.workspaces, deletes, rewrites
+            )
             return self._snapshot
+
+    @staticmethod
+    def _without_deleted(conn: sqlite3.Connection, snap: _Snapshot) -> _Snapshot:
+        """The snapshot minus chunks that are gone: only their ids are read."""
+        if not len(snap.ids):
+            return snap
+        last = int(snap.ids[-1])
+        query = "SELECT chunk_id FROM chunk_vectors WHERE chunk_id <= ?"
+        alive = np.fromiter((r[0] for r in conn.execute(query, (last,))), dtype=np.int64)
+        keep = np.isin(snap.ids, alive, assume_unique=True)
+        if keep.all():
+            return snap
+        return _Snapshot(snap.version, snap.ids[keep], snap.matrix[keep], snap.workspaces[keep])
+
+    @staticmethod
+    def _load(conn: sqlite3.Connection, base: _Snapshot, *, after: int) -> _Snapshot:
+        """``base`` plus the vectors of chunks with ids above ``after``."""
+        rows = conn.execute(_VECTORS, (after,)).fetchall()
+        if not rows:
+            return base
+        ids = np.array([r[0] for r in rows], dtype=np.int64)
+        matrix = np.stack([np.frombuffer(r[1], dtype="<f4") for r in rows])
+        workspaces = np.array([r[2] for r in rows], dtype=object)
+        if len(base.ids):
+            ids = np.concatenate([base.ids, ids])
+            matrix = np.concatenate([base.matrix, matrix])
+            workspaces = np.concatenate([base.workspaces, workspaces])
+        return _Snapshot(base.version, ids, matrix, workspaces)
 
     def refresh(self, conn: sqlite3.Connection) -> None:
         self.snapshot(conn)

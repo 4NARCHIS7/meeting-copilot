@@ -113,5 +113,5 @@ def test_the_session_gets_few_threads(monkeypatch, tmp_path):
     e5 = E5OnnxEmbedder()
     e5.load()
     assert e5.dim == 384
-    assert seen["options"].intra_op_num_threads == INTRA_OP_THREADS == 2
+    assert seen["options"].intra_op_num_threads == INTRA_OP_THREADS == 4
     assert seen["options"].inter_op_num_threads == 1

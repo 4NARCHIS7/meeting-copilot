@@ -2,7 +2,15 @@ import sqlite3
 
 import pytest
 
-from meeting_copilot.db import available_migrations, connect, migrate, open_db, schema_version
+from meeting_copilot.db import (
+    available_migrations,
+    connect,
+    delete_in_workspace,
+    migrate,
+    open_db,
+    row_by_id,
+    schema_version,
+)
 
 
 def test_fresh_database_is_migrated_to_latest():
@@ -250,3 +258,20 @@ def test_migration_6_keeps_rows_search_rows_and_triggers(tmp_path):
         conn.execute("DELETE FROM meetings WHERE id = 4")
     assert conn.execute("SELECT COUNT(*) FROM segments").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM meeting_summaries").fetchone()[0] == 0
+
+
+def test_rows_by_id_only_in_workspace_tables():
+    conn = open_db(":memory:")
+    meeting = _meeting(conn)
+    conn.execute("UPDATE meetings SET workspace = 'a' WHERE id = ?", (meeting,))
+    assert row_by_id(conn, "meetings", meeting)["workspace"] == "a"
+    assert row_by_id(conn, "meetings", meeting + 1) is None
+    assert not delete_in_workspace(conn, "meetings", meeting, "b")  # changed hands: kept
+    assert delete_in_workspace(conn, "meetings", meeting, "a")
+    assert row_by_id(conn, "meetings", meeting) is None
+    for call in (
+        lambda: row_by_id(conn, "segments", 1),
+        lambda: delete_in_workspace(conn, "llm_usage", 1, "a"),
+    ):
+        with pytest.raises(ValueError, match="not a workspace table"):
+            call()

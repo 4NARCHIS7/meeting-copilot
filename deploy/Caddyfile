@@ -2,7 +2,6 @@
 # Caddy obtains and renews the Let's Encrypt certificate by itself and redirects http to https.
 # It ignores X-Forwarded-* headers sent by clients and sets its own, so the app sees the
 # real client address for its rate limits.
-
 {
 	servers {
 		# A client gets 10 s to send its request headers and may keep an idle connection

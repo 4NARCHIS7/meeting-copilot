@@ -20,6 +20,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import PurePath
 from typing import Any
 
+from meeting_copilot.constants import MIB
+from meeting_copilot.notes import Note
+
 MAX_DOCUMENT_CHARS = 2_000_000  # text kept per document, whatever its kind
 
 # Kinds read in the main process (plain text), and kinds parsed in the worker.
@@ -105,14 +108,14 @@ class Limits:
     """How much of one file the parsers may read. Defaults suit documents a person writes;
     anything larger is far more likely an accident or an attack than a meeting note."""
 
-    max_bytes: int = 50 * 2**20  # the file itself
+    max_bytes: int = 50 * MIB  # the file itself
     max_chars: int = MAX_DOCUMENT_CHARS  # text kept per document
     max_pdf_pages: int = 300
     max_slides: int = 1_000
     max_cells: int = 300_000  # non-empty spreadsheet cells, all sheets together
     max_zip_entries: int = 5_000
-    max_part_bytes: int = 64 * 2**20  # one unpacked part of an Office package
-    max_unzipped_bytes: int = 256 * 2**20  # all parts read from one package
+    max_part_bytes: int = 64 * MIB  # one unpacked part of an Office package
+    max_unzipped_bytes: int = 256 * MIB  # all parts read from one package
     max_ratio: int = 100  # unpacked / packed size of one part (bigger parts only)
     max_image_pixels: int = 80_000_000  # a 10,000 x 8,000 picture; bombs are far larger
 
@@ -133,7 +136,7 @@ class Extracted:
     parts: list[Part] = field(default_factory=list)
     pages: int | None = None  # PDF pages, slides or sheets
     ocr_pages: list[int] = field(default_factory=list)  # 1-based pages that are pictures
-    notes: list[str] = field(default_factory=list)  # what was left out, for the user
+    notes: list[Note] = field(default_factory=list)  # what was left out, for the user
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -145,7 +148,7 @@ class Extracted:
             parts=[Part(**p) for p in data["parts"]],
             pages=data["pages"],
             ocr_pages=list(data["ocr_pages"]),
-            notes=list(data["notes"]),
+            notes=[Note(**n) for n in data["notes"]],
         )
 
     @property
@@ -252,7 +255,7 @@ def extract_bytes(data: bytes, kind: str, limits: Limits) -> Extracted:
     """Parse a file's bytes. Runs inside the worker process (``worker``), never on a file
     the main process has not opened and checked itself."""
     if len(data) > limits.max_bytes:
-        raise ExtractError("too_large", f"larger than {limits.max_bytes // 2**20} MB")
+        raise ExtractError("too_large", f"larger than {limits.max_bytes // MIB} MB")
     sniff(data[:1024], kind)
     if kind == "docx":
         from meeting_copilot.extract.ooxml import extract_docx

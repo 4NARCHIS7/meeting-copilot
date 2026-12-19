@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from datetime import date
 
 import pytest
@@ -17,6 +18,7 @@ from meeting_copilot.extract import ExtractError, Limits, extract_bytes, ocr
 from meeting_copilot.extract import worker as worker_module
 from meeting_copilot.extract.worker import Extractor
 from meeting_copilot.kb.reader import OcrCache, hash_fd, read_file
+from meeting_copilot.notes import Note
 
 
 @pytest.fixture
@@ -222,7 +224,7 @@ def test_without_recognition_scans_are_counted_as_pending(tmp_path):
         finally:
             os.close(fd)
     assert out.chunks == [] and out.ocr_total == 2 and out.ocr_pending == 2
-    assert out.notes == ["recognising the first 2 of 3 scanned pages"]
+    assert out.notes == [Note("ocr_first_pages", 2, 3)]
 
 
 def test_slides_are_cited_as_slides_and_sheets_by_rows(tmp_path):
@@ -332,3 +334,117 @@ def test_picture_sizes_from_headers(name, header, size):
     from meeting_copilot.extract import image_size
 
     assert image_size(header + b"\x00" * 32) == size
+
+
+# ------------------------------------------------- the worker's side, in this process (T3)
+# The worker runs as a separate interpreter, which coverage does not follow: its loop is
+# driven here over a socket pair. Process-wide limits (CPU, file size) are not touched.
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """Requests to ``worker._serve`` in a thread; returns send(request, fd) -> response."""
+    import json
+    import socket
+    import threading
+    from dataclasses import asdict
+
+    monkeypatch.setattr(worker_module, "_set_cpu_budget", lambda seconds: None)
+    monkeypatch.setattr(worker_module, "_allow_file_writes", lambda allow: None)
+    parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    thread = threading.Thread(target=worker_module._serve, args=(child,), daemon=True)
+    thread.start()
+
+    def send(request, fd=None, limits=None):
+        body = json.dumps(request | {"limits": asdict(limits or Limits())}).encode()
+        socket.send_fds(parent, [worker_module._LEN.pack(len(body))], [fd] if fd else [])
+        if fd is not None:
+            os.close(fd)  # the worker got its own copy and closes it
+        parent.sendall(body)
+        deadline = time.monotonic() + 10
+        (size,) = worker_module._LEN.unpack(worker_module._recv_exact(parent, 4, deadline))
+        return json.loads(worker_module._recv_exact(parent, size, deadline))
+
+    yield send
+    parent.close()  # the worker sees the socket closed and returns
+    thread.join(timeout=5)
+    child.close()
+    assert not thread.is_alive()
+
+
+def test_the_worker_loop_answers_and_turns_failures_into_codes(served, monkeypatch, tmp_path):
+    import meeting_copilot.extract as extract_module
+
+    doc = tmp_path / "a.docx"
+    doc.write_bytes(docx_bytes([("p", "Текст.")]))
+    answer = served({"op": "extract", "kind": "docx"}, _fd(doc))
+    assert answer["ok"] and answer["result"]["parts"][0]["text"] == "Текст."
+    assert served({"op": "ocr_available"}) == {"ok": True, "result": {"available": ocr.available()}}
+    assert served({"op": "extract", "kind": "docx"})["code"] == "damaged"  # no file sent
+    assert served({"op": "rm -rf"}, _fd(doc))["code"] == "unsupported"
+    tiny = Limits(max_bytes=10)
+    refused = served({"op": "extract", "kind": "docx"}, _fd(doc), limits=tiny)
+    assert refused["code"] == "too_large"
+    for raised, code, error in (
+        (ValueError("bad"), "damaged", "ValueError"),  # a parser bug on a hostile file
+        (MemoryError(), "too_large", "out of memory"),
+        (RecursionError(), "damaged", "nested too deeply"),
+    ):
+
+        def boom(*args, exc=raised):
+            raise exc
+
+        monkeypatch.setattr(extract_module, "extract_bytes", boom)
+        answer = served({"op": "extract", "kind": "docx"}, _fd(doc))
+        assert (answer["ok"], answer["code"], answer["error"]) == (False, code, error)
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        (None, "unknown"),
+        (-9, "killed"),
+        (-24, "CPU time limit"),  # SIGXCPU
+        (-200, "signal 200"),
+        (3, "exit code 3"),
+    ],
+)
+def test_why_a_worker_died(code, reason):
+    assert worker_module._exit_reason(code) == reason
+
+
+def test_limits_move_with_each_request(monkeypatch):
+    import resource
+
+    calls = []
+    monkeypatch.setattr(resource, "setrlimit", lambda what, value: calls.append((what, value)))
+    worker_module._set_cpu_budget(5.0)
+    ((what, (soft, _hard)),) = calls
+    used = sum(resource.getrusage(resource.RUSAGE_SELF)[:2])
+    assert what == resource.RLIMIT_CPU and used + 5 <= soft <= used + 7
+    calls.clear()
+    worker_module._allow_file_writes(False)
+    worker_module._allow_file_writes(True)
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    assert calls == [(resource.RLIMIT_FSIZE, (0, hard)), (resource.RLIMIT_FSIZE, (hard, hard))]
+
+
+def test_an_answer_of_the_wrong_shape_is_a_crashed_file(monkeypatch, extractor):
+    monkeypatch.setattr(extractor, "_call", lambda request, fd: {"kind": "docx"})
+    with pytest.raises(ExtractError) as err:
+        extractor.extract(0, "docx")
+    assert err.value.code == "crashed"
+
+
+def test_no_worker_process_leaves_no_socket(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    with Extractor() as ex, pytest.raises(OSError, match="Too many open files"):
+        ex.ocr_available()
+    assert ex._sock is None and ex._proc is None
+
+
+def test_ocr_availability_is_asked_of_the_worker(extractor):
+    assert extractor.ocr_available() is ocr.available()

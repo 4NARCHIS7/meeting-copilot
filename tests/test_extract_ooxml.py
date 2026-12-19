@@ -11,6 +11,7 @@ import pytest
 
 from meeting_copilot.bench.office import Sheet, Slide, docx_bytes, pptx_bytes, xlsx_bytes
 from meeting_copilot.extract import ExtractError, Limits, extract_bytes, kind_of, sniff
+from meeting_copilot.notes import Note
 
 L = Limits()
 
@@ -100,7 +101,7 @@ def test_strict_ooxml_namespaces_are_read_too():
 def test_text_budget_cuts_long_documents_and_says_so():
     data = docx_bytes([("p", "слово " * 2000)])
     out = extract_bytes(data, "docx", Limits(max_chars=500))
-    assert out.chars <= 500 and out.notes == ["text cut at the size limit"]
+    assert out.chars <= 500 and out.notes == [Note("text_cut")]
 
 
 # ----------------------------------------------------------------------- PowerPoint
@@ -115,7 +116,7 @@ def test_pptx_slides_keep_number_title_notes_and_tables_and_skip_hidden_slides()
         ]
     )
     out = extract_bytes(data, "pptx", L)
-    assert out.pages == 3 and out.notes == ["hidden slides left out: 1"]
+    assert out.pages == 3 and out.notes == [Note("hidden_slides", 1)]
     first, third = out.parts
     assert (first.page, first.section) == (1, "Роадмап")
     assert "Платежи до 20 февраля" in first.text
@@ -162,7 +163,7 @@ def test_xlsx_rows_repeat_column_titles_and_cite_row_ranges():
         ]
     )
     out = extract_bytes(data, "xlsx", L)
-    assert out.notes == ["hidden sheets left out: 1"] and out.pages == 1
+    assert out.notes == [Note("hidden_sheets", 1)] and out.pages == 1
     (part,) = out.parts
     assert part.section == "Подрядчики, строки 2–3"
     rows = part.text.split("\n\n")
@@ -367,7 +368,7 @@ def test_xlsx_hidden_rows_and_columns_are_left_out():
     text = " ".join(p.text for p in out.parts)
     assert "Хостинг" in text and "Сумма: 50" in text
     assert "секрет" not in text and "Скрытая" not in text and "999" not in text
-    assert "hidden rows left out: 1" in out.notes
+    assert Note("hidden_rows", 1) in out.notes
 
 
 def test_heading_paths_are_clipped_and_paid_for_from_the_budget():
@@ -379,4 +380,4 @@ def test_heading_paths_are_clipped_and_paid_for_from_the_budget():
     out = extract_bytes(docx_bytes(blocks), "docx", Limits(max_chars=5000))
     assert all(len(p.section or "") <= 200 for p in out.parts)
     assert sum(len(p.text) + len(p.section or "") for p in out.parts) <= 5000
-    assert out.notes == ["text cut at the size limit"]
+    assert out.notes == [Note("text_cut")]

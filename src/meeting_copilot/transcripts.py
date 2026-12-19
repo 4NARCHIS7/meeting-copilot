@@ -11,7 +11,7 @@ from meeting_copilot.audio import Channel, Track
 from meeting_copilot.db import inserted_id
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.stt.base import STTEngine
-from meeting_copilot.workspace import SHARED
+from meeting_copilot.workspace import SHARED, Scope
 
 CHANNEL_LABELS = {Channel.ME: "Я", Channel.THEM: "Собеседник", Channel.MIXED: "Спикер"}
 
@@ -98,6 +98,26 @@ def load_segments(conn: sqlite3.Connection, meeting_id: int) -> list[StoredSegme
         )
         for r in rows
     ]
+
+
+def meetings_for(conn: sqlite3.Connection, scope: Scope) -> list[sqlite3.Row]:
+    """The meetings ``scope`` sees, newest first, with their number of segments and whether
+    a summary is stored (``segments``, ``has_summary``)."""
+    where, params = scope.where("m.workspace")
+    return conn.execute(
+        "SELECT m.id, m.workspace, m.title, m.started_at, m.duration_s,"  # noqa: S608
+        " m.source_name, m.stt_engine,"
+        " (SELECT COUNT(*) FROM segments s WHERE s.meeting_id = m.id) AS segments,"
+        " EXISTS (SELECT 1 FROM meeting_summaries x"
+        f" WHERE x.meeting_id = m.id) AS has_summary FROM meetings m WHERE {where}"
+        " ORDER BY m.started_at DESC, m.id DESC",
+        params,
+    ).fetchall()
+
+
+def meeting_count(conn: sqlite3.Connection, workspace: str) -> int:
+    query = "SELECT COUNT(*) FROM meetings WHERE workspace = ?"
+    return conn.execute(query, (workspace,)).fetchone()[0]
 
 
 def format_timestamp(seconds: float) -> str:

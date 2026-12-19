@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from meeting_copilot.constants import MIB
 from meeting_copilot.db import open_db
 from meeting_copilot.extract import ocr
 from meeting_copilot.extract.worker import Extractor
@@ -28,7 +29,7 @@ TOP_K = 10
 RECALL_TARGET = 0.8
 P95_TARGET_MS = 150.0
 LATENCY_REPEATS = 5
-CORPUS_MAX_BYTES = 20 * 2**20
+CORPUS_MAX_BYTES = 20 * MIB
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def run_eval(corpus: Path, embedder: Embedder, *, glossary: Glossary | None = No
     t0 = time.perf_counter()
     stats = build_corpus(conn, corpus, embedder, glossary)
     report = EvalReport(
-        created_at=datetime.now().isoformat(timespec="seconds"),
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         embedding=embedder.name,
         corpus=stats,
         build_s=round(time.perf_counter() - t0, 2),
@@ -289,7 +290,7 @@ def render_markdown(report: EvalReport) -> str:
 
 def save_report(report: EvalReport, out_dir: Path) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = report.created_at.replace(":", "").replace("-", "")
+    stamp = report.created_at[:19].replace(":", "").replace("-", "")  # local, no offset
     md_path, json_path = out_dir / f"kb-{stamp}.md", out_dir / f"kb-{stamp}.json"
     md_path.write_text(render_markdown(report), encoding="utf-8")
     json_path.write_text(json.dumps(asdict(report), ensure_ascii=False, indent=2), encoding="utf-8")

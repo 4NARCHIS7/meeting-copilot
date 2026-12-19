@@ -19,11 +19,13 @@ Run what CI runs; all of it must pass:
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest --cov
+npx --yes @biomejs/biome@2.6.11 ci . && node --test tests/web/*.test.mjs
 ```
 
-Tests are offline (network access is blocked) and the coverage gate is 88%. A bug fix comes
-with a test that fails without it. Changes in `agent/` are built and tested on macOS by
-their own workflow.
+The second line is the web UI: Biome formats and lints the `.mjs` modules and `node --test`
+runs their unit tests (Node 22 or newer). Python tests are offline (network access is
+blocked) and the coverage gate is 88%. A bug fix comes with a test that fails without it.
+Changes in `agent/` are built and tested on macOS by their own workflow.
 
 ## Conventions
 

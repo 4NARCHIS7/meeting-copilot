@@ -17,6 +17,7 @@ from meeting_copilot.folders import (
     problem_files,
 )
 from meeting_copilot.folders.watch import FolderWatcher
+from meeting_copilot.ui_text import file_reason, folder_error
 
 
 def routes(ctx: AppContext, runner: FolderWatcher) -> APIRouter:
@@ -31,7 +32,10 @@ def routes(ctx: AppContext, runner: FolderWatcher) -> APIRouter:
             "name": folder.name,
             "synced_at": folder.synced_at,
             "sync_ms": folder.sync_ms,
-            "error": folder.error or last.get("error"),
+            # In Russian: the stored error by its codes, or a pass that broke (see the log).
+            "error": folder_error(folder.error_notes)
+            if folder.error or last.get("error")
+            else None,
             "stats": folder_stats(conn, folder.id),
             "syncing": bool(state.get("syncing")),
             "queued": bool(state.get("queued")),
@@ -56,7 +60,12 @@ def routes(ctx: AppContext, runner: FolderWatcher) -> APIRouter:
             except FolderError:
                 raise HTTPException(404, "Папка не подключена") from None
             payload = folder_payload(conn, folder, runner.status().get(folder_id, {}))
-            return payload | {"problems": problem_files(conn, folder_id)}
+            problems = [
+                {k: v for k, v in p.items() if k != "notes"}
+                | {"reason": file_reason(p["status"], p["notes"])}
+                for p in problem_files(conn, folder_id)
+            ]
+            return payload | {"problems": problems}
 
     @router.post("/api/folders/{folder_id}/sync", status_code=202)
     def api_folder_sync(folder_id: int) -> dict[str, Any]:

@@ -31,6 +31,21 @@ COOKIE = "mc_visitor"
 SWEEP_EVERY_S = 600.0
 
 
+def sandbox_counts(conn: sqlite3.Connection, workspace: str) -> tuple[int, int]:
+    """(documents, search chunks) in one workspace."""
+    row = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM documents WHERE workspace = ?),"
+        " (SELECT COUNT(*) FROM chunks WHERE workspace = ?)",
+        (workspace, workspace),
+    ).fetchone()
+    return row[0], row[1]
+
+
+def visitors_chunks(conn: sqlite3.Connection) -> int:
+    """Search chunks in all visitors' sandboxes together (the archive not counted)."""
+    return conn.execute("SELECT COUNT(*) FROM chunks WHERE workspace != ?", (SHARED,)).fetchone()[0]
+
+
 def new_visitor_id() -> str:
     return secrets.token_hex(16)
 

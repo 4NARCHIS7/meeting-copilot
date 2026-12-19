@@ -93,6 +93,7 @@ target-version = "py312"
 select = [
     "E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF",
     "C4", "PERF", "PIE", "PTH", "BLE", "FURB", "PLW", "PT", "RET5", "TRY2", "TRY004", "ARG",
+    "DTZ",  # a clock read says its zone: UTC in the database, local time where a person reads it
 ]
 ignore = [
     "RUF001", "RUF002", "RUF003",  # Cyrillic text in strings and comments is intentional

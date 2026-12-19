@@ -56,3 +56,20 @@ def test_vendored_files_match_their_recorded_checksums():
     assert set(recorded) == {"preact.mjs", "preact-hooks.mjs", "htm.mjs"}
     for name, digest in recorded.items():
         assert hashlib.sha256((WEB / "vendor" / name).read_bytes()).hexdigest() == digest, name
+
+
+@pytest.mark.parametrize("name", ["MAX_TITLE_CHARS", "MAX_QUESTION_CHARS"])
+def test_input_limits_match_the_server(name):
+    from meeting_copilot import constants
+
+    code = (WEB / "api.mjs").read_text(encoding="utf-8")
+    found = re.search(rf"export const {name} = (\d+);", code)
+    assert found, f"api.mjs does not export {name}"
+    assert int(found.group(1)) == getattr(constants, name)
+
+
+def test_no_bare_input_limits():
+    """A maxlength in the UI names its limit, so it cannot drift from the server's."""
+    for script in OUR_SCRIPTS:
+        code = script.read_text(encoding="utf-8")
+        assert not re.search(r'maxlength="\d+"', code), script.name

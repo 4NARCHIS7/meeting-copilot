@@ -23,6 +23,7 @@ from pathlib import Path
 
 from meeting_copilot.audio import SAMPLE_RATE, load_tracks
 from meeting_copilot.bench.metrics import term_accuracy, wer
+from meeting_copilot.constants import MIB
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.stt.base import STTEngine
 
@@ -84,7 +85,7 @@ def _peak_memory() -> tuple[Callable[[], None], Callable[[], float | None]]:
     try:
         import mlx.core as mx
 
-        return mx.reset_peak_memory, (lambda: mx.get_peak_memory() / 2**20)
+        return mx.reset_peak_memory, (lambda: mx.get_peak_memory() / MIB)
     except (ImportError, AttributeError):
         return _NO_PROBES
 
@@ -113,7 +114,7 @@ def run_bench(
 ) -> BenchReport:
     mlx_probes = _peak_memory()
     report = BenchReport(
-        created_at=datetime.now().isoformat(timespec="seconds"),
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         environment=environment(),
         language=language,
         glossary_terms=len(glossary),
@@ -280,7 +281,7 @@ def render_markdown(report: BenchReport) -> str:
 
 def save_report(report: BenchReport, out_dir: Path) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = report.created_at.replace(":", "").replace("-", "")
+    stamp = report.created_at[:19].replace(":", "").replace("-", "")  # local, no offset
     md_path, json_path = out_dir / f"stt-{stamp}.md", out_dir / f"stt-{stamp}.json"
     md_path.write_text(render_markdown(report), encoding="utf-8")
     json_path.write_text(json.dumps(asdict(report), ensure_ascii=False, indent=2), encoding="utf-8")

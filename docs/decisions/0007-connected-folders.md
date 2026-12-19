@@ -28,7 +28,8 @@ Constraints:
 
 **Content-addressed documents, paths on the side.** A document is still one row per SHA-256
 (`documents`), and a new table `folder_files` maps `(folder, relative path)` to it with size,
-mtime, status and reason.
+mtime, status and reason. The reason is kept twice: English text for `mc folders show`, and
+since migration 0009 the same notes as codes (`notes.py`) that the web UI words in Russian.
 - A rename or a copy is a new path pointing to a document that already exists: it is not
   parsed or embedded again.
 - An edit is a new hash: the document's chunks are replaced in one transaction.
