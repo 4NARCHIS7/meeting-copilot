@@ -12,10 +12,15 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from meeting_copilot.api.context import DEMO_FULL, AppContext, save_limited, upload_name
 from meeting_copilot.constants import MIB
 from meeting_copilot.db import read_snapshot
+from meeting_copilot.demo.sandbox import sandbox_counts, visitors_chunks
+from meeting_copilot.folders import folder_file_of
 from meeting_copilot.kb.store import (
     KnowledgeBaseError,
     PreparedDocument,
     QuotaError,
+    document_chunks,
+    documents_for,
+    index_totals,
     prepare_document,
     store_document,
     stored_embedding_model,
@@ -31,7 +36,6 @@ def routes(ctx: AppContext) -> APIRouter:
     settings, demo, models, db = ctx.settings, ctx.demo, ctx.models, ctx.db
     scope_of, owned_row, delete_owned = ctx.scope_of, ctx.owned_row, ctx.delete_owned
     upload_slot, ingest_lock = ctx.upload_slot, ctx.ingest_lock
-    visitors_chunks = ctx.visitors_chunks
     upload_extractor, upload_suffixes = ctx.upload_extractor, ctx.upload_suffixes
 
     def document_payload(row, scope: Scope) -> dict[str, Any]:
@@ -52,11 +56,7 @@ def routes(ctx: AppContext) -> APIRouter:
         visitors' sandboxes together hold the demo's maximum of chunks: the database (and
         each chunk is capped in length) cannot grow without bound however many visitor
         ids one client makes up."""
-        docs, own = conn.execute(
-            "SELECT (SELECT COUNT(*) FROM documents WHERE workspace = ?),"
-            " (SELECT COUNT(*) FROM chunks WHERE workspace = ?)",
-            (workspace, workspace),
-        ).fetchone()
+        docs, own = sandbox_counts(conn, workspace)
         if docs >= settings.demo_max_documents:
             raise HTTPException(
                 429, f"Лимит песочницы: не больше {settings.demo_max_documents} документов"
@@ -71,23 +71,14 @@ def routes(ctx: AppContext) -> APIRouter:
     @router.get("/api/documents")
     def list_documents(request: Request) -> dict[str, Any]:
         scope = scope_of(request)
-        where, params = scope.where("workspace")
-        with db() as conn:
-            docs = conn.execute(
-                "SELECT d.*, (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)"  # noqa: S608
-                " AS chunks, EXISTS(SELECT 1 FROM folder_files ff WHERE ff.document_id = d.id)"
-                f" AS in_folder FROM documents d WHERE {where} ORDER BY d.id DESC",
-                params,
-            ).fetchall()
-            totals = conn.execute(
-                f"SELECT COUNT(*), COUNT(DISTINCT meeting_id) FROM chunks WHERE {where}",  # noqa: S608
-                params,
-            ).fetchone()
+        with db() as conn, read_snapshot(conn):
+            docs = documents_for(conn, scope)
+            chunks, meetings_indexed = index_totals(conn, scope)
             model = stored_embedding_model(conn)
         return {
             "documents": [document_payload(d, scope) | {"chunks": d["chunks"]} for d in docs],
-            "chunks": totals[0],
-            "meetings_indexed": totals[1],
+            "chunks": chunks,
+            "meetings_indexed": meetings_indexed,
             "embedding_model": model[0] if model else None,
         }
 
@@ -96,12 +87,8 @@ def routes(ctx: AppContext) -> APIRouter:
         scope = scope_of(request)
         with db() as conn, read_snapshot(conn):
             doc = owned_row(conn, "documents", document_id, scope, "Документ")
-            chunks = conn.execute(
-                "SELECT ordinal, page, section, text FROM chunks"
-                " WHERE document_id = ? AND workspace = ? ORDER BY ordinal",
-                (document_id, doc["workspace"]),
-            ).fetchall()
-        return {"document": document_payload(doc, scope), "chunks": [dict(c) for c in chunks]}
+            chunks = document_chunks(conn, document_id, doc["workspace"])
+        return {"document": document_payload(doc, scope), "chunks": chunks}
 
     def read_document(file: UploadFile, name: str, max_bytes: int) -> PreparedDocument:
         """Save, parse and chunk an uploaded document. Needs no lock: several uploads may
@@ -164,16 +151,12 @@ def routes(ctx: AppContext) -> APIRouter:
         holder = None
         if not demo:  # the demo has no connected folders
             with db() as conn:
-                holder = conn.execute(
-                    "SELECT f.path, ff.rel_path FROM folder_files ff JOIN folders f"
-                    " ON f.id = ff.folder_id WHERE ff.document_id = ? LIMIT 1",
-                    (document_id,),
-                ).fetchone()
+                holder = folder_file_of(conn, document_id)
         if holder is not None:
             # It would come back with the next pass: the file is what to remove.
             raise HTTPException(
                 409,
-                f"Документ из подключённой папки ({holder['path']}/{holder['rel_path']}):"
+                f"Документ из подключённой папки ({holder}):"
                 " удалите или переместите файл, либо отключите папку (mc folders remove)",
             )
         delete_owned("documents", document_id, scope_of(request), "Документ")

@@ -168,6 +168,16 @@ def folder_stats(conn: sqlite3.Connection, folder_id: int) -> dict[str, Any]:
     }
 
 
+def folder_file_of(conn: sqlite3.Connection, document_id: int) -> str | None:
+    """The path of a connected folder's file that holds the document, if any."""
+    row = conn.execute(
+        "SELECT f.path, ff.rel_path FROM folder_files ff JOIN folders f"
+        " ON f.id = ff.folder_id WHERE ff.document_id = ? LIMIT 1",
+        (document_id,),
+    ).fetchone()
+    return None if row is None else f"{row['path']}/{row['rel_path']}"
+
+
 def problem_files(conn: sqlite3.Connection, folder_id: int, limit: int = 200) -> list[dict]:
     """Files that are not (fully) searchable, with the reason: for `mc folders show`."""
     rows = conn.execute(

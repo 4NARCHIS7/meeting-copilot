@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 from meeting_copilot.capture.vad import SileroVAD, VADModel
 from meeting_copilot.config import Mode, Settings
 from meeting_copilot.constants import MIB
-from meeting_copilot.db import connect
+from meeting_copilot.db import connect, delete_in_workspace, row_by_id
 from meeting_copilot.demo.limits import StreamLimiter, give_back_quota, take_quota
 from meeting_copilot.folders.sync import extractor_from
 from meeting_copilot.folders.watch import FolderWatcher
@@ -30,7 +30,7 @@ from meeting_copilot.rag.llm import LLMProvider, create_llm
 from meeting_copilot.streaming import ClosingStreamingResponse
 from meeting_copilot.stt import SerialSTT, STTEngine, create_engine
 from meeting_copilot.ui_text import user_message
-from meeting_copilot.workspace import SHARED, Scope
+from meeting_copilot.workspace import Scope
 
 CLIENT_HEADER = "x-mc-client"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -195,7 +195,7 @@ class AppContext:
 
         A check alone proves nothing about the next statement: whatever follows reads in
         the same snapshot (``read_snapshot``) or repeats the workspace in its own WHERE."""
-        row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+        row = row_by_id(conn, table, row_id)
         if row is None or not scope.sees(row["workspace"]):
             raise not_found(table, what)
         return row
@@ -209,11 +209,7 @@ class AppContext:
         with self.db() as conn:
             workspace = self.owned_row(conn, table, row_id, scope, what)["workspace"]
             self.require_change(scope, workspace)
-            with conn:  # the workspace again: the id may have changed hands since the check
-                deleted = conn.execute(
-                    f"DELETE FROM {table} WHERE id = ? AND workspace = ?",  # noqa: S608
-                    (row_id, workspace),
-                ).rowcount
+            deleted = delete_in_workspace(conn, table, row_id, workspace)
         if not deleted:
             raise not_found(table, what)
 
@@ -269,9 +265,3 @@ class AppContext:
                 raise
         finally:
             self.upload_slots.release()
-
-    @staticmethod
-    def visitors_chunks(conn) -> int:
-        """Search chunks in all visitors' sandboxes together (the archive not counted)."""
-        query = "SELECT COUNT(*) FROM chunks WHERE workspace != ?"
-        return conn.execute(query, (SHARED,)).fetchone()[0]

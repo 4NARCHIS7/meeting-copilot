@@ -41,7 +41,7 @@ from meeting_copilot.kb.chunking import (
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.text import fts_document
 from meeting_copilot.transcripts import StoredSegment
-from meeting_copilot.workspace import SHARED
+from meeting_copilot.workspace import SHARED, Scope
 
 if TYPE_CHECKING:
     from meeting_copilot.extract.worker import Extractor
@@ -98,6 +98,38 @@ def _meta(conn: sqlite3.Connection, key: str) -> str | None:
 def stored_embedding_model(conn: sqlite3.Connection) -> tuple[str, int] | None:
     name, dim = _meta(conn, "embedding_model"), _meta(conn, "embedding_dim")
     return (name, int(dim)) if name and dim else None
+
+
+def documents_for(conn: sqlite3.Connection, scope: Scope) -> list[sqlite3.Row]:
+    """The documents ``scope`` sees, newest first, with their number of search chunks and
+    whether a connected folder holds them (``chunks``, ``in_folder``)."""
+    where, params = scope.where("d.workspace")
+    return conn.execute(
+        "SELECT d.*, (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)"  # noqa: S608
+        " AS chunks, EXISTS(SELECT 1 FROM folder_files ff WHERE ff.document_id = d.id)"
+        f" AS in_folder FROM documents d WHERE {where} ORDER BY d.id DESC",
+        params,
+    ).fetchall()
+
+
+def index_totals(conn: sqlite3.Connection, scope: Scope) -> tuple[int, int]:
+    """(search chunks, meetings with chunks) that ``scope`` sees."""
+    where, params = scope.where("workspace")
+    row = conn.execute(
+        f"SELECT COUNT(*), COUNT(DISTINCT meeting_id) FROM chunks WHERE {where}",  # noqa: S608
+        params,
+    ).fetchone()
+    return row[0], row[1]
+
+
+def document_chunks(conn: sqlite3.Connection, document_id: int, workspace: str) -> list[dict]:
+    """A document's chunks in order, as the document page shows them."""
+    rows = conn.execute(
+        "SELECT ordinal, page, section, text FROM chunks"
+        " WHERE document_id = ? AND workspace = ? ORDER BY ordinal",
+        (document_id, workspace),
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def check_embedding_model(conn: sqlite3.Connection, embedder: Embedder) -> None:

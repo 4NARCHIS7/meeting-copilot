@@ -19,6 +19,7 @@ from meeting_copilot.api.context import (
 )
 from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
 from meeting_copilot.db import read_snapshot
+from meeting_copilot.demo.sandbox import visitors_chunks
 from meeting_copilot.jobs import UPLOADS_DIR, Job
 from meeting_copilot.kb.store import KnowledgeBaseError, NotFoundError, reindex_meeting
 from meeting_copilot.live import summary_payload
@@ -28,6 +29,8 @@ from meeting_copilot.transcripts import (
     CHANNEL_LABELS,
     format_timestamp,
     load_segments,
+    meeting_count,
+    meetings_for,
     save_meeting,
     transcribe_tracks,
 )
@@ -42,7 +45,7 @@ def routes(ctx: AppContext) -> APIRouter:
     settings, demo, models, jobs, db = ctx.settings, ctx.demo, ctx.models, ctx.jobs, ctx.db
     scope_of, owned_row, require_change = ctx.scope_of, ctx.owned_row, ctx.require_change
     glossary, upload_slot, ingest_lock = ctx.glossary, ctx.upload_slot, ctx.ingest_lock
-    delete_owned, visitors_chunks = ctx.delete_owned, ctx.visitors_chunks
+    delete_owned = ctx.delete_owned
 
     def meeting_payload(row, scope: Scope) -> dict[str, Any]:
         keys = ("id", "title", "started_at", "duration_s", "source_name", "stt_engine", "language")
@@ -55,17 +58,8 @@ def routes(ctx: AppContext) -> APIRouter:
     @router.get("/api/meetings")
     def list_meetings(request: Request) -> dict[str, Any]:
         scope = scope_of(request)
-        where, params = scope.where("m.workspace")
         with db() as conn:
-            rows = conn.execute(
-                "SELECT m.id, m.workspace, m.title, m.started_at, m.duration_s,"  # noqa: S608
-                " m.source_name, m.stt_engine,"
-                " (SELECT COUNT(*) FROM segments s WHERE s.meeting_id = m.id) AS segments,"
-                " EXISTS (SELECT 1 FROM meeting_summaries x"
-                f" WHERE x.meeting_id = m.id) AS has_summary FROM meetings m WHERE {where}"
-                " ORDER BY m.started_at DESC, m.id DESC",
-                params,
-            ).fetchall()
+            rows = meetings_for(conn, scope)
         return {
             "meetings": [
                 meeting_payload(r, scope)
@@ -149,10 +143,7 @@ def routes(ctx: AppContext) -> APIRouter:
         return {"meeting_id": meeting_id, "chunks": chunks}
 
     def meetings_full(conn, workspace: str) -> bool:
-        own = conn.execute(
-            "SELECT COUNT(*) FROM meetings WHERE workspace = ?", (workspace,)
-        ).fetchone()[0]
-        return own >= settings.demo_max_documents
+        return meeting_count(conn, workspace) >= settings.demo_max_documents
 
     @router.post("/api/meetings/upload")
     def upload_audio(
