@@ -60,6 +60,8 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   carry the UTC offset (#33).
 
 ### Fixed
+- After an update the browser no longer shows the old web UI, or old modules next to new ones,
+  for hours: it asks about every file of the page each time (#38).
 - `deploy/Caddyfile` is formatted as `caddy fmt` writes it, so Caddy no longer warns at start (#33).
 - A summary cut off at the model's length limit no longer passes for a complete one: the limit
   is 4,000 tokens instead of 1,200, the page and the Markdown export say when items may be
