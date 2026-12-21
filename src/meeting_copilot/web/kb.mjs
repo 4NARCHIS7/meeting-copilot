@@ -1,4 +1,4 @@
-// Knowledge base: documents, uploads, retrieval debugger, IT glossary, connected folders.
+// Knowledge base: documents, connected folders, audio uploads, IT glossary, retrieval debugger.
 
 import {
   every,
@@ -9,8 +9,8 @@ import {
   send,
   upload,
 } from "./api.mjs";
-import { AskPanel } from "./ask.mjs";
-import { Empty, ErrorBox, html, Spinner, sourceHref, useReconnects } from "./ui.mjs";
+import { reloadMeetings } from "./meetings.mjs";
+import { Empty, ErrorBox, html, Icon, Spinner, sourceHref, useReconnects } from "./ui.mjs";
 import { useEffect, useState } from "./vendor/preact-hooks.mjs";
 
 const DOC_TYPES = ".md,.markdown,.txt,.pdf";
@@ -266,10 +266,12 @@ function GlossaryPanel() {
                   <td><b>${t.canonical}</b></td>
                   <td>${(t.variants || []).join(", ") || "—"}</td>
                   <td class="glossary-actions">
-                    <button type="button" class="secondary small" disabled=${busy}
-                      onClick=${() => startEdit(t)}>Изменить</button>
-                    <button type="button" class="danger small" disabled=${busy}
-                      onClick=${() => removeTerm(t)}>Удалить</button>
+                    <button type="button" class="icon-button" disabled=${busy} title="Изменить"
+                      aria-label=${`Изменить термин «${t.canonical}»`}
+                      onClick=${() => startEdit(t)}><${Icon} name="edit" /></button>
+                    <button type="button" class="icon-button" disabled=${busy} title="Удалить"
+                      aria-label=${`Удалить термин «${t.canonical}»`}
+                      onClick=${() => removeTerm(t)}><${Icon} name="trash" /></button>
                   </td>
                 </tr>`,
               )}</tbody>
@@ -338,12 +340,11 @@ function DocumentUpload({ onDone, demo }) {
             handle([...e.currentTarget.files]);
             e.currentTarget.value = "";
           }} />
-        ${
-          busy ||
-          (demo
-            ? "Перетащите .md / .txt / .pdf или нажмите, чтобы выбрать"
-            : "Перетащите .md / .txt / .pdf / .docx / .pptx / .xlsx / сканы или выберите")
-        }
+        <${Icon} name="file" />
+        <b>${busy || "Перетащите файлы сюда или выберите"}</b>
+        <span class="muted small">${
+          demo ? "md, txt, pdf" : "md, txt, pdf, docx, pptx, xlsx, сканы и картинки"
+        }</span>
       </label>
       ${
         demo
@@ -381,6 +382,10 @@ function AudioUpload() {
     });
   }, [jobId, jobState]);
 
+  useEffect(() => {
+    if (jobState === "done") reloadMeetings();
+  }, [jobState]);
+
   async function submit(event) {
     event.preventDefault();
     const file = event.currentTarget.elements.audio.files[0];
@@ -398,15 +403,15 @@ function AudioUpload() {
   }
 
   return html`
-    <form class="audio-form" onSubmit=${submit}>
-      <input type="file" name="audio" accept=${AUDIO_TYPES} required
-        aria-label="Аудиофайл встречи" />
+    <form class="card form" onSubmit=${submit}>
+      <label>Аудиофайл
+        <input type="file" name="audio" accept=${AUDIO_TYPES} required /></label>
       <input type="text" placeholder="Название (необязательно)" maxlength=${MAX_TITLE_CHARS}
         aria-label="Название встречи, необязательно"
         value=${title} onInput=${(e) => setTitle(e.currentTarget.value)} />
       <label class="check"><input type="checkbox" checked=${stereo}
         onChange=${(e) => setStereo(e.currentTarget.checked)} />
-        стерео: левый канал — я, правый — собеседник</label>
+        Стерео: левый канал — я, правый — собеседник</label>
       <button type="submit" disabled=${job && (job.state === "queued" || job.state === "running")}>
         Распознать
       </button>
@@ -458,7 +463,7 @@ function FolderRow({ folder, onSync }) {
     <li class="folder">
       <div class="folder-head">
         <b>${folder.name}</b>
-        <button type="button" class="small" disabled=${folder.syncing || folder.queued}
+        <button type="button" class="secondary small" disabled=${folder.syncing || folder.queued}
           onClick=${() => onSync(folder)}>Проверить</button>
       </div>
       <p class="muted small folder-path">${folder.path}</p>
@@ -550,7 +555,7 @@ function FoldersPanel() {
     </div>`;
 }
 
-export function KnowledgePage({ demo }) {
+function DocumentsPanel({ demo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [removing, setRemoving] = useState(() => new Set()); // ids being deleted now
@@ -565,7 +570,6 @@ export function KnowledgePage({ demo }) {
   useEffect(() => {
     load();
   }, [reconnects]);
-  const showAudio = !demo || demo.audio_upload; // the demo has no speech-to-text by default
 
   async function remove(doc) {
     if (removing.has(doc.id)) return;
@@ -586,98 +590,94 @@ export function KnowledgePage({ demo }) {
   }
 
   return html`
-    <div class="kb">
-      <section class="panel">
-        <h3>Спросить базу знаний</h3>
-        <${AskPanel} examples=${demo ? demo.examples : null} />
-      </section>
-      <section class="panel">
-        <h3>Что найдёт поиск?</h3>
-        <${SearchDebuggerPanel} />
-      </section>
+    <div>
+      <${DocumentUpload} onDone=${load} demo=${demo} />
+      <${ErrorBox} error=${error} />
       ${
-        !demo
-          ? html`
-      <section class="panel">
-        <h3>Глоссарий ИТ-терминов</h3>
-        <${GlossaryPanel} />
-      </section>`
+        !data
+          ? error
+            ? null
+            : html`<${Spinner} />`
+          : data.documents.length
+            ? html`
+        <div class="table-wrap"><table class="table docs-table">
+          <thead><tr><th>Файл</th><th>Тип</th><th class="num">Фрагменты</th><th>Добавлен</th>
+            <th><span class="sr-only">Действия</span></th></tr></thead>
+          <tbody>${data.documents.map(
+            (d) => html`
+            <tr key=${d.id}>
+              <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a>
+                ${demo && !d.shared ? html`<span class="badge mine">ваш</span>` : null}</td>
+              <td class="muted">${d.kind}${
+                d.pages
+                  ? `, ${d.pages} ${
+                      d.kind === "pptx" ? "сл." : d.kind === "xlsx" ? "лист." : "стр."
+                    }`
+                  : ""
+              }</td>
+              <td class="num">${d.chunks}</td>
+              <td class="muted">${formatDate(d.created_at)}</td>
+              <td class="row-actions">${
+                d.in_folder
+                  ? html`<span class="muted small">из папки</span>`
+                  : d.editable
+                    ? html`<button type="button" class="icon-button" title="Удалить"
+                        aria-label=${`Удалить «${d.name}»`}
+                        disabled=${removing.has(d.id)} onClick=${() => remove(d)}>
+                        <${Icon} name="trash" /></button>`
+                    : html`<span class="muted small">архив</span>`
+              }</td>
+            </tr>`,
+          )}</tbody>
+        </table></div>`
+            : html`<${Empty}>Документов пока нет.</${Empty}>`
+      }
+      ${
+        data
+          ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
+        из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>`
           : null
       }
-      <div class=${showAudio || !demo ? "kb-grid" : ""}>
-        <section class="panel">
-          <h3>Документы</h3>
-          <${DocumentUpload} onDone=${load} demo=${demo} />
-          <${ErrorBox} error=${error} />
-          ${
-            !data
-              ? error
-                ? null
-                : html`<${Spinner} />`
-              : data.documents.length
-                ? html`
-            <div class="table-wrap"><table class="table">
-              <thead><tr><th>Файл</th><th>Тип</th><th>Фрагменты</th><th>Добавлен</th>
-                <th><span class="sr-only">Действия</span></th></tr></thead>
-              <tbody>${data.documents.map(
-                (d) => html`
-                <tr>
-                  <td><a href=${`#/kb/doc/${d.id}`}>${d.name}</a>
-                    ${demo && !d.shared ? html`<span class="badge mine">ваш</span>` : null}</td>
-                  <td>${d.kind}${
-                    d.pages
-                      ? `, ${d.pages} ${
-                          d.kind === "pptx" ? "сл." : d.kind === "xlsx" ? "лист." : "стр."
-                        }`
-                      : ""
-                  }</td>
-                  <td>${d.chunks}</td>
-                  <td>${formatDate(d.created_at)}</td>
-                  <td>${
-                    d.in_folder
-                      ? html`<span class="muted small">из папки</span>`
-                      : d.editable
-                        ? html`<button type="button" class="danger small"
-                            disabled=${removing.has(d.id)} onClick=${() => remove(d)}>
-                            ${removing.has(d.id) ? "Удаляю…" : "Удалить"}</button>`
-                        : html`<span class="muted small">архив</span>`
-                  }</td>
-                </tr>`,
-              )}</tbody>
-            </table></div>`
-                : html`<${Empty}>Документов пока нет.</${Empty}>`
-          }
-          ${
-            data
-              ? html`<p class="muted small">Всего фрагментов в поиске: ${data.chunks},
-            из встреч: ${data.meetings_indexed}. Эмбеддинги: ${data.embedding_model || "—"}</p>`
-              : null
-          }
-        </section>
-        <div>
-        ${
-          !demo
-            ? html`
-        <section class="panel">
-          <h3>Подключённые папки</h3>
-          <${FoldersPanel} />
-        </section>`
-            : null
-        }
-        ${
-          showAudio
-            ? html`
-        <section class="panel">
-          <h3>Встреча из аудиофайла</h3>
-          <p class="muted small">
-            Аудио удаляется сразу после распознавания, хранится только транскрипт.
-          </p>
-          <${AudioUpload} />
-        </section>`
-            : null
-        }
-        </div>
-      </div>
+    </div>`;
+}
+
+// [address, name, who sees it]. The demo has no folders and no glossary of its own, and
+// speech-to-text only where the server says so.
+export const KB_SECTIONS = [
+  ["docs", "Документы", () => true],
+  ["folders", "Папки", (demo) => !demo],
+  ["audio", "Аудио", (demo) => !demo || demo.audio_upload],
+  ["glossary", "Глоссарий", (demo) => !demo],
+  ["search", "Проверка поиска", () => true],
+];
+const KB_LEADS = {
+  docs: "По этим файлам Copilot отвечает наравне со встречами.",
+  folders: "Файлы из этих папок попадают в поиск сами.",
+  audio: "Запись станет встречей в архиве. Аудио удаляется сразу после распознавания.",
+  glossary: "Как писать термины, которые распознавание слышит по-разному.",
+  search: "Что найдёт поиск по запросу и с какими оценками, без ответа модели.",
+};
+
+export function KnowledgePage({ demo, section }) {
+  const sections = KB_SECTIONS.filter(([, , shown]) => shown(demo));
+  const open = sections.some(([id]) => id === section) ? section : "docs";
+  const panel = {
+    docs: () => html`<${DocumentsPanel} demo=${demo} />`,
+    folders: () => html`<${FoldersPanel} />`,
+    audio: () => html`<${AudioUpload} />`,
+    glossary: () => html`<${GlossaryPanel} />`,
+    search: () => html`<${SearchDebuggerPanel} />`,
+  }[open];
+  return html`
+    <div class="page">
+      <h1>База знаний</h1>
+      <nav class="tabs" aria-label="Разделы базы знаний">${sections.map(
+        ([id, label]) => html`
+        <a href=${id === "docs" ? "#/kb" : `#/kb/${id}`}
+          aria-current=${id === open ? "page" : undefined}>${label}</a>`,
+      )}</nav>
+      <p class="lead">${KB_LEADS[open]}</p>
+      ${panel()}
     </div>`;
 }
 
@@ -693,13 +693,12 @@ export function DocumentView({ id }) {
       })
       .catch(setError);
   }, [id, reconnects]);
-  if (error && !data) return html`<${ErrorBox} error=${error} />`;
-  if (!data) return html`<${Spinner} />`;
+  if (error && !data) return html`<div class="page"><${ErrorBox} error=${error} /></div>`;
+  if (!data) return html`<div class="page"><${Spinner} /></div>`;
   return html`
-    <div>
-      <p><a href="#/kb">← База знаний</a></p>
-      <section class="panel">
-        <h2>${data.document.name}</h2>
+    <div class="page narrow">
+      <a class="back" href="#/kb"><${Icon} name="back" />База знаний</a>
+      <h1>${data.document.name}</h1>
         <ol class="chunks">${data.chunks.map(
           (c) => html`
           <li>
@@ -709,6 +708,5 @@ export function DocumentView({ id }) {
             <p class="chunk-text">${c.text}</p>
           </li>`,
         )}</ol>
-      </section>
     </div>`;
 }

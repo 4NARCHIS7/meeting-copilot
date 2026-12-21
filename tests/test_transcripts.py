@@ -6,9 +6,12 @@ from meeting_copilot.transcripts import (
     StoredSegment,
     format_timestamp,
     load_segments,
+    meeting_cards,
     save_meeting,
     transcribe_tracks,
+    voice_cells,
 )
+from meeting_copilot.workspace import SHARED, sandbox_scope
 
 
 def test_two_channels_interleave_by_time_and_glossary_is_applied(stereo_wav, glossary_file):
@@ -104,3 +107,41 @@ def test_a_live_meeting_is_saved_as_live(tmp_path):
         source="live",
     )
     assert conn.execute("SELECT source FROM meetings WHERE id = ?", (mid,)).fetchone()[0] == "live"
+
+
+def test_voice_cells_say_who_spoke_when():
+    spans = [("me", 0.0, 4.0), ("them", 4.0, 8.0), ("me", 7.0, 8.0)]
+    assert voice_cells(spans, 10.0, cells=10) == "mmmmtttb.."
+    assert voice_cells([("mixed", 0.0, 5.0)], 10.0, cells=4) == "xx.."
+
+
+def test_a_short_phrase_in_a_long_call_keeps_its_cell():
+    assert voice_cells([("them", 1800.0, 1800.4)], 3600.0, cells=8) == "....t..."
+
+
+def test_voice_cells_survive_odd_lengths():
+    assert voice_cells([("me", 0.0, 1.0)], 0.0) == ""
+    # A phrase may end a little after the recording's own length.
+    assert voice_cells([("me", 9.0, 12.0)], 10.0, cells=5) == "....m"
+
+
+def test_cards_cover_only_the_meetings_in_scope():
+    conn = open_db(":memory:")
+    ids = [
+        save_meeting(
+            conn,
+            title="Встреча",
+            source_name=None,
+            duration_s=duration_s,
+            stt_engine="fake",
+            language="ru",
+            segments=[StoredSegment(Channel.ME, 0.0, 2.0, "да", "да")],
+            workspace=workspace,
+        )
+        for workspace, duration_s in ((SHARED, 4.0), ("a" * 32, 0.0), ("b" * 32, 4.0))
+    ]
+    cards = meeting_cards(conn, sandbox_scope("a" * 32))
+    assert cards == {
+        ids[0]: (None, "m" * 40 + "." * 40),
+        ids[1]: (None, "m" * 80),  # no stored length: up to the last phrase
+    }

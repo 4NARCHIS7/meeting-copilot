@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 WEB = Path(__file__).parents[1] / "src" / "meeting_copilot" / "web"
-OUR_SCRIPTS = sorted(p for p in WEB.glob("*.mjs"))
+OUR_SCRIPTS = sorted([*WEB.glob("*.mjs"), *WEB.glob("*.js")])
 FORBIDDEN = {
     "innerHTML": r"\binnerHTML\b",
     "outerHTML": r"\bouterHTML\b",
@@ -20,7 +20,13 @@ FORBIDDEN = {
 
 
 def test_there_are_scripts_to_check():
-    assert {p.name for p in OUR_SCRIPTS} >= {"app.mjs", "api.mjs", "ask.mjs", "live.mjs"}
+    assert {p.name for p in OUR_SCRIPTS} >= {
+        "app.mjs",
+        "api.mjs",
+        "ask.mjs",
+        "live.mjs",
+        "theme.js",
+    }
 
 
 @pytest.mark.parametrize("script", OUR_SCRIPTS, ids=lambda p: p.name)
@@ -45,6 +51,14 @@ def test_index_has_no_inline_script():
     assert "style=" not in html
 
 
+def test_the_stylesheet_uses_only_files_we_serve():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    used = re.findall(r"url\(\"([^\"]+)\"\)", css)
+    assert used and len(used) == css.count("url(")
+    for name in used:
+        assert (WEB / name).is_file(), name
+
+
 def test_vendored_files_match_their_recorded_checksums():
     import hashlib
 
@@ -53,7 +67,8 @@ def test_vendored_files_match_their_recorded_checksums():
         name: digest
         for digest, name in re.findall(r"^([0-9a-f]{64})\s+(\S+)$", readme, re.MULTILINE)
     }
-    assert set(recorded) == {"preact.mjs", "preact-hooks.mjs", "htm.mjs"}
+    files = {p.name for p in (WEB / "vendor").iterdir() if p.suffix != ".md"}
+    assert set(recorded) == {name for name in files if not name.startswith("LICENSE")}
     for name, digest in recorded.items():
         assert hashlib.sha256((WEB / "vendor" / name).read_bytes()).hexdigest() == digest, name
 

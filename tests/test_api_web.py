@@ -110,6 +110,18 @@ def test_meeting_list_view_and_delete(app_env):
     assert client.get(f"/api/meetings/{mid}").status_code == 404
 
 
+def test_meeting_cards_carry_the_headline_and_the_voices(app_env):
+    client, _, mid, _ = app_env
+    plain = client.get("/api/meetings").json()["meetings"][0]
+    assert not {"headline", "voices"} & set(plain)  # what MCP clients get stays as it was
+    card = client.get("/api/meetings", params={"cards": 1}).json()["meetings"][0]
+    assert card["headline"] is None and card | plain == card
+    assert len(card["voices"]) == 80 and {"m", "t"} <= set(card["voices"])
+    summary = client.post(f"/api/meetings/{mid}/summary", headers=WEB).json()["summary"]
+    card = client.get("/api/meetings", params={"cards": 1}).json()["meetings"][0]
+    assert card["headline"] == summary["points"][0]
+
+
 def test_summary_endpoint_stores_and_returns_verified_items(app_env):
     client, _, mid, _ = app_env
     summary = client.post(f"/api/meetings/{mid}/summary", headers=WEB).json()["summary"]

@@ -2,7 +2,7 @@
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
-    "includes": ["src/meeting_copilot/web/*.mjs", "tests/web/*.mjs"]
+    "includes": ["src/meeting_copilot/web/*.mjs", "src/meeting_copilot/web/*.js", "tests/web/*.mjs"]
   },
   "formatter": {
     "enabled": true,

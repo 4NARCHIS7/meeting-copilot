@@ -1,6 +1,6 @@
 # 0004. Web UI: Preact + htm without a build step, local API hardening
 
-- Status: accepted
+- Status: accepted; the screens and the look are superseded by [0012](0012-web-ui-redesign.md)
 - Date: 2026-12-02
 
 ## Context

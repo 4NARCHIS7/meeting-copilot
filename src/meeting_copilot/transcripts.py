@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -113,6 +115,52 @@ def meetings_for(conn: sqlite3.Connection, scope: Scope) -> list[sqlite3.Row]:
         " ORDER BY m.started_at DESC, m.id DESC",
         params,
     ).fetchall()
+
+
+VOICE_CELLS = 80  # how finely a meeting card draws who spoke when
+_VOICES = {frozenset(): ".", frozenset({"me"}): "m", frozenset({"them"}): "t"}
+
+
+def voice_cells(
+    spans: Iterable[tuple[str, float, float]], duration_s: float, cells: int = VOICE_CELLS
+) -> str:
+    """Who spoke when, as ``cells`` characters over the whole meeting: ``m`` me, ``t`` them,
+    ``b`` both, ``x`` a one-track recording, ``.`` nobody. A channel takes the cells whose
+    middle falls inside its phrase, and always the cell of the phrase's own middle, so a
+    short "yes" in a long call stays visible."""
+    if duration_s <= 0:
+        return ""
+    who: list[set[str]] = [set() for _ in range(cells)]
+    scale = cells / duration_s
+    for channel, start, end in spans:
+        first, last = math.ceil(start * scale - 0.5), math.ceil(end * scale - 0.5)
+        middle = int((start + end) / 2 * scale)
+        for i in {middle, *range(first, last)}:
+            who[min(max(i, 0), cells - 1)].add(channel)
+    return "".join("x" if "mixed" in w else _VOICES.get(frozenset(w), "b") for w in who)
+
+
+def meeting_cards(conn: sqlite3.Connection, scope: Scope) -> dict[int, tuple[str | None, str]]:
+    """What the archive draws for each meeting ``scope`` sees: the first point of its summary
+    (None without one) and ``voice_cells``."""
+    where, params = scope.where("m.workspace")
+    spans: dict[int, list[tuple[str, float, float]]] = {}
+    for row in conn.execute(
+        "SELECT s.meeting_id, s.channel, s.t_start, s.t_end FROM segments s"  # noqa: S608
+        f" JOIN meetings m ON m.id = s.meeting_id WHERE {where}",
+        params,
+    ):
+        spans.setdefault(row[0], []).append((row[1], row[2], row[3]))
+    cards = {}
+    for row in conn.execute(
+        "SELECT m.id, m.duration_s, (SELECT json_extract(x.content, '$.points[0]')"  # noqa: S608
+        f" FROM meeting_summaries x WHERE x.meeting_id = m.id) FROM meetings m WHERE {where}",
+        params,
+    ):
+        of_meeting = spans.get(row[0], [])
+        duration = row[1] or max((end for _, _, end in of_meeting), default=0.0)
+        cards[row[0]] = (row[2], voice_cells(of_meeting, duration))
+    return cards
 
 
 def meeting_count(conn: sqlite3.Connection, workspace: str) -> int:
