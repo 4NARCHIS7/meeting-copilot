@@ -92,8 +92,21 @@ def test_security_headers_and_static_ui(app_env):
     assert "script-src 'self'" in page.headers["content-security-policy"]
     assert page.headers["x-frame-options"] == "DENY"
     assert page.headers["x-content-type-options"] == "nosniff"
-    module = client.get("/static/app.mjs")
+    module = client.get("/web/app.mjs")
     assert module.headers["content-type"].startswith("text/javascript")
+
+
+def test_an_update_never_mixes_old_and_new_files_of_the_ui(app_env):
+    """The browser asks about every file each time: the page, and all it loads."""
+    client, *_ = app_env
+    page = client.get("/")
+    files = re.findall(r'(?:src|href)="([^"]+)"', page.text)
+    assert files and page.headers["cache-control"] == "no-cache"
+    for path in [*files, "/web/ui.mjs", "/web/vendor/onest-latin.woff2"]:
+        first = client.get(path)
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-cache", path
+        again = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache", path
 
 
 # --------------------------------------------------------------------- meetings

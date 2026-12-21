@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from meeting_copilot import __version__
@@ -60,6 +61,17 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
 VISITOR_COOKIE_DAYS = 7  # the id lives longer than the data; each upload expires on its own
+
+
+class WebFiles(StaticFiles):
+    """The UI's files, which the browser may keep but must ask about each time (304 when
+    nothing changed). Without the header it guesses for how long they are good, and after an
+    update shows old modules for hours, or new ones next to old."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
@@ -148,7 +160,9 @@ def create_app(
             response.headers.setdefault(name, value)
         return response
 
-    app.mount("/static", StaticFiles(directory=system.WEB_DIR), name="static")
+    # Not /static: earlier versions sent those files without the header of WebFiles, and a
+    # browser may still be holding them.
+    app.mount("/web", WebFiles(directory=system.WEB_DIR), name="web")
     # In the order of the old single module: the first route that matches a path wins.
     app.include_router(system.routes(ctx))
     app.include_router(meetings.routes(ctx))
