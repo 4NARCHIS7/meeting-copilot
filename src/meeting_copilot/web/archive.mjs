@@ -1,49 +1,88 @@
 // Archive: list of meetings, and one meeting with its transcript and summary.
 // Citations open "#/archive/<id>?t=<seconds>": the segment at that time is highlighted.
 
-import { formatDate, formatTime, getJSON, send } from "./api.mjs";
+import { formatTime, getJSON, send } from "./api.mjs";
 import { IssuesPanel } from "./issues.mjs";
-import { Empty, ErrorBox, html, SegmentLine, Spinner, SummaryView, useReconnects } from "./ui.mjs";
-import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
+import { dayLabel, groupByDate, reloadMeetings, useMeetings } from "./meetings.mjs";
+import {
+  Empty,
+  ErrorBox,
+  html,
+  Icon,
+  Menu,
+  SegmentLine,
+  Spinner,
+  SummaryView,
+  Switch,
+  showInList,
+  Tape,
+  TapePanel,
+  useReconnects,
+  voicesToSpans,
+} from "./ui.mjs";
+import { useEffect, useMemo, useRef, useState } from "./vendor/preact-hooks.mjs";
 
+const BUSY_TEXT = {
+  summary: "Генерирую саммари…",
+  reindex: "Пересобираю поиск…",
+  export: "Готовлю .md…",
+  copy: "Копирую…",
+  delete: "Удаляю…",
+};
 const JUMP_DELAY_MS = 50; // a link to a moment scrolls after the transcript is in the page
 
-export function ArchiveList({ demo }) {
-  const [meetings, setMeetings] = useState(null);
-  const [error, setError] = useState(null);
-  const reconnects = useReconnects();
-  useEffect(() => {
-    getJSON("/api/meetings")
-      .then((d) => {
-        setMeetings(d.meetings);
-        setError(null);
-      })
-      .catch(setError);
-  }, [reconnects]);
-  if (error && !meetings) return html`<${ErrorBox} error=${error} />`;
-  if (!meetings) return html`<${Spinner} />`;
-  if (!meetings.length) return html`<${Empty}>Встреч пока нет.</${Empty}>`;
+function MeetingRow({ meeting: m, demo }) {
+  const spans = useMemo(() => voicesToSpans(m.voices), [m.voices]);
   return html`
-    <section class="panel">
-      <div class="table-wrap"><table class="table">
-        <thead>
-          <tr>
-            <th>Встреча</th><th>Дата</th><th>Длительность</th><th>Реплик</th><th>Саммари</th>
-          </tr>
-        </thead>
-        <tbody>${meetings.map(
-          (m) => html`
-          <tr>
-            <td><a href=${`#/archive/${m.id}`}>${m.title}</a>
-              ${demo && !m.shared ? html`<span class="badge mine">ваша</span>` : null}</td>
-            <td>${formatDate(m.started_at)}</td>
-            <td>${formatTime(m.duration_s)}</td>
-            <td>${m.segments}</td>
-            <td>${m.has_summary ? "есть" : "—"}</td>
-          </tr>`,
-        )}</tbody>
-      </table></div>
-    </section>`;
+    <li>
+      <a class="meeting-row" href=${`#/archive/${m.id}`}>
+        <span class="meeting-row-text">
+          <b>${m.title}</b>
+          ${demo && !m.shared ? html`<span class="badge mine">ваша</span>` : null}
+          <span class="muted">${m.headline || "Саммари ещё нет"}</span>
+        </span>
+        <${Tape} spans=${spans} duration=${m.voices.length} />
+        <span class="meeting-row-when">${dayLabel(m.started_at)}
+          <span class="muted">${formatTime(m.duration_s)}</span></span>
+      </a>
+    </li>`;
+}
+
+export function ArchiveList({ demo }) {
+  const { meetings, error } = useMeetings();
+  const [filter, setFilter] = useState("");
+  if (error && !meetings) return html`<div class="page"><${ErrorBox} error=${error} /></div>`;
+  if (!meetings) return html`<div class="page"><${Spinner} /></div>`;
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = meetings.filter((m) => {
+    const text = `${m.title} ${m.headline || ""} ${dayLabel(m.started_at)}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  return html`
+    <div class="page">
+      <header class="page-head">
+        <h1>Архив</h1>
+        <label class="search"><${Icon} name="search" />
+          <input type="search" placeholder="Название, итог или дата" aria-label="Найти встречу"
+            value=${filter} onInput=${(e) => setFilter(e.currentTarget.value)} /></label>
+      </header>
+      ${
+        found.length
+          ? groupByDate(found).map(
+              (group) => html`
+        <section>
+          <h2 class="group">${group.label}</h2>
+          <ul class="meeting-rows">${group.meetings.map(
+            (m) => html`<${MeetingRow} key=${m.id} meeting=${m} demo=${demo} />`,
+          )}</ul>
+        </section>`,
+            )
+          : meetings.length
+            ? html`<${Empty}>Такой встречи нет. По словам из разговора ищет страница
+                <a href="#/ask">«Вопрос»</a>.</${Empty}>`
+            : html`<${Empty}>Встреч пока нет.</${Empty}>`
+      }
+    </div>`;
 }
 
 export function MeetingView({ id, at, demo }) {
@@ -52,13 +91,10 @@ export function MeetingView({ id, at, demo }) {
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [highlight, setHighlight] = useState(null);
+  const [view, setView] = useState("summary");
   const refs = useRef(new Map());
   const reconnects = useReconnects();
 
-  useEffect(() => {
-    setData(null);
-    setError(null);
-  }, [id]);
   useEffect(() => {
     getJSON(`/api/meetings/${id}`)
       .then((d) => {
@@ -77,7 +113,7 @@ export function MeetingView({ id, at, demo }) {
       segs[segs.length - 1];
     if (!target) return;
     setHighlight(target.id);
-    refs.current.get(target.id)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    showInList(refs.current.get(target.id));
   }
 
   useEffect(() => {
@@ -103,6 +139,7 @@ export function MeetingView({ id, at, demo }) {
     run("summary", async () => {
       const { summary } = await send("POST", `/api/meetings/${id}/summary`);
       setData((d) => ({ ...d, summary }));
+      reloadMeetings();
     });
   const reindex = () =>
     run("reindex", async () => {
@@ -115,6 +152,7 @@ export function MeetingView({ id, at, demo }) {
     if (!confirm("Удалить встречу вместе с транскриптом и индексом?")) return;
     run("delete", async () => {
       await send("DELETE", `/api/meetings/${id}`);
+      reloadMeetings();
       location.hash = "#/archive";
     });
   };
@@ -158,82 +196,98 @@ export function MeetingView({ id, at, demo }) {
       setMessage("Markdown скопирован в буфер обмена.");
     });
 
-  if (error && !data) return html`<${ErrorBox} error=${error} />`;
-  if (!data) return html`<${Spinner} />`;
+  if (error && !data) return html`<div class="page"><${ErrorBox} error=${error} /></div>`;
+  if (!data) return html`<div class="page"><${Spinner} /></div>`;
   const m = data.meeting;
+  const position = data.segments.find((s) => s.id === highlight)?.t_start ?? null;
+  const canIssue = !demo && m.editable;
+  const summaryLabel =
+    busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари";
+  // One summary per meeting in the demo: there is nothing to make again.
+  const canSummarize = m.editable && !(demo && data.summary);
+  const duration = m.duration_s || data.segments[data.segments.length - 1]?.t_end || 0;
   return html`
-    <div class="meeting">
-      <p><a href="#/archive">← Все встречи</a></p>
-      <header class="panel meeting-head">
-        <h2>${m.title}</h2>
-        <p class="muted">${formatDate(m.started_at)} · ${formatTime(m.duration_s)}
-          ${m.source_name ? ` · ${m.source_name}` : ""} · ${m.stt_engine}</p>
-        <div class="actions">
+    <div class="split">
+      <div class="split-main">
+        <header class="page-head">
+          <div>
+            <h1>${m.title}</h1>
+            <p class="muted">${[
+              dayLabel(m.started_at),
+              formatTime(m.duration_s),
+              m.source_name,
+              m.stt_engine,
+            ]
+              .filter(Boolean)
+              .join(" · ")}</p>
+          </div>
           ${
-            m.editable
-              ? html`
-            ${
-              demo && data.summary
-                ? null
-                : html`
-            <button type="button" disabled=${!!busy} onClick=${summarize}>
-              ${
-                busy === "summary"
-                  ? "Генерирую…"
-                  : data.summary
-                    ? "Пересоздать саммари"
-                    : "Сделать саммари"
-              }
-            </button>`
-            }
-            <button type="button" class="secondary" disabled=${!!busy} onClick=${reindex}
-              title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">
-              Переиндексировать
-            </button>
-            <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>
-              Удалить
-            </button>`
+            canSummarize && !data.summary
+              ? html`<button type="button" disabled=${!!busy} onClick=${summarize}>
+                  ${summaryLabel}</button>`
               : null
           }
-          <button type="button" class="secondary" disabled=${!!busy} onClick=${downloadMarkdown}>
-            ${busy === "export" ? "Готовлю .md…" : "Скачать .md"}</button>
-          <button type="button" class="secondary" disabled=${!!busy} onClick=${copyMarkdown}>
-            ${busy === "copy" ? "Копирую…" : "Копировать Markdown"}</button>
-        </div>
+          <${Menu} label="Действия со встречей">
+            <button type="button" disabled=${!!busy} onClick=${downloadMarkdown}>
+              Скачать .md</button>
+            <button type="button" disabled=${!!busy} onClick=${copyMarkdown}>
+              Копировать Markdown</button>
+            ${
+              canSummarize && data.summary
+                ? html`<button type="button" disabled=${!!busy} onClick=${summarize}>
+                    ${summaryLabel}</button>`
+                : null
+            }
+            ${
+              m.editable
+                ? html`
+              <button type="button" disabled=${!!busy} onClick=${reindex}
+                title="Применить текущий глоссарий к сырому тексту и пересобрать поиск">
+                Переиндексировать</button>
+              <button type="button" class="danger" disabled=${!!busy} onClick=${remove}>
+                Удалить встречу</button>`
+                : null
+            }
+          </${Menu}>
+        </header>
         ${
           !m.editable
-            ? html`
-          <p class="muted small">
-            Встреча демо-архива: только для чтения, саммари подготовлено заранее.
-          </p>`
+            ? html`<p class="muted small">
+                Встреча демо-архива: только для чтения, саммари подготовлено заранее.</p>`
             : null
         }
         <${ErrorBox} error=${error} />
-        ${message ? html`<p class="ok">${message}</p>` : null}
-      </header>
-      <div class="meeting-grid">
-        <section class="panel transcript">
-          <h3>Транскрипт</h3>
-          <ol class="segments">${data.segments.map(
+        <p class="ok" role="status">${BUSY_TEXT[busy] || message}</p>
+        <${TapePanel} segments=${data.segments} duration=${duration} summary=${data.summary}
+          position=${position} onSeek=${jump} />
+        <div class="transcript">
+          <ol class="segments" aria-label="Расшифровка">${data.segments.map(
             (s) => html`
             <${SegmentLine} key=${s.id} segment=${s} highlight=${highlight === s.id}
               onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`,
           )}
           </ol>
-        </section>
-        <aside class="panel">
-          <h3>Саммари</h3>
-          ${
-            data.summary
-              ? html`<${SummaryView} summary=${data.summary} onJump=${jump} />`
-              : html`<p class="muted">Саммари ещё нет.</p>`
-          }
-        </aside>
+        </div>
       </div>
-      ${
-        !demo && m.editable
-          ? html`<${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} />`
-          : null
-      }
+      <aside class="split-side">
+        ${
+          canIssue
+            ? html`<${Switch} label="Что показать" value=${view} onChange=${setView}
+                options=${[["summary", "Саммари"], ["issues", "Задачи в GitHub"]]} />`
+            : html`<h2>Саммари</h2>`
+        }
+        <div class="side-body" hidden=${canIssue && view === "issues"}>${
+          data.summary
+            ? html`<${SummaryView} summary=${data.summary} onJump=${jump} />`
+            : html`<p class="muted">Саммари ещё нет.</p>`
+        }</div>
+        ${
+          // Hidden, not removed: a draft being edited must survive a look at the summary.
+          canIssue
+            ? html`<div class="side-body" hidden=${view !== "issues"}>
+                <${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} /></div>`
+            : null
+        }
+      </aside>
     </div>`;
 }

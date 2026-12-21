@@ -177,7 +177,7 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated, onFailed }
   }
 
   return html`
-    <article class="panel">
+    <article class="card issue">
       <div class="folder-head">
         <strong>Задача #${issue.item_index + 1}</strong>
         <span class=${statusBadgeClass(issue.status)}>${formatIssueStatus(issue.status)}</span>
@@ -201,7 +201,7 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated, onFailed }
       ${
         editable
           ? html`
-        <div class="audio-form">
+        <div class="form">
           <label>
             Заголовок
             <input type="text" maxlength=${MAX_ISSUE_TITLE_CHARS} value=${form.title}
@@ -373,13 +373,12 @@ export function IssuesPanel({ meetingId, hasSummary }) {
   }
 
   return html`
-    <section class="panel">
-      <div class="folder-head">
-        <h3>Задачи в GitHub Issues</h3>
-        <button type="button" disabled=${!hasSummary || !!busy} onClick=${prepareDrafts}>
-          ${busy === "draft" ? "Готовлю…" : "Подготовить черновики"}
-        </button>
-      </div>
+    <section class="issues">
+      <p class="muted">Черновики собираются из задач саммари. В GitHub ничего не уходит,
+        пока вы не подтвердите каждую.</p>
+      <button type="button" disabled=${!hasSummary || !!busy} onClick=${prepareDrafts}>
+        ${busy === "draft" ? "Готовлю…" : "Подготовить черновики"}
+      </button>
       ${
         state && !state.github_configured
           ? html`
@@ -406,7 +405,7 @@ export function IssuesPanel({ meetingId, hasSummary }) {
       ${
         state?.issues.length
           ? html`
-        <div>
+        <div class="issue-list">
           ${state.issues.map(
             (issue) => html`
             <${IssueCard} key=${issue.id} issue=${issue}

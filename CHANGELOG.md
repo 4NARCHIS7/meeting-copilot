@@ -12,7 +12,7 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   running and falling back to read-only SQLite + FTS5 (`< 60 MB` RSS, `< 100 ms` latency),
   plus `GET /api/live/{session_id}/context` (ADR 0010).
 - Retrieval debugger (`POST /api/search` over `search_detailed()` with `kind` filter and
-  `identifier_match`) and «Что найдёт поиск?» panel in the Web UI.
+  `identifier_match`) and «Проверка поиска» page in the Web UI.
 - Deterministic linear-time secret redaction (`kb/redact.py`: PEM keys, `Bearer`, `sk-*`,
   `ghp_*`/`github_pat_*`, `AKIA*` -> `[REDACTED]`) applied pre-chunking, pre-embedding,
   on reindex, on live context windows, and on all MCP outputs (ADR 0011).
@@ -33,6 +33,13 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 - Tests for whole CLI commands and for the extract worker's side of the socket (#33).
 
 ### Changed
+- A new web UI (ADR 0012): a side panel with the sections and the meetings by date, «Вопрос» as
+  the start page with a conversation instead of a box on the knowledge base page, a tape of who
+  spoke when on the call, in a meeting (click it to move there) and in every row of the archive,
+  a filter for the archive, light and dark themes, the Onest font from the app itself, and
+  pages that fit a phone. Old links keep working (#37).
+- `GET /api/meetings?cards=1` also returns each meeting's `headline` and `voices`; without
+  `cards` nothing changes (#37).
 - `Glossary.apply()` no longer uses `snowballstemmer`; it matches explicit word-boundary
   variants and applies safe case-suffix rules only for single-word terms `>= 6` characters,
   preventing false positives on short Russian words such as «под» vs `Pod` (ADR 0011).

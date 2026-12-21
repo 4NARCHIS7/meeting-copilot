@@ -38,6 +38,7 @@ from meeting_copilot.transcripts import (
     StoredSegment,
     format_timestamp,
     load_segments,
+    meeting_cards,
     meeting_count,
     meetings_for,
     save_meeting,
@@ -144,17 +145,21 @@ def routes(ctx: AppContext) -> APIRouter:
         }
 
     @router.get("/api/meetings")
-    def list_meetings(request: Request) -> dict[str, Any]:
+    def list_meetings(request: Request, cards: bool = False) -> dict[str, Any]:
+        """``cards``: also what the archive page draws, ``headline`` (the summary's first
+        point) and ``voices`` (who spoke when, see ``voice_cells``)."""
         scope = scope_of(request)
-        with db() as conn:
+        with db() as conn, read_snapshot(conn):
             rows = meetings_for(conn, scope)
-        return {
-            "meetings": [
-                meeting_payload(r, scope)
-                | {"segments": r["segments"], "has_summary": bool(r["has_summary"])}
-                for r in rows
-            ]
-        }
+            drawn = meeting_cards(conn, scope) if cards else {}
+        meetings = []
+        for r in rows:
+            meeting = meeting_payload(r, scope)
+            meeting |= {"segments": r["segments"], "has_summary": bool(r["has_summary"])}
+            if cards:
+                meeting["headline"], meeting["voices"] = drawn[r["id"]]
+            meetings.append(meeting)
+        return {"meetings": meetings}
 
     @router.get("/api/meetings/{meeting_id}")
     def get_meeting(meeting_id: int, request: Request) -> dict[str, Any]:

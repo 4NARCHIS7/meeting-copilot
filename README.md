@@ -67,23 +67,37 @@ and capped by a daily budget: [docs/decisions/0003-grounded-answers.md](docs/dec
 uv run mc serve          # then open http://127.0.0.1:8765
 ```
 
-- **Звонок** — a meeting as it happens (live): transcript split into Me / Them, a rolling summary
-  and questions that can cite the last minutes of the meeting. The source is a call
-  recorded by the Mac agent (it opens here by itself) or a replay of a stored meeting
-  ([docs/live-protocol.md](docs/live-protocol.md)).
-- **Архив встреч** — every meeting with its transcript, summary, decisions and action
-  items. Each item links to its timestamp, summaries are generated on demand, meetings export
-  to Obsidian-ready Markdown («Скачать .md» / «Копировать Markdown» via
+![A call in the web UI: the tape of who spoke when, the transcript, and the summary next to it](docs/media/ui-call.png)
+
+*The pictures show the fictional demo archive, with a stand-in for the model.*
+
+- **Вопрос** — the start page: ask the meetings and the documents. Every answer shows citation
+  cards that open the meeting at the right second or the document. The conversation stays while
+  you move between pages, answers are copied with their citations, and the Quick Actions under
+  the field are yours to edit, including the manually triggered **«Сверить с прошлыми
+  решениями»** (no background LLM polling).
+- **Звонок** — a meeting as it happens (live): the tape of who spoke when, the transcript split
+  into Me / Them, and next to it a rolling summary or questions that can cite the last minutes of
+  the meeting. The source is a call recorded by the Mac agent (it opens here by itself) or a
+  replay of a stored meeting ([docs/live-protocol.md](docs/live-protocol.md)).
+- **Архив** — every meeting with its headline and tape, by date, and a filter. A meeting opens
+  with its transcript, summary, decisions and action items; each item links to its timestamp, and
+  a click on the tape moves there. Summaries are generated on demand, meetings export to
+  Obsidian-ready Markdown («Скачать .md» / «Копировать Markdown» via
   `GET /api/meetings/{id}/export?format=md`), and local editable meetings include the HITL
-  «Задачи в GitHub Issues» review panel.
+  «Задачи в GitHub» review panel.
 - **База знаний** — upload documents (.md / .txt / .pdf; locally also .docx / .pptx /
-  .xlsx and scans) or meeting audio, inspect retrieval scores in the «Что найдёт поиск?»
-  debugger (`POST /api/search`), edit the IT glossary («Глоссарий ИТ-терминов», local mode),
-  and ask the base. Q&A keeps in-session history, copies formatted answers with citations, and
-  provides configurable 1-click Quick Actions including manually triggered **«Сверить с
-  прошлыми решениями»** (no background LLM polling). Connected folders show their state and
-  why a file was not read, in Russian (stored as codes, translated on the server). Every answer shows
-  citation cards that open the meeting at the right second or the document.
+  .xlsx and scans) or meeting audio, connect folders (their state and why a file was not read, in
+  Russian: stored as codes, translated on the server), edit the IT glossary («Глоссарий», local
+  mode), and inspect retrieval scores in the «Проверка поиска» debugger (`POST /api/search`).
+
+| Questions | Archive |
+|---|---|
+| ![A conversation: answers with the sources under them](docs/media/ui-ask.png) | ![The archive: headline, tape and date of each meeting](docs/media/ui-archive.png) |
+
+Light and dark follow the system or the switch in the side panel, and every page fits a phone
+([picture](docs/media/ui-phone.png)). Why it looks this way:
+[docs/decisions/0012-web-ui-redesign.md](docs/decisions/0012-web-ui-redesign.md).
 
 Preact + htm without a build step, strict CSP, no HTML from the server is ever rendered,
 linted with [Biome](biome.json) and unit-tested with `node --test`
@@ -98,7 +112,7 @@ that reach a user in Russian, at the point where they leave the server.
 
 ![A call on the Mac, live: the other side as Собеседник, the microphone as Я, saved to the archive at the end](docs/media/live-capture.gif)
 
-*A call recorded on a MacBook, in real time; the other side is a synthetic voice reading a
+*A call recorded on a MacBook, in real time (before the redesign of the web UI); the other side is a synthetic voice reading a
 script. Each phrase shows up as a draft while it is spoken and settles once it ends;
 Ctrl+C in the agent saves the call to the archive.*
 
@@ -418,8 +432,8 @@ src/meeting_copilot/
   ui_text.py       Russian text for errors that reach the web UI or the Mac agent
   demo/            public demo: visitor cookie + sandbox sweeper, rate / stream / question
                    limits, cached answers and replay summaries, `mc seed-demo`
-  web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries;
-                   issues.mjs = HITL GitHub Issues panel)
+  web/             the UI: Preact + htm ES modules, no build step (vendor/ = libraries
+                   and the font; issues.mjs = HITL GitHub Issues panel)
   cli/             `mc` command, one module per group: kb, bench, answers, folders,
                    glossary, issues, mcp, serve, live
 bench/
@@ -431,7 +445,7 @@ bench/
 agent/             the Mac capture agent (Swift, ScreenCaptureKit): the menu bar app and
                    `mc-agent`, one shared call; `swift test`
 tests/             pytest + node --test (tests/web/*.test.mjs); real-model tests skipped by default
-biome.json         Biome lint & format rules for src/meeting_copilot/web/*.mjs and tests/web/*.mjs
+biome.json         Biome lint & format rules for src/meeting_copilot/web and tests/web
 docs/decisions/    architecture decision records (why we chose what we chose)
 docs/deploy.md     server requirements and deployment steps of the public demo
 docs/live-protocol.md  Live events (SSE) and the Mac agent's WebSocket
