@@ -45,7 +45,12 @@ function mark(ok) {
 }
 
 // The proxy in front of the server (Caddy in the demo) answers, the app behind it does not.
+// The app itself says 502 when a service it calls failed (the model, GitHub), always as JSON
+// with the reason: then the server is there, and the reason is what the user must read.
 const GATEWAY_DOWN = new Set([502, 504]);
+const gatewayDown = (response) =>
+  GATEWAY_DOWN.has(response.status) &&
+  !response.headers.get("content-type")?.startsWith("application/json");
 
 // fetch() rejects with a browser-made TypeError ("Failed to fetch") when the server cannot
 // be reached; say it in the UI's language. Aborts pass through unchanged.
@@ -60,7 +65,7 @@ async function request(url, init) {
     }
     throw exc;
   }
-  if (GATEWAY_DOWN.has(response.status)) {
+  if (gatewayDown(response)) {
     mark(false);
     throw new Error(OFFLINE);
   }

@@ -32,9 +32,15 @@ class FakeLLM:
     native_citations = False
     local = True
 
-    def __init__(self, script: list[str] | None = None, chunk_chars: int = 12):
+    def __init__(
+        self,
+        script: list[str] | None = None,
+        chunk_chars: int = 12,
+        stop_reasons: list[str] | None = None,  # one per answer; "end_turn" after the last
+    ):
         self.script = list(script or [])
         self.chunk_chars = chunk_chars
+        self.stop_reasons = list(stop_reasons or [])
         self.requests: list[LLMRequest] = []
 
     def _extractive(self, request: LLMRequest) -> str:
@@ -59,6 +65,6 @@ class FakeLLM:
         prompt = request.system + user_message_with_markers(request.question, request.sources)
         yield Finished(
             Usage(estimate_tokens(prompt), estimate_tokens(text), estimated=True),
-            "end_turn",
+            self.stop_reasons.pop(0) if self.stop_reasons else "end_turn",
             self.model,
         )

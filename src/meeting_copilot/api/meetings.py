@@ -96,6 +96,8 @@ def _format_meeting_markdown(
     sections: list[str] = [frontmatter, f"# {title}"]
     if summary is not None:
         points = [f"- {redact_secrets(p)}" for p in summary.points] or ["- нет"]
+        if summary.truncated:
+            points += ["", "> Саммари неполное: части решений и задач может не быть."]
         sections.append("## Саммари\n\n" + "\n".join(points))
 
         decisions = [

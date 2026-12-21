@@ -2,7 +2,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createSSEParser, formatDate, formatTime } from "../../src/meeting_copilot/web/api.mjs";
+import {
+  createSSEParser,
+  formatDate,
+  formatTime,
+  isReachable,
+  OFFLINE,
+  send,
+} from "../../src/meeting_copilot/web/api.mjs";
 
 function parse(...chunks) {
   const events = [];
@@ -68,4 +75,25 @@ test("dates in Russian, anything unreadable as it came", () => {
   assert.equal(formatDate("2026-12-19"), "19.12.2026");
   assert.equal(formatDate(""), "");
   assert.equal(formatDate("вчера"), "вчера");
+});
+
+test("a 502 with the app's reason is shown as it is, a proxy's 502 means no connection", async (t) => {
+  let answer;
+  t.mock.method(globalThis, "fetch", async () => answer);
+  globalThis.dispatchEvent = () => true; // the browser's; Node has none
+  t.after(() => delete globalThis.dispatchEvent);
+
+  answer = Response.json({ detail: "Не удалось получить ответ модели" }, { status: 502 });
+  await assert.rejects(send("POST", "/api/meetings/1/summary"), {
+    message: "Не удалось получить ответ модели",
+  });
+  assert.equal(isReachable(), true);
+
+  answer = new Response("", { status: 502, headers: { server: "Caddy" } });
+  await assert.rejects(send("POST", "/api/meetings/1/summary"), { message: OFFLINE });
+  assert.equal(isReachable(), false);
+
+  answer = Response.json({ detail: "GitHub API 500" }, { status: 502 });
+  await assert.rejects(send("POST", "/api/issues/1/confirm"), { message: "GitHub API 500" });
+  assert.equal(isReachable(), true); // the app answered: it is back
 });

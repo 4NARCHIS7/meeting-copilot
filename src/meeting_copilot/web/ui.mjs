@@ -90,6 +90,12 @@ export function SummaryView({ summary, onJump }) {
     list.length ? html`<ul class="items">${list.map(render)}</ul>` : html`<${Empty}>нет</${Empty}>`;
   return html`
     <div class="summary">
+      ${
+        summary.truncated
+          ? html`<p class="notice">Саммари неполное: ответ модели не поместился в лимит длины.
+              Части решений и задач может не быть.</p>`
+          : null
+      }
       <h4>Главное</h4>
       ${items(summary.points, (p) => html`<li>${p}</li>`)}
       <h4>Решения</h4>

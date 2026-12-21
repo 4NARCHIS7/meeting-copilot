@@ -77,7 +77,7 @@ function isDirty(form, issue, defaultRepo) {
   );
 }
 
-function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated }) {
+function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated, onFailed }) {
   const [form, setForm] = useState(() => toDraftForm(issue, defaultRepo));
   const [busy, setBusy] = useState("");
   const [confirmMode, setConfirmMode] = useState("");
@@ -92,6 +92,13 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated }) {
 
   const editable = isEditableStatus(issue.status);
   const safeUrl = isSafeIssueUrl(issue.issue_url) ? issue.issue_url : null;
+
+  // A failed attempt changes the card on the server too (its status, the reason): show that.
+  // The card then says why itself; other errors are said below it.
+  async function fail(exc) {
+    const fresh = await onFailed(issue.id);
+    if (!fresh?.error_message || !exc.message.includes(fresh.error_message)) setError(exc);
+  }
 
   async function saveDraft() {
     setBusy("save");
@@ -139,7 +146,7 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated }) {
           : `Создана GitHub Issue #${res.issue.issue_number}.`,
       );
     } catch (exc) {
-      setError(exc);
+      await fail(exc);
     } finally {
       setBusy("");
     }
@@ -163,7 +170,7 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated }) {
           : `GitHub Issue #${res.issue.issue_number} закрыта.`,
       );
     } catch (exc) {
-      setError(exc);
+      await fail(exc);
     } finally {
       setBusy("");
     }
@@ -353,6 +360,18 @@ export function IssuesPanel({ meetingId, hasSummary }) {
     });
   }
 
+  // The issue as the server has it now, also put on the page; undefined when it cannot say.
+  async function refreshIssue(id) {
+    try {
+      const { issues } = await getJSON(`/api/meetings/${meetingId}/issues`);
+      const fresh = issues.find((item) => item.id === id);
+      if (fresh) replaceIssue(fresh);
+      return fresh;
+    } catch {
+      return undefined;
+    }
+  }
+
   return html`
     <section class="panel">
       <div class="folder-head">
@@ -393,7 +412,7 @@ export function IssuesPanel({ meetingId, hasSummary }) {
             <${IssueCard} key=${issue.id} issue=${issue}
               defaultRepo=${state.default_repo}
               githubConfigured=${state.github_configured}
-              onUpdated=${replaceIssue} />`,
+              onUpdated=${replaceIssue} onFailed=${refreshIssue} />`,
           )}
         </div>`
           : null

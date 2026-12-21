@@ -293,6 +293,37 @@ def test_sqlite_fallback_mode_all_tools_and_path_with_hash(seeded_env, isolated_
         ro_conn.execute("CREATE TABLE should_fail (x INT)")
 
 
+@pytest.mark.parametrize("error", [httpx.ReadError, httpx.RemoteProtocolError])
+def test_a_server_that_goes_away_mid_request_is_read_from_sqlite(seeded_env, error):
+    def lost(request: httpx.Request) -> httpx.Response:
+        raise error("the connection broke off", request=request)
+
+    settings, _ = seeded_env
+    with MCPServer(settings, transport=httpx.MockTransport(lost)) as server:
+        listed, err = _call_tool(server, "meetings_list")
+        assert not err and listed["mode"] == "sqlite_fallback" and listed["total"] == 1
+        found, err = _call_tool(server, "meetings_search", {"query": "пятницу"})
+        assert not err and found["mode"] == "fts_fallback" and found["hits"]
+
+
+def test_a_bad_request_gets_an_error_and_the_next_one_an_answer(seeded_env):
+    settings, _ = seeded_env
+    unreachable = httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    lone_surrogate = _rpc(7, "tools/call", {"name": "kb_search", "arguments": {"query": "\ud800"}})
+    lines = [
+        "[" * 100_000,  # nested too deep for the parser
+        json.dumps(lone_surrogate),  # cannot be encoded, neither for HTTP nor for SQLite
+        json.dumps(_rpc(8, "ping")),
+    ]
+    out = io.StringIO()
+    with MCPServer(settings, transport=unreachable) as server:
+        server.serve(stdin=io.StringIO("\n".join(lines) + "\n"), stdout=out)
+    parse_error, internal, pong = (json.loads(line) for line in out.getvalue().splitlines())
+    assert parse_error["error"]["code"] == -32700
+    assert (internal["id"], internal["error"]["code"]) == (7, -32603)
+    assert pong == {"jsonrpc": "2.0", "id": 8, "result": {}}
+
+
 def test_sqlite_fallback_missing_and_unmigrated_db(isolated_env: Path):
     settings = load_settings(data_dir=isolated_env / "data", llm_provider="fake")
     unreachable = httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ConnectError("down")))

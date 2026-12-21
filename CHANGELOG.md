@@ -54,6 +54,13 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
 ### Fixed
 - `deploy/Caddyfile` is formatted as `caddy fmt` writes it, so Caddy no longer warns at start (#33).
+- A summary cut off at the model's length limit no longer passes for a complete one: the limit
+  is 4,000 tokens instead of 1,200, the page and the Markdown export say when items may be
+  missing, and a cut answer never replaces a complete summary, during a call or after it (#36).
+- Web UI: when the model or GitHub fails, the page shows the server's reason instead of «Нет
+  связи с сервером», and an issue card shows its new status without a reload (#36).
+- `mc mcp` answers from SQLite when `mc serve` stops mid-request, and one bad request gets an
+  error instead of ending the process (#36).
 
 ## 0.4.0 - 2026-12-17
 
