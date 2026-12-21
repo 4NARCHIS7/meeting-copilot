@@ -42,9 +42,10 @@ Constraints:
   mutating routes continue to require `X-MC-Client: web`.
 - Live calls expose a non-streaming snapshot endpoint `GET /api/live/{session_id}/context` so
   `live_context_get` reads recent segments, summary, and redacted context without hanging on SSE.
-- Only on `httpx.ConnectError` or `httpx.TimeoutException` does `MCPServer` fall back to direct
-  SQLite opened with `?mode=ro`, `PRAGMA query_only = ON`, and `PRAGMA busy_timeout = 1000`,
-  using direct FTS5 SQL via `kb.text` and never calling `migrate()` or loading `e5-small`.
+- Only on `httpx.TransportError` (refused, timed out, or broken off mid-request) does `MCPServer`
+  fall back to direct SQLite opened with `?mode=ro`, `PRAGMA query_only = ON`, and
+  `PRAGMA busy_timeout = 1000`, using direct FTS5 SQL via `kb.text` and never calling
+  `migrate()` or loading `e5-small`.
 - Non-transport HTTP errors (`404`, `422`, `5xx`) are returned as structured MCP tool errors
   (`isError: true`) without falling back to SQLite.
 

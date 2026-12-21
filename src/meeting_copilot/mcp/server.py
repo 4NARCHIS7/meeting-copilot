@@ -1,8 +1,9 @@
 """Thin-proxy local read-only MCP server over stdio JSON-RPC 2.0.
 
 When the local HTTP API server is reachable, tool calls proxy to it (avoiding a second
-embedding model in memory). When the server is down (``ConnectError`` / ``TimeoutException``),
-queries fall back to read-only SQLite (``?mode=ro``, ``PRAGMA query_only = ON``) + FTS5.
+embedding model in memory). When the server is down or goes away mid-request (any
+``httpx.TransportError``), queries fall back to read-only SQLite (``?mode=ro``,
+``PRAGMA query_only = ON``) + FTS5.
 
 Import isolation: this module MUST NOT import ``torch``, ``torchaudio``, ``gigaam``,
 ``onnxruntime``, ``tokenizers``, ``huggingface_hub``, ``fastapi``, ``uvicorn``,
@@ -460,11 +461,17 @@ class MCPServer:
     def handle_line(self, line: str) -> str | None:
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):  # RecursionError: nested too deep
             return json.dumps(_jsonrpc_error(None, -32700, "Parse error"), ensure_ascii=False)
         if not isinstance(msg, dict):
             return json.dumps(_jsonrpc_error(None, -32600, "Invalid Request"), ensure_ascii=False)
-        resp = self.handle_message(msg)
+        try:
+            resp = self.handle_message(msg)
+        except Exception:  # one bad request must not end the session for the client
+            log.exception("MCP request failed")
+            if "id" not in msg:
+                return None
+            resp = _jsonrpc_error(msg["id"], -32603, "Internal error")
         if resp is None:
             return None
         return json.dumps(resp, ensure_ascii=False)
@@ -562,8 +569,8 @@ class MCPServer:
     ) -> dict[str, Any]:
         """Execute an HTTP request against the local API server.
 
-        Raises ``_ServerUnavailable`` only on ``ConnectError`` / ``TimeoutException``,
-        and ``_ProxyHTTPError`` on non-2xx or invalid responses.
+        Raises ``_ServerUnavailable`` when no whole answer came (every call here only reads,
+        so SQLite can answer instead), and ``_ProxyHTTPError`` on non-2xx or invalid responses.
         """
         try:
             resp = self._client.request(
@@ -573,7 +580,7 @@ class MCPServer:
                 json=json_body,
                 headers={"X-MC-Client": "mcp"},
             )
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        except httpx.TransportError as exc:
             log.debug("Local API unavailable (%s %s): %s", method, path, exc)
             raise _ServerUnavailable from exc
 
@@ -1017,9 +1024,10 @@ def serve_stdio(settings: Settings) -> int:
         print("MCP server is disabled in demo mode (MC_MODE=demo).", file=sys.stderr)
         return 2
     if hasattr(sys.stdin, "reconfigure"):
-        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+        # A lone surrogate comes out as \udXXX, which is how JSON writes it anyway.
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         with MCPServer(settings) as server:
             server.serve()
