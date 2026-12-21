@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -10,12 +11,14 @@ from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.summary import (
     MeetingSummary,
     SummaryBudgetError,
+    SummaryTruncatedError,
     parse_summary,
     stored_summary,
     summarize_meeting,
     summarize_segments,
 )
 from meeting_copilot.transcripts import StoredSegment, save_meeting
+from meeting_copilot.ui_text import user_message
 
 SEGMENTS = [
     StoredSegment(Channel.ME, 4, 12, "Всем привет, три темы.", "Всем привет, три темы."),
@@ -102,6 +105,43 @@ def test_summarize_meeting_stores_result_and_logs_usage():
     assert tuple(row) == ("summary", "answered")
     with pytest.raises(KeyError):
         summarize_meeting(conn, llm, 999, load_settings(llm_provider="fake"))
+
+
+CUT = GOOD[: GOOD.index("Регресс беру") + 3]  # the limit hit inside the first task's quote
+
+
+def test_an_answer_cut_at_the_limit_says_so_and_drops_its_broken_line():
+    conn = open_db(":memory:")
+    mid = _meeting(conn)
+    llm = FakeLLM(script=[CUT], stop_reasons=["max_tokens"])
+    summary = summarize_meeting(conn, llm, mid, load_settings(llm_provider="fake"))
+    assert summary.truncated and stored_summary(conn, mid) == summary  # better than none
+    assert [d.text for d in summary.decisions] == ["Перенести релиз на 14 декабря"]
+    assert summary.action_items == []  # half a quote is not a quote
+    assert summary.dropped == 1  # "релиз отменяем"; the broken line is not counted as one
+
+
+def test_a_cut_answer_never_replaces_a_complete_summary():
+    conn = open_db(":memory:")
+    mid = _meeting(conn)
+    settings = load_settings(llm_provider="fake")
+    llm = FakeLLM(script=[CUT, CUT, GOOD, CUT], stop_reasons=["max_tokens"] * 2 + ["end_turn"])
+    summarize_meeting(conn, llm, mid, settings)
+    summarize_meeting(conn, llm, mid, settings)  # cut again: one cut summary for another
+    complete = summarize_meeting(conn, llm, mid, settings)
+    assert not complete.truncated and len(complete.action_items) == 2
+    llm.stop_reasons = ["max_tokens"]
+    with pytest.raises(SummaryTruncatedError) as failed:
+        summarize_meeting(conn, llm, mid, settings)
+    assert stored_summary(conn, mid) == complete
+    assert "прежнее саммари оставлено" in user_message(failed.value)
+    assert conn.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == 4  # all were paid
+
+
+def test_a_summary_stored_before_the_flag_still_reads():
+    old = json.loads(parse_summary(GOOD, SEGMENTS).to_json())
+    del old["truncated"]
+    assert MeetingSummary.from_json(json.dumps(old)).truncated is False
 
 
 def test_rolling_update_passes_the_previous_summary():

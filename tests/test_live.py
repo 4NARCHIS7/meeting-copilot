@@ -308,6 +308,44 @@ def test_a_refresh_sends_only_new_lines_after_a_short_overlap(db):
     assert len(llm.requests) == 2
 
 
+def test_a_cut_refresh_keeps_the_previous_summary_and_is_made_up_for_later(db):
+    path, _ = db
+    session = LiveHub().create("Звонок", "agent")
+    session.publish_segment(1, line(70.0, DECISION), final=True)
+    llm = FakeLLM(
+        script=[SUMMARY, "САММАРИ:\n- Обрезано\nРЕШ", CARRIED],
+        stop_reasons=["end_turn", "max_tokens"],
+    )
+    summarizer = summarizer_for(session, path, llm)
+    summarizer.maybe_run(force=True).join(5)
+    first = session.summary
+    assert first.decisions and not first.truncated
+
+    session.publish_segment(2, line(200.0, "новая реплика"), final=True)
+    summarizer.maybe_run(force=True).join(5)
+    # The start of the call lives only in the previous summary: it stays, marked incomplete.
+    assert session.summary.truncated and session.summary.decisions == first.decisions
+    assert session.events[-1].type == "summary" and session.events[-1].data["truncated"]
+
+    summarizer.finish()  # the unseen line is still new, so the last refresh sends it again
+    assert "новая реплика" in sent_lines(llm.requests[2])
+    assert not session.summary.truncated
+    assert [d.text for d in session.summary.decisions] == ["Релиз 14 декабря"]
+
+
+def test_after_a_cut_first_summary_the_next_refresh_reads_everything_again(db):
+    path, _ = db
+    session = LiveHub().create("Звонок", "agent")
+    session.publish_segment(1, line(70.0, DECISION), final=True)
+    llm = FakeLLM(script=["САММАРИ:\n- Начало\nРЕШ", CARRIED], stop_reasons=["max_tokens"])
+    summarizer = summarizer_for(session, path, llm)
+    summarizer.maybe_run(force=True).join(5)
+    assert session.summary.points == ["Начало"] and session.summary.truncated
+    summarizer.finish()
+    assert sent_lines(llm.requests[1]) == [DECISION]
+    assert not session.summary.truncated and session.summary.decisions
+
+
 def test_a_late_final_earlier_in_time_is_not_missed_by_the_delta(db):
     path, _ = db
     session = LiveHub().create("Звонок", "agent")

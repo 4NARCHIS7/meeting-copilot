@@ -44,7 +44,9 @@ from meeting_copilot.rag.llm import (
 from meeting_copilot.transcripts import StoredSegment, format_timestamp, load_segments
 
 MAX_TRANSCRIPT_CHARS = 60_000  # ~20k tokens; longer meetings keep their latest part
-SUMMARY_MAX_OUTPUT_TOKENS = 1200
+# Room for a long meeting's items with their quotes, and for the thinking of a model that
+# cannot turn it off (it counts too). Tasks come last, so a tight limit loses them first.
+SUMMARY_MAX_OUTPUT_TOKENS = 4000
 
 SYSTEM_SUMMARY = """Ты помощник команды разработки. Тебе дают расшифровку рабочей встречи: строки вида «[мм:сс] Говорящий: текст».
 
@@ -89,6 +91,10 @@ class SummaryBudgetError(RuntimeError):
     """A paid summary would go over the daily model budget (MC_LLM_DAILY_BUDGET_USD)."""
 
 
+class SummaryTruncatedError(LLMError):
+    """The answer hit the length limit, and the complete summary there is was kept."""
+
+
 @dataclass(frozen=True)
 class Item:
     text: str
@@ -108,6 +114,7 @@ class MeetingSummary:
     decisions: list[Item] = field(default_factory=list)
     action_items: list[Item] = field(default_factory=list)
     dropped: int = 0  # decisions / items whose quote was not found in the transcript
+    truncated: bool = False  # an answer hit the length limit: items may be missing
     provider: str = ""
     model: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
@@ -275,7 +282,12 @@ def _summarize(conn, llm, request, segments, price, reservation) -> MeetingSumma
         raise
     latency = (time.perf_counter() - started) * 1000
     cost = ledger.cost_usd(finished.usage, price, llm.model)
-    summary = parse_summary("".join(parts), segments)
+    raw = "".join(parts)
+    truncated = finished.stop_reason == "max_tokens"
+    if truncated:
+        raw = raw.rpartition("\n")[0]  # the last line broke off: half an item is not an item
+    summary = parse_summary(raw, segments)
+    summary.truncated = truncated
     summary.provider, summary.model = llm.provider, finished.model or llm.model
     summary.usage = {
         "input_tokens": finished.usage.input_tokens,
@@ -309,7 +321,10 @@ def summarize_meeting(
     workspace: str | None = None,
 ) -> MeetingSummary:
     """Summarize a stored meeting and keep the summary. ``workspace``: the meeting must be
-    in it, both when it is read and when the summary is written (KeyError otherwise)."""
+    in it, both when it is read and when the summary is written (KeyError otherwise).
+
+    SummaryTruncatedError: the answer hit the length limit and the meeting already has a
+    complete summary, which stays. Without one, the truncated summary is kept, marked."""
     with read_snapshot(conn):
         row = conn.execute(
             "SELECT title, workspace FROM meetings WHERE id = ?", (meeting_id,)
@@ -318,6 +333,10 @@ def summarize_meeting(
             raise KeyError(meeting_id)
         segments = load_segments(conn, meeting_id)
     summary = summarize_segments(conn, llm, segments, settings, title=row["title"])
+    if summary.truncated:
+        kept = stored_summary(conn, meeting_id)
+        if kept is not None and not kept.truncated:
+            raise SummaryTruncatedError("the answer hit the length limit")
     if not store_summary(conn, meeting_id, summary, workspace=row["workspace"]):
         raise KeyError(meeting_id)  # deleted while the model was writing
     return summary

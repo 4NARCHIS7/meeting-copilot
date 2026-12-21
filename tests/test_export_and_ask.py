@@ -119,6 +119,26 @@ def test_meeting_markdown_export_structure_and_redaction(isolated_env: Path):
     assert client.get(f"/api/meetings/{mid}/export?format=pdf").status_code == 422
 
 
+def test_an_incomplete_summary_says_so_in_the_markdown(isolated_env: Path):
+    settings = load_settings(data_dir=isolated_env / "data", llm_provider="fake")
+    conn = open_db(settings.db_path)
+    mid = save_meeting(
+        conn,
+        title="Планёрка",
+        source_name=None,
+        duration_s=20.0,
+        stt_engine="fake",
+        language="ru",
+        segments=[StoredSegment(Channel.ME, 0.0, 5.0, "привет", "привет")],
+    )
+    cut = FakeLLM(script=["САММАРИ:\n- Поздоровались\nРЕШ"], stop_reasons=["max_tokens"])
+    summarize_meeting(conn, cut, mid, settings)
+    conn.close()
+    client = TestClient(create_app(settings, embedder=FakeEmbedder(), llm=FakeLLM()), base_url=BASE)
+    text = client.get(f"/api/meetings/{mid}/export?format=md").text
+    assert "- Поздоровались\n\n> Саммари неполное" in text
+
+
 def test_meeting_markdown_export_demo_sandbox_isolation(isolated_env: Path):
     settings = load_settings(
         mode="demo",

@@ -35,7 +35,7 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 |---|---|---|
 | `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session. An agent call's `ended` carries `meeting_id`, the meeting it was saved as |
 | `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
-| `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items) |
+| `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "truncated", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items). `truncated`: an answer hit the length limit, items may be missing |
 | `notice` | `{"level": "warning" or "error", "message"}` | Something the user should know (summary failed, budget reached, a phrase that could not be recognised; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return). `error`: the call could not be saved, and the message names the file its text went to |
 
 **Snapshot.** A tab that opens (or reloads) an hour into a call would replay thousands of

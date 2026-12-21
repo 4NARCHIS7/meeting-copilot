@@ -23,7 +23,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -422,9 +422,16 @@ class RollingSummarizer:
                 )
             finally:
                 conn.close()
-            if summary.points:
-                self._summarized = {id(s): s for s in segments}
-                self.words_at_last = words
+            if summary.truncated and previous is not None:
+                # The previous summary is the only memory of the start of the call: a cut-off
+                # one would lose its items for good. The new utterances stay "new".
+                if not previous.truncated:
+                    self.session.summary = replace(previous, truncated=True)
+                    self.session.publish("summary", summary_payload(self.session.summary))
+            elif summary.points:
+                if not summary.truncated:  # else the next refresh reads them all again
+                    self._summarized = {id(s): s for s in segments}
+                    self.words_at_last = words
                 self.session.summary = summary
                 self.session.publish("summary", summary_payload(summary))
         except (SummaryBudgetError, LLMError) as exc:
