@@ -118,6 +118,26 @@ public func livePage(server: URL) -> String {
     webAddress(server: server, path: "/", fragment: "/live")
 }
 
+/// Where the web UI opens by itself: a question to the archive, or the call that is on.
+public func homePage(server: URL) -> String {
+    webAddress(server: server, path: "/", fragment: nil)
+}
+
+/// The «Вопрос» page of the web UI on the server the agent talks to.
+public func askPage(server: URL) -> String {
+    webAddress(server: server, path: "/", fragment: "/ask")
+}
+
+/// The «Архив» page of the web UI on the server the agent talks to.
+public func archivePage(server: URL) -> String {
+    webAddress(server: server, path: "/", fragment: "/archive")
+}
+
+/// The «База знаний» tab of the web UI on the server the agent talks to.
+public func kbPage(server: URL) -> String {
+    webAddress(server: server, path: "/", fragment: "/kb")
+}
+
 /// The server's health check: answers as soon as `mc serve` is up, before any model loads.
 public func healthCheck(server: URL) -> String {
     webAddress(server: server, path: "/healthz", fragment: nil)

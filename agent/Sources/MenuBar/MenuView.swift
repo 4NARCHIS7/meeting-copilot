@@ -21,7 +21,6 @@ struct MenuBarLabel: View {
 
 struct MenuView: View {
     @ObservedObject var recorder: Recorder
-    @State private var title = ""
     @AppStorage("microphone") private var microphone = true
     @AppStorage("systemAudio") private var systemAudio = true
     @AppStorage("summary") private var summary = true
@@ -39,8 +38,11 @@ struct MenuView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Название встречи", text: $title, prompt: Text("Название встречи (необязательно)"))
-                    .textFieldStyle(.roundedBorder)
+                TextField(
+                    "Название встречи", text: $recorder.title,
+                    prompt: Text("Название встречи (необязательно)")
+                )
+                .textFieldStyle(.roundedBorder)
                 Toggle("Микрофон («я»)", isOn: $microphone)
                 Toggle("Звук звонка («собеседник»)", isOn: $systemAudio)
                 Toggle("Сводка по ходу звонка", isOn: $summary)
@@ -53,7 +55,7 @@ struct MenuView: View {
             Button {
                 recorder.press(
                     Recorder.Choice(
-                        title: title, microphone: microphone, system: systemAudio, summary: summary))
+                        title: recorder.title, microphone: microphone, system: systemAudio, summary: summary))
             } label: {
                 Text(model.button).frame(maxWidth: .infinity)
             }
@@ -99,8 +101,10 @@ struct MenuView: View {
             }
 
             Divider()
-            HStack {
-                Button("Открыть вкладку «Звонок»") { recorder.openLive() }
+            HStack(spacing: 12) {
+                Button("Открыть окно") { recorder.openLive() }
+                Button("Архив") { recorder.openArchive() }
+                Button("База знаний") { recorder.openKB() }
                 Spacer()
                 Button("Выйти") { NSApp.terminate(nil) }
             }
@@ -108,9 +112,6 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 340)
-        .onChange(of: model.meetingID) { _, saved in
-            if saved != nil { title = "" }  // the next call gets its own default title
-        }
     }
 }
 

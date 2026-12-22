@@ -23,6 +23,7 @@ enum SettingsPane: Equatable {
 final class Recorder: ObservableObject {
     static let shared = Recorder()
 
+    @Published var title = ""
     @Published private(set) var model = MenuModel()
     /// dBFS per channel, a few times a second while recording.
     @Published private(set) var levels: [Channel: Double?] = [:]
@@ -32,6 +33,7 @@ final class Recorder: ObservableObject {
     @Published private(set) var missing: SettingsPane?
 
     private let server = LocalServer()
+    private var serverTask: Task<Void, Error>?
     private var call: Call?
     private var preparing: Task<Void, Never>?
     private var ticker: Timer?
@@ -79,7 +81,7 @@ final class Recorder: ObservableObject {
                 guard !Task.isCancelled else { return }
                 model.startingServer()
                 do {
-                    try await server.ensureUp()
+                    try await ensureServerUp()
                 } catch is CancellationError {
                     return
                 } catch {
@@ -129,6 +131,9 @@ final class Recorder: ObservableObject {
             guard self.call === call else { return }
             self.call = nil
             model.finish(end)
+            if model.meetingID != nil {
+                title = ""  // the next call gets its own default title
+            }
             stopTicking()
         }
     }
@@ -173,18 +178,55 @@ final class Recorder: ObservableObject {
         now = Date()
     }
 
-    // MARK: Pages, settings, quitting
+    // MARK: Server, pages, settings, quitting
 
-    /// The «Звонок» tab of the web UI; starts the server first if it is not up.
-    func openLive() {
-        Task {
-            if !(await server.isUp()) { try? await server.ensureUp() }
-            open(livePage(server: Settings.server))
-        }
+    func isServerUp() async -> Bool {
+        await server.isUp()
     }
 
+    /// Starts the local server if needed, coalescing concurrent callers (window + call button).
+    func ensureServerUp() async throws {
+        if await server.isUp() { return }
+        if let existing = serverTask {
+            try await existing.value
+            return
+        }
+        let task = Task<Void, Error> { @MainActor in
+            defer { self.serverTask = nil }
+            try await self.server.ensureUp()
+        }
+        serverTask = task
+        try await task.value
+    }
+
+    /// Opens the native app window on the «Звонок» tab.
+    func openLive() {
+        MainWindowController.shared.show(address: livePage(server: Settings.server))
+    }
+
+    /// Opens the native app window on the «Архив» page.
+    func openArchive() {
+        MainWindowController.shared.show(address: archivePage(server: Settings.server))
+    }
+
+    /// Opens the native app window on the «База знаний» tab.
+    func openKB() {
+        MainWindowController.shared.show(address: kbPage(server: Settings.server))
+    }
+
+    /// Opens a saved meeting inside the native app window.
     func openMeeting(_ id: Int) {
-        open(meetingPage(server: Settings.server, meetingID: id))
+        MainWindowController.shared.show(address: meetingPage(server: Settings.server, meetingID: id))
+    }
+
+    /// Opens the current server UI in the external browser when explicitly requested.
+    func openInBrowser() {
+        Task {
+            if !(await isServerUp()) { try? await ensureServerUp() }
+            if let url = URL(string: livePage(server: Settings.server)) {
+                NSWorkspace.shared.open(url)
+            }
+        }
     }
 
     func openSettings(_ pane: SettingsPane) {
@@ -199,10 +241,6 @@ final class Recorder: ObservableObject {
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
-    }
-
-    private func open(_ address: String) {
-        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
     }
 
     /// A call under way, or a server this app started: quitting has to wait for them.
