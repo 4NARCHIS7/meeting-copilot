@@ -426,7 +426,7 @@ def test_a_transcript_keeps_what_was_said_and_only_what_leaves_is_scrubbed(isola
     chunks = "\n".join(r[0] for r in conn.execute("SELECT text FROM chunks"))
     assert SECRET_AWS not in chunks and "[REDACTED]" in chunks
     assert "Bearer authentication" in chunks
-    prompt = transcript_text(load_segments(conn, mid))  # what a summary sends to the model
+    prompt, _ = transcript_text(load_segments(conn, mid))  # what a summary sends to the model
     assert SECRET_AWS not in prompt and "Bearer authentication" in prompt
 
     # A chunk written before 0.5.0 still holds a secret: search scrubs it on the way out.

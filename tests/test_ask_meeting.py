@@ -16,10 +16,9 @@ from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.kb.search import VectorIndex, search
 from meeting_copilot.kb.store import import_transcript, ingest_document, reindex_meeting
 from meeting_copilot.rag.answer import MEETING_REFUSALS, PART_OF_MEETING, ask, ask_meeting
-from meeting_copilot.rag.meeting import MAX_REPLY_CHARS, read_meeting
+from meeting_copilot.rag.meeting import MAX_MEETING_CHARS, MAX_REPLY_CHARS, read_meeting
 from meeting_copilot.rag.prompt import MAX_SOURCE_CHARS, ONE_MEETING_RULES, PART_OF_MEETING_RULE
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.rag.summary import MAX_TRANSCRIPT_CHARS
 from meeting_copilot.transcripts import StoredSegment, save_meeting
 
 CORPUS = Path(__file__).parents[1] / "bench" / "kb"
@@ -183,7 +182,7 @@ def test_a_long_meeting_is_searched_within_itself_and_the_answer_says_so(long_me
     question = "Какой бюджет на нагрузочный стенд согласовали?"
     sources, answer = run(conn, llm, question, meeting_id, embedder=FakeEmbedder)
     assert {s["source_id"] for s in sources} == {meeting_id}
-    assert sum(len(s["text"]) for s in sources) < MAX_TRANSCRIPT_CHARS
+    assert sum(len(s["text"]) for s in sources) < MAX_MEETING_CHARS
     assert [s["t_start"] for s in sources] == sorted(s["t_start"] for s in sources)
     assert "4821" in answer["text"]
     assert [c["t_start"] for c in answer["citations"]] == [7000.0]

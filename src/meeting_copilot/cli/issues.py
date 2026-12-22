@@ -53,7 +53,13 @@ def cmd_issues(settings: Settings, args: argparse.Namespace) -> int:
     conn = open_conn(settings)
     try:
         if args.action == "draft":
-            issues = generate_drafts(conn, args.meeting_id, settings)
+            issues, skipped = generate_drafts(conn, args.meeting_id, settings)
+            if skipped:
+                print(
+                    f"Skipped {skipped} action item(s): their quotes are not in the transcript."
+                    " A new summary will quote it as it is now.",
+                    file=sys.stderr,
+                )
             if not issues:
                 print(f"No verified action items found for meeting #{args.meeting_id}.")
             for issue in issues:

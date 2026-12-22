@@ -12,21 +12,25 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from meeting_copilot.agents.action_items import action_items_from_db
 from meeting_copilot.agents.github_issues import (
     GitHubIssueError,
     IssueConflictError,
     confirm_and_create,
     generate_drafts,
+    update_draft,
 )
 from meeting_copilot.api import create_app
 from meeting_copilot.audio import Channel
 from meeting_copilot.cli import main
 from meeting_copilot.config import ConfigError, load_settings
 from meeting_copilot.db import open_db
+from meeting_copilot.glossary import Glossary, Term
 from meeting_copilot.kb.embeddings import FakeEmbedder
+from meeting_copilot.kb.store import reindex_meeting
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.rag.summary import Item, MeetingSummary, summarize_meeting
-from meeting_copilot.transcripts import StoredSegment, save_meeting
+from meeting_copilot.rag.summary import Item, MeetingSummary, store_summary, summarize_meeting
+from meeting_copilot.transcripts import StoredSegment, load_segments, save_meeting
 
 BASE = "http://127.0.0.1:8765"
 WEB = {"X-MC-Client": "web"}
@@ -124,7 +128,8 @@ def test_draft_generation_locate_redaction_and_non_clobbering(isolated_env: Path
     )
     conn.commit()
 
-    drafts = generate_drafts(conn, mid, settings)
+    drafts, skipped = generate_drafts(conn, mid, settings)
+    assert skipped == 1  # the invented one, and the caller says so
     assert len(drafts) == 2
     assert drafts[0]["status"] == "draft"
     assert drafts[0]["labels"] == ["meeting-action", "sre"]
@@ -140,7 +145,7 @@ def test_draft_generation_locate_redaction_and_non_clobbering(isolated_env: Path
         "UPDATE action_item_issues SET title = 'Edited Title' WHERE id = ?", (drafts[0]["id"],)
     )
     conn.commit()
-    again = generate_drafts(conn, mid, settings)
+    again, _ = generate_drafts(conn, mid, settings)
     assert again[0]["title"] == "Edited Title"
     conn.close()
 
@@ -284,7 +289,7 @@ def test_atomic_creating_claim_prevents_concurrent_duplicate_issues(isolated_env
     )
     mid = _seed_meeting_with_summary(settings)
     conn = open_db(settings.db_path)
-    issue_id = generate_drafts(conn, mid, settings)[0]["id"]
+    issue_id = generate_drafts(conn, mid, settings)[0][0]["id"]
     conn.close()
 
     entered_http = threading.Event()
@@ -360,7 +365,7 @@ def test_secret_str_never_logged_or_leaked_on_errors(isolated_env: Path, caplog)
     )
     mid = _seed_meeting_with_summary(settings)
     conn = open_db(settings.db_path)
-    issue_id = generate_drafts(conn, mid, settings)[0]["id"]
+    issue_id = generate_drafts(conn, mid, settings)[0][0]["id"]
 
     def leaky_error_gh(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"message": f"failed with Bearer {TOKEN}"})
@@ -504,7 +509,7 @@ def _draft(isolated_env: Path):
     )
     mid = _seed_meeting_with_summary(settings)
     conn = open_db(settings.db_path)
-    return settings, conn, generate_drafts(conn, mid, settings)[0]
+    return settings, conn, generate_drafts(conn, mid, settings)[0][0]
 
 
 def test_a_retry_finds_the_issue_whose_answer_was_lost(isolated_env: Path):
@@ -551,3 +556,169 @@ def test_the_token_is_never_sent_over_plain_http(isolated_env: Path):
         load_settings(data_dir=isolated_env, github_api_url="http://api.github.com")
     local = load_settings(data_dir=isolated_env, github_api_url="http://127.0.0.1:9000")
     assert local.github_api_url == "http://127.0.0.1:9000"  # a test server on this machine
+
+
+# ------------------------------------------------------------- a new summary, a new glossary
+
+
+def _task(text: str, quote: str, t_start: float, owner: str | None = "Антон") -> Item:
+    return Item(text=text, quote=quote, t_start=t_start, owner=owner)
+
+
+def _summarized(conn, mid: int, *tasks: Item) -> None:
+    summary = MeetingSummary(points=["Итог"], action_items=list(tasks))
+    assert store_summary(conn, mid, summary, workspace="shared")
+
+
+@pytest.fixture
+def call(isolated_env: Path):
+    """A meeting without a summary, and what the drafts need."""
+    settings = load_settings(
+        data_dir=isolated_env / "data",
+        llm_provider="fake",
+        github_token=TOKEN,
+        github_repo="acme/copilot",
+    )
+    conn = open_db(settings.db_path)
+    said = [
+        (10.0, "Антон", "Регресс беру я, начну в среду"),
+        (20.0, "Ирина", "Антон, пришли отчёт, а я подниму кубернетис к пятнице"),
+        (30.0, "Антон", "Хорошо, договорились"),
+        (300.0, "Антон", "Итого: регресс на мне, отчёт до пятницы"),
+    ]
+    mid = save_meeting(
+        conn,
+        title="Планёрка",
+        source_name=None,
+        duration_s=310.0,
+        stt_engine="fake",
+        language="ru",
+        segments=[StoredSegment(Channel.THEM, t, t + 8, x, x, who) for t, who, x in said],
+    )
+    yield settings, conn, mid
+    conn.close()
+
+
+def _titles(drafts: list[dict]) -> list[str]:
+    return [d["title"] for d in drafts]
+
+
+def test_a_new_summary_does_not_add_a_second_draft_for_a_task(call):
+    settings, conn, mid = call
+    _summarized(
+        conn,
+        mid,
+        _task("регресс", "Регресс беру я", 10.0),
+        _task("отчёт", "пришли отчёт", 20.0),
+        _task("Kubernetes", "я подниму кубернетис", 20.0, "Ирина"),
+        _task("созвониться", "Хорошо, договорились", 30.0),
+    )
+    first, _ = generate_drafts(conn, mid, settings)
+    regress, report, _k8s, _sync = first
+    update_draft(conn, regress["id"], title="Мой заголовок")
+    gh = httpx.Client(transport=httpx.MockTransport(_GitHub()))
+    confirm_and_create(conn, report["id"], settings, confirm=True, client=gh)
+
+    _summarized(  # the same three tasks in other words, and the last one is gone
+        conn,
+        mid,
+        _task("провести регрессионное тестирование", "Регресс беру я, начну в среду", 10.0),
+        _task("отправить отчёт о нагрузке", "Антон, пришли отчёт", 20.0),
+        _task("поднять кластер к пятнице", "подниму кубернетис к пятнице", 20.0, "Ирина"),
+    )
+    second, skipped = generate_drafts(conn, mid, settings)
+    assert skipped == 0
+    assert [d["id"] for d in second] == [d["id"] for d in first[:3]]
+    assert _titles(second) == [
+        "Мой заголовок",
+        "[Антон] отчёт",
+        "[Ирина] поднять кластер к пятнице",
+    ]
+    assert "к пятнице»" in second[2]["body"]  # nobody touched it: it follows the summary
+    assert second[1]["status"] == "created"
+    # The tasks of the new summary know their drafts (GET /api/action-items, MCP).
+    items = action_items_from_db(conn, meeting_id=mid)["items"]
+    assert [i["status"] for i in items] == ["draft", "created", "draft"]
+    assert generate_drafts(conn, mid, settings)[0] == second  # and again: nothing changes
+
+
+def test_different_tasks_from_one_reply_keep_their_own_drafts(call):
+    settings, conn, mid = call
+    reply = "Антон, пришли отчёт, а я подниму кубернетис к пятнице"
+    _summarized(conn, mid, _task("прислать отчёт", reply, 20.0))
+    (report,), _ = generate_drafts(conn, mid, settings)
+    update_draft(conn, report["id"], body="Мой текст")
+    _summarized(
+        conn,
+        mid,
+        _task("поднять Kubernetes", reply, 20.0, "Ирина"),
+        _task("отчёт", reply, 20.0),
+    )
+    drafts, _ = generate_drafts(conn, mid, settings)
+    assert _titles(drafts) == ["[Ирина] поднять Kubernetes", "[Антон] прислать отчёт"]
+    assert drafts[1]["id"] == report["id"] and drafts[1]["body"] == "Мой текст"
+
+
+def test_a_task_quoted_from_another_moment_keeps_its_draft_by_its_title(call):
+    settings, conn, mid = call
+    _summarized(conn, mid, _task("провести регресс", "Регресс беру я", 10.0))
+    (before,), _ = generate_drafts(conn, mid, settings)
+    _summarized(conn, mid, _task("провести регресс.", "Итого: регресс на мне", 300.0))
+    (after,), _ = generate_drafts(conn, mid, settings)
+    assert after["id"] == before["id"] and "[05:00]" in after["body"]
+
+
+def test_a_failed_draft_keeps_the_marker_that_may_be_on_github(call):
+    """The first request reached GitHub, its answer was lost. A new summary must not make the
+    retry look for another marker, and create the issue twice."""
+    settings, conn, mid = call
+    _summarized(conn, mid, _task("регресс", "Регресс беру я", 10.0))
+    (draft,), _ = generate_drafts(conn, mid, settings)
+    gh = _GitHub()
+    client = httpx.Client(transport=httpx.MockTransport(gh))
+    gh.lose_answer = True
+    with pytest.raises(GitHubIssueError):
+        confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+    _summarized(conn, mid, _task("регрессионное тестирование", "Регресс беру я", 10.0))
+    (again,), _ = generate_drafts(conn, mid, settings)
+    assert (again["id"], again["status"]) == (draft["id"], "failed")
+    confirm_and_create(conn, draft["id"], settings, confirm=True, client=client)
+    assert gh.posts == 1
+
+
+def test_drafts_survive_a_glossary_applied_after_the_summary(call):
+    """«Переиндексировать» rewrites terms in the transcript, the summary keeps quoting the
+    words as they were: they were said all the same."""
+    settings, conn, mid = call
+    quotes = ("Регресс беру я, начну в среду", "а я подниму кубернетис к пятнице")
+    glossary = Glossary([Term("Kubernetes", ("кубернетис",))])
+    reindex_meeting(conn, FakeEmbedder(), mid, glossary=glossary)
+    _summarized(
+        conn,
+        mid,
+        _task("регресс", quotes[0], 10.0),
+        _task("k8s", quotes[1].replace("кубернетис", "Kubernetes"), 20.0, "Ирина"),
+        _task("придумать", "этого никто не говорил", 30.0),
+    )
+    # Now other terms: the first quote is only in the raw text, the second one in neither.
+    glossary = Glossary([Term("regression", ("регресс",)), Term("K8s", ("кубернетис",))])
+    reindex_meeting(conn, FakeEmbedder(), mid, glossary=glossary)
+    text = " ".join(s.text for s in load_segments(conn, mid))
+    assert "regression" in text and "K8s" in text and "Kubernetes" not in text
+
+    client = TestClient(create_app(settings, embedder=FakeEmbedder(), llm=FakeLLM()), base_url=BASE)
+    r = client.post(f"/api/meetings/{mid}/issues/drafts", headers=WEB).json()
+    assert _titles(r["issues"]) == ["[Антон] регресс", "[Ирина] k8s"]
+    assert "[00:20]" in r["issues"][1]["body"]
+    assert r["skipped"] == 1  # the invented one is still refused, and the caller says so
+
+
+def test_drafts_made_before_the_task_was_stored_are_found_by_title(call):
+    settings, conn, mid = call
+    _summarized(conn, mid, _task("провести регресс", "Регресс беру я", 10.0))
+    (old,), _ = generate_drafts(conn, mid, settings)
+    conn.execute("UPDATE action_item_issues SET t_start = NULL, quote = NULL, owner = NULL")
+    conn.commit()
+    _summarized(conn, mid, _task("провести регресс до среды", "Регресс беру я", 10.0))
+    (new,), _ = generate_drafts(conn, mid, settings)
+    assert new["id"] == old["id"] and new["title"] == "[Антон] провести регресс до среды"

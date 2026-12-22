@@ -275,3 +275,24 @@ def test_rows_by_id_only_in_workspace_tables():
     ):
         with pytest.raises(ValueError, match="not a workspace table"):
             call()
+
+
+def test_migration_12_knows_which_drafts_were_edited(tmp_path):
+    conn = connect(tmp_path / "v11.sqlite3")
+    for version, _name, sql in available_migrations()[:11]:
+        conn.executescript(sql)
+        conn.execute(f"PRAGMA user_version = {version}")
+    conn.executescript(
+        """
+        INSERT INTO meetings (id, title, source, started_at, stt_engine, language)
+            VALUES (1, 'Планёрка', 'file', '2026-01-01', 'fake', 'ru');
+        INSERT INTO action_item_issues
+            (meeting_id, task_key, item_index, title, body, repo, status, created_at, updated_at)
+            VALUES (1, 'a', 0, 't', 'b', 'o/r', 'draft', '2026-01-01', '2026-01-01'),
+                   (1, 'b', 1, 't', 'b', 'o/r', 'draft', '2026-01-01', '2026-01-02');
+        """
+    )
+    conn.commit()
+    assert migrate(conn) == len(available_migrations())
+    rows = conn.execute("SELECT task_key, edited, quote FROM action_item_issues ORDER BY id")
+    assert [tuple(r) for r in rows] == [("a", 0, None), ("b", 1, None)]

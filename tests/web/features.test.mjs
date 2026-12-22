@@ -17,7 +17,9 @@ import {
   formatLabelsInput,
   isEditableStatus,
   isSafeIssueUrl,
+  noDraftsNote,
   parseLabelsInput,
+  skippedNote,
 } from "../../src/meeting_copilot/web/issues.mjs";
 import { placeLabel } from "../../src/meeting_copilot/web/kb.mjs";
 import { applySegment } from "../../src/meeting_copilot/web/live.mjs";
@@ -306,5 +308,12 @@ describe("issues.mjs status, URL, and label helpers", () => {
     assert.deepEqual(parseLabelsInput(null), []);
     assert.equal(formatLabelsInput([" bug ", "", "docs"]), "bug, docs");
     assert.equal(formatLabelsInput(null), "");
+  });
+
+  it("noDraftsNote says why there is nothing to show", () => {
+    assert.match(noDraftsNote(false, false), /создайте саммари/);
+    assert.match(noDraftsNote(true, false), /Нажмите/);
+    assert.match(noDraftsNote(true, true), /нет задач/); // it was pressed and found none
+    assert.match(skippedNote(2), /Пропущено задач: 2/);
   });
 });

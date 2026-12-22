@@ -50,6 +50,15 @@ runs in a background thread, so the transcript never waits for the model.
 Every decision and item needs a verbatim quote from the transcript; items without one are
 dropped, and the timestamp is taken from the utterance holding the quote.
 
+A summary made in one go («Пересоздать саммари») reads up to 240,000 characters of transcript,
+hours of talk (changed 2026-12-22; before, 60,000, and only the last hour of a two-hour meeting
+was read, without a word about it). A model on this machine and the demo keep 60,000
+(`rag/summary.py`). What is longer is read from its latest part, the model is told so, and the
+summary carries `read_from`, which the page and the Markdown export show. Such a summary never
+replaces one that covers the whole meeting, for example the one a call made refresh by refresh.
+The budget reservation counts bytes, about three times the real tokens of Russian text: with a
+dear model a meeting of several hours may need a higher `MC_LLM_DAILY_BUDGET_USD`.
+
 **Audio uploads:** a single background worker transcribes one file at a time. The audio
 file is deleted as soon as the job ends; only the transcript is kept.
 

@@ -21,9 +21,9 @@ from meeting_copilot.kb.chunking import pack, transcript_line
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.search import SearchHit, VectorIndex, search
-from meeting_copilot.rag.summary import MAX_TRANSCRIPT_CHARS
 from meeting_copilot.transcripts import StoredSegment, load_segments
 
+MAX_MEETING_CHARS = 60_000  # about an hour of talk, ~20k tokens; a longer one is searched
 SOURCE_WORDS = 15  # a source is full once it has this many
 MAX_SOURCE_WORDS = 60  # a longer reply does not join the ones before it
 MAX_REPLY_CHARS = 1200  # a longer reply is cut into several sources (prompt.MAX_SOURCE_CHARS)
@@ -97,7 +97,7 @@ def read_meeting(
             return MeetingExcerpt([], [], True)
         segments = [s for s in load_segments(conn, meeting_id) if s.text.strip()]
 
-    complete = sum(len(transcript_line(s)) + 1 for s in segments) <= MAX_TRANSCRIPT_CHARS
+    complete = sum(len(transcript_line(s)) + 1 for s in segments) <= MAX_MEETING_CHARS
     runs = [segments]
     if not complete:
         found = search(
@@ -113,7 +113,7 @@ def read_meeting(
 
     hits: list[SearchHit] = []
     replies: list[list[StoredSegment]] = []
-    room = MAX_TRANSCRIPT_CHARS
+    room = MAX_MEETING_CHARS
     for group in (g for run in runs for g in _group(_cut_long(run))):
         text = redact_secrets("\n".join(transcript_line(s) for s in group))
         room -= len(text) + 1

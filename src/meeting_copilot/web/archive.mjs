@@ -292,7 +292,7 @@ export function MeetingView({ id, at, demo }) {
             // Hidden, not removed: a draft being edited must survive a look at the summary.
             canIssue
               ? html`<div hidden=${view !== "issues"}>
-                  <${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} /></div>`
+                  <${IssuesPanel} meetingId=${m.id} summary=${data.summary} /></div>`
               : null
           }
         </${AskPanel}>

@@ -1,9 +1,9 @@
 """Post-call HITL agent: convert meeting action items into GitHub Issues.
 
 GitHub Issues only (no other trackers). Enforces quote re-verification via
-``rag.summary._locate``, secret scrubbing via ``kb.redact.redact_secrets``,
-draft preview/editing, explicit user confirmation, atomic ``creating`` claims,
-SQLite idempotency, and safe rollback.
+``rag.summary._locate``, one draft per task across summaries, secret scrubbing via
+``kb.redact.redact_secrets``, draft preview/editing, explicit user confirmation, atomic
+``creating`` claims, SQLite idempotency, and safe rollback.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from difflib import SequenceMatcher
 from typing import Any
 
 import httpx
@@ -29,8 +30,8 @@ from meeting_copilot.config import Settings
 from meeting_copilot.constants import MAX_ISSUE_TITLE_CHARS
 from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.store import NotFoundError
-from meeting_copilot.rag.summary import _locate, stored_summary
-from meeting_copilot.transcripts import load_segments
+from meeting_copilot.rag.summary import Item, _locate, stored_summary
+from meeting_copilot.transcripts import StoredSegment, load_segments
 
 log = logging.getLogger("meeting_copilot.agents.github_issues")
 
@@ -39,6 +40,12 @@ HTTP_URL_RE = re.compile(r"^https?://")
 ALLOWED_STATUSES = frozenset({"draft", "creating", "created", "rolled_back", "failed"})
 EDITABLE_STATUSES = frozenset({"draft", "failed"})
 GITHUB_API_VERSION = "2022-11-28"
+
+# When two summaries mean the same task (``_same_task``).
+SAME_QUOTE = 0.5  # the share of words two quotes of one utterance have in common
+SAME_TITLE = 0.8  # how close two titles are (difflib), wherever their quotes are from
+NEAR_S = 60.0  # one quote inside the other, said this close: a quote may begin a line later
+_WORD = re.compile(r"\w+")
 
 
 class GitHubIssueError(RuntimeError):
@@ -212,10 +219,103 @@ def _format_draft_body(
     return redact_secrets("\n".join(lines))
 
 
+@dataclass(frozen=True)
+class _Task:
+    """An action item of the current summary, as a draft would show it."""
+
+    index: int
+    key: str
+    t_start: float
+    quote: str
+    owner: str | None
+    title: str
+    body: str | None  # None: the quote is not in the transcript (any more)
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(normalize_text(text))
+
+
+def _shared_words(quote: str, text: str) -> float:
+    """The share of ``quote``'s words that ``text`` has."""
+    words, known = _words(quote), set(_words(text))
+    return sum(w in known for w in words) / len(words) if words else 0.0
+
+
+def _verified_time(
+    item: Item, segments: list[StoredSegment], raw: list[StoredSegment]
+) -> float | None:
+    """When the item's quote was said; None when nobody said it.
+
+    The summary's quotes were checked word for word when it was made. «Переиндексировать»
+    may have rewritten the terms of the transcript since then, so a quote that is not in it
+    may be in the text before the glossary (``raw``), or in the utterance it was taken from
+    with a term spelled differently: half of its words are enough there."""
+    for quote in dict.fromkeys((item.quote, redact_secrets(item.quote))):
+        for version in (segments, raw):
+            located = _locate(quote, version)
+            if located is not None:
+                return located
+    for i, s in enumerate(segments):
+        if s.t_start == item.t_start:
+            said = " ".join(f"{n.text} {n.text_raw}" for n in segments[i : i + 2])
+            if _shared_words(item.quote, said) >= SAME_QUOTE:
+                return item.t_start
+    return None
+
+
+def _similar(a: str, b: str) -> float:
+    return SequenceMatcher(None, normalize_text(a), normalize_text(b), autojunk=False).ratio()
+
+
+def _same_task(row: sqlite3.Row, task: _Task) -> float | None:
+    """Whether the draft ``row`` is for ``task``, which another summary worded differently:
+    how close their titles are, None for another task. One person, and one moment of the
+    meeting, or else nearly the same title."""
+    ours, theirs = normalize_text(row["owner"] or ""), normalize_text(task.owner or "")
+    if ours and theirs and ours not in theirs and theirs not in ours:
+        return None
+    closeness = _similar(row["title"], task.title)
+    if row["quote"] is not None:
+        a, b = normalize_text(row["quote"]), normalize_text(task.quote)
+        apart = abs(row["t_start"] - task.t_start)
+        if apart <= NEAR_S and (a in b or b in a):
+            return closeness
+        short, long = sorted((row["quote"], task.quote), key=len)
+        if apart == 0 and _shared_words(short, long) >= SAME_QUOTE:
+            return closeness
+    return closeness if closeness >= SAME_TITLE else None
+
+
+def _match_drafts(rows: Sequence[sqlite3.Row], tasks: Sequence[_Task]) -> dict[str, sqlite3.Row]:
+    """The draft each task already has, by task key: its own, else the closest one that no
+    other task has."""
+    by_key = {str(r["task_key"]): r for r in rows}
+    matched = {t.key: by_key[t.key] for t in tasks if t.key in by_key}
+    pairs = [
+        (closeness, task, row)
+        for task in tasks
+        if task.key not in matched
+        for row in rows
+        if str(row["task_key"]) not in matched and (closeness := _same_task(row, task)) is not None
+    ]
+    taken: set[int] = set()
+    for _, task, row in sorted(pairs, key=lambda p: (-p[0], p[1].index, p[2]["id"])):
+        if task.key not in matched and row["id"] not in taken:
+            matched[task.key] = row
+            taken.add(row["id"])
+    return matched
+
+
 def generate_drafts(
     conn: sqlite3.Connection, meeting_id: int, settings: Settings
-) -> list[dict[str, Any]]:
-    """Create non-clobbering GitHub Issue drafts from a meeting's verified action items."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Bring the meeting's drafts in line with its summary. Returns them, and how many of the
+    summary's tasks were skipped because their quotes are not in the transcript.
+
+    A task gets a draft once. After a new summary its draft is found again (``_match_drafts``)
+    and, if nobody edited it, takes the new wording; edited drafts and issues that were sent to
+    GitHub keep theirs. An unedited draft whose task the summary no longer has is removed."""
     meeting = conn.execute(
         "SELECT id, title, started_at FROM meetings WHERE id = ?", (meeting_id,)
     ).fetchone()
@@ -225,6 +325,7 @@ def generate_drafts(
     if summary is None:
         raise ValueError(f"Meeting #{meeting_id} has no summary yet")
     segments = load_segments(conn, meeting_id)
+    raw = [replace(s, text=s.text_raw) for s in segments]
 
     default_repo = settings.github_repo or ""
     if default_repo:
@@ -234,7 +335,7 @@ def generate_drafts(
     meeting_date = str(meeting["started_at"])[:10]
 
     seen: dict[tuple[float, str, str], int] = {}
-    rows_to_insert: list[tuple[Any, ...]] = []
+    tasks: list[_Task] = []
     for item_index, item in enumerate(summary.action_items):
         base = (
             round(float(item.t_start), 3),
@@ -245,50 +346,83 @@ def generate_drafts(
         seen[base] = occ + 1
         task_key = compute_task_key(meeting_id, item.t_start, item.quote, item.text, occ)
 
-        located_t = _locate(item.quote, segments)
-        if located_t is None:
-            scrubbed_quote = redact_secrets(item.quote)
-            if scrubbed_quote != item.quote:
-                located_t = _locate(scrubbed_quote, segments)
+        clean_text = redact_secrets(item.text).strip()
+        clean_owner = redact_secrets(item.owner).strip() if item.owner else None
+        clean_due = redact_secrets(item.due).strip() if item.due else None
+        clean_quote = redact_secrets(item.quote).strip()
+        raw_title = f"[{clean_owner}] {clean_text}" if clean_owner else clean_text
+        title = redact_secrets(_clip_title(raw_title, MAX_ISSUE_TITLE_CHARS))
+
+        located_t = _verified_time(item, segments, raw)
+        body = None
         if located_t is None:
             log.info(
                 "Skipping unverified action item %d on meeting %d (quote not located)",
                 item_index,
                 meeting_id,
             )
-            continue
-
-        clean_text = redact_secrets(item.text).strip()
-        clean_owner = redact_secrets(item.owner).strip() if item.owner else None
-        clean_due = redact_secrets(item.due).strip() if item.due else None
-        clean_quote = redact_secrets(item.quote).strip()
-
-        raw_title = f"[{clean_owner}] {clean_text}" if clean_owner else clean_text
-        title = redact_secrets(_clip_title(raw_title, MAX_ISSUE_TITLE_CHARS))
-        body = _format_draft_body(
-            text=clean_text,
-            owner=clean_owner,
-            due=clean_due,
-            meeting_title=meeting_title,
-            meeting_date=meeting_date,
-            timestamp=format_timestamp(located_t),
-            quote=clean_quote,
-        )
-        rows_to_insert.append(
-            (meeting_id, task_key, item_index, title, body, labels_json, default_repo, "draft")
-        )
-
-    if rows_to_insert:
-        with conn:
-            conn.executemany(
-                "INSERT INTO action_item_issues"
-                " (meeting_id, task_key, item_index, title, body, labels, repo, status)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT (task_key) DO NOTHING",
-                rows_to_insert,
+        else:
+            body = _format_draft_body(
+                text=clean_text,
+                owner=clean_owner,
+                due=clean_due,
+                meeting_title=meeting_title,
+                meeting_date=meeting_date,
+                timestamp=format_timestamp(located_t),
+                quote=clean_quote,
             )
+        tasks.append(
+            _Task(item_index, task_key, item.t_start, clean_quote, clean_owner, title, body)
+        )
 
-    return list_issues(conn, meeting_id=meeting_id)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")  # no draft is confirmed or edited in between
+        rows = conn.execute(
+            "SELECT * FROM action_item_issues WHERE meeting_id = ? ORDER BY id", (meeting_id,)
+        ).fetchall()
+        matched = _match_drafts(rows, tasks)
+        for task in tasks:
+            row = matched.get(task.key)
+            if row is None:
+                if task.body is not None:
+                    conn.execute(
+                        "INSERT INTO action_item_issues (meeting_id, task_key, item_index, title,"
+                        " body, labels, repo, status, t_start, quote, owner)"
+                        " VALUES (:meeting, :key, :index, :title,"
+                        " :body, :labels, :repo, 'draft', :t_start, :quote, :owner)",
+                        asdict(task)
+                        | {"meeting": meeting_id, "labels": labels_json, "repo": default_repo},
+                    )
+                continue
+            conn.execute(
+                "UPDATE action_item_issues SET item_index = ? WHERE id = ?", (task.index, row["id"])
+            )
+            # The key is in the marker of a request that may have reached GitHub (MARKER).
+            if row["task_key"] == task.key or row["status"] in ("failed", "creating"):
+                continue
+            conn.execute(
+                "UPDATE action_item_issues SET task_key = ?, t_start = ?, quote = ?, owner = ?"
+                " WHERE id = ?",
+                (task.key, task.t_start, task.quote, task.owner, row["id"]),
+            )
+            if _is_untouched(row) and task.body is not None:
+                conn.execute(
+                    "UPDATE action_item_issues SET title = ?, body = ? WHERE id = ?",
+                    (task.title, task.body, row["id"]),
+                )
+        kept = {row["id"] for row in matched.values()}
+        conn.executemany(
+            "DELETE FROM action_item_issues WHERE id = ?",
+            [(r["id"],) for r in rows if _is_untouched(r) and r["id"] not in kept],
+        )
+
+    skipped = sum(t.body is None and t.key not in matched for t in tasks)
+    return list_issues(conn, meeting_id=meeting_id), skipped
+
+
+def _is_untouched(row: sqlite3.Row) -> bool:
+    """A draft nobody edited and never tried to send."""
+    return row["status"] == "draft" and not row["edited"]
 
 
 def update_draft(
@@ -329,6 +463,7 @@ def update_draft(
             params.append(validate_repo(repo))
 
         if updates:
+            updates.append("edited = 1")
             updates.append("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
             params.append(issue_id)
             cur = conn.execute(

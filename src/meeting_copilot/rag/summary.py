@@ -25,7 +25,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from meeting_copilot.config import Settings
+from meeting_copilot.config import Mode, Settings
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.kb.chunking import transcript_line
 from meeting_copilot.kb.redact import redact_secrets
@@ -43,7 +43,13 @@ from meeting_copilot.rag.llm import (
 )
 from meeting_copilot.transcripts import StoredSegment, format_timestamp, load_segments
 
-MAX_TRANSCRIPT_CHARS = 60_000  # ~20k tokens; longer meetings keep their latest part
+# How much of a transcript one summary reads. A meeting over the limit keeps its latest part,
+# and the summary says from what moment (``read_from``). The long limit holds hours of talk
+# (~80k tokens: under the 100k where Haiku 5.5 gets dearer, and in the window of every model
+# in the README). The short one, about an hour, is for models on this machine, whose window
+# is small, and for the demo, where one visitor's upload must not reserve the day's budget.
+MAX_TRANSCRIPT_CHARS = 240_000
+SHORT_TRANSCRIPT_CHARS = 60_000
 # Room for a long meeting's items with their quotes, and for the thinking of a model that
 # cannot turn it off (it counts too). Tasks come last, so a tight limit loses them first.
 SUMMARY_MAX_OUTPUT_TOKENS = 4000
@@ -79,6 +85,7 @@ DELTA_NOTE = (
     "исправь их по новым репликам."
 )
 
+_LINE_TIME = re.compile(r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\] ", re.MULTILINE)  # transcript_line
 _SECTION = re.compile(r"^\s*(САММАРИ|РЕШЕНИЯ|ЗАДАЧИ)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
 _BULLET = re.compile(r"^\s*[-•*–]\s*(.+?)\s*$")
 _ITEM = re.compile(r"^\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*(.+?)\s*\|\s*[«\"“„](.+?)[»\"”]?\s*$")
@@ -93,6 +100,11 @@ class SummaryBudgetError(RuntimeError):
 
 class SummaryTruncatedError(LLMError):
     """The answer hit the length limit, and the complete summary there is was kept."""
+
+
+class TranscriptTooLongError(LLMError):
+    """The meeting's start does not fit into a prompt, and the summary there is, made with
+    it (during the call), was kept. The model was not called."""
 
 
 @dataclass(frozen=True)
@@ -115,6 +127,8 @@ class MeetingSummary:
     action_items: list[Item] = field(default_factory=list)
     dropped: int = 0  # decisions / items whose quote was not found in the transcript
     truncated: bool = False  # an answer hit the length limit: items may be missing
+    # Seconds: the model read the transcript from here on, what came before did not fit.
+    read_from: float | None = None
     provider: str = ""
     model: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
@@ -142,10 +156,27 @@ class MeetingSummary:
         return "\n".join(lines)
 
 
-def transcript_text(segments: list[StoredSegment]) -> str:
-    """The transcript as the model reads it: secrets scrubbed (kb/redact.py, ADR 0011)."""
+def transcript_limit(llm: LLMProvider, settings: Settings) -> int:
+    short = llm.local or settings.mode is Mode.DEMO
+    return SHORT_TRANSCRIPT_CHARS if short else MAX_TRANSCRIPT_CHARS
+
+
+def transcript_text(
+    segments: list[StoredSegment], limit: int = MAX_TRANSCRIPT_CHARS
+) -> tuple[str, float | None]:
+    """The transcript as the model reads it: secrets scrubbed (kb/redact.py, ADR 0011), and
+    of one over ``limit`` characters the latest whole utterances that fit. The second value
+    is the time of the first of them, None when nothing was left out."""
     text = redact_secrets("\n".join(transcript_line(s) for s in segments if s.text))
-    return text if len(text) <= MAX_TRANSCRIPT_CHARS else text[-MAX_TRANSCRIPT_CHARS:]
+    if len(text) <= limit:
+        return text, None
+    text = text[-limit:]
+    first = _LINE_TIME.search(text)
+    if first is None:  # one endless utterance: its end
+        return text, segments[-1].t_start
+    hours, minutes, seconds = (int(part or 0) for part in first.groups())
+    at = hours * 3600 + minutes * 60 + seconds
+    return text[first.start() :], next((s.t_start for s in segments if int(s.t_start) == at), at)
 
 
 def _locate(quote: str, segments: list[StoredSegment]) -> float | None:
@@ -221,7 +252,9 @@ def summarize_segments(
     budget, and LLMError when the provider fails.
     """
     delta = delta_segments if previous is not None else None
-    text = transcript_text(segments if delta is None else delta)
+    text, read_from = transcript_text(
+        segments if delta is None else delta, transcript_limit(llm, settings)
+    )
     if not text:
         return MeetingSummary(provider=llm.provider, model=llm.model)
     note = DELTA_NOTE if delta is not None else ROLLING_NOTE if previous is not None else ""
@@ -229,6 +262,13 @@ def summarize_segments(
     question = "Составь саммари встречи строго по формату."
     if previous is not None:
         question += "\n\nПредыдущее саммари:\n" + previous.as_text()
+    if read_from is not None:
+        question += (
+            f"\n\nРасшифровка дана с [{format_timestamp(read_from)}]: более ранняя часть не"
+            " поместилась. Не пиши о ней и не считай первую реплику началом встречи."
+        )
+    elif previous is not None and delta is not None:
+        read_from = previous.read_from  # what the previous summary did not read is still unread
     heading = "Новые реплики встречи" if delta is not None else "Расшифровка встречи"
     request = LLMRequest(
         system=system,
@@ -248,7 +288,9 @@ def summarize_segments(
         if reservation is None:
             raise SummaryBudgetError("the daily model budget is spent")
     try:
-        return _summarize(conn, llm, request, segments, price, reservation)
+        summary = _summarize(conn, llm, request, segments, price, reservation)
+        summary.read_from = read_from
+        return summary
     finally:
         if reservation is not None:
             ledger.release(conn, reservation)  # no-op when the call was logged
@@ -323,8 +365,10 @@ def summarize_meeting(
     """Summarize a stored meeting and keep the summary. ``workspace``: the meeting must be
     in it, both when it is read and when the summary is written (KeyError otherwise).
 
-    SummaryTruncatedError: the answer hit the length limit and the meeting already has a
-    complete summary, which stays. Without one, the truncated summary is kept, marked."""
+    A complete summary the meeting already has is never replaced by a worse one:
+    SummaryTruncatedError when the answer hit the length limit, TranscriptTooLongError (before
+    the model is called) when the transcript does not fit into a prompt. Without a complete
+    one, the partial summary is kept, marked."""
     with read_snapshot(conn):
         row = conn.execute(
             "SELECT title, workspace FROM meetings WHERE id = ?", (meeting_id,)
@@ -332,6 +376,11 @@ def summarize_meeting(
         if row is None or (workspace is not None and row["workspace"] != workspace):
             raise KeyError(meeting_id)
         segments = load_segments(conn, meeting_id)
+        kept = stored_summary(conn, meeting_id)
+    if kept is not None and not kept.truncated and kept.read_from is None:
+        _, read_from = transcript_text(segments, transcript_limit(llm, settings))
+        if read_from is not None:  # made during the call, refresh by refresh
+            raise TranscriptTooLongError("the transcript does not fit into one prompt")
     summary = summarize_segments(conn, llm, segments, settings, title=row["title"])
     if summary.truncated:
         kept = stored_summary(conn, meeting_id)

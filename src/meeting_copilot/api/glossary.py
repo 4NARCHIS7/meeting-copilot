@@ -48,7 +48,6 @@ def routes(ctx: AppContext) -> APIRouter:
             raise HTTPException(422, f"Некорректный термин: {exc}") from None
         except GlossaryConflictError as exc:
             raise HTTPException(409, f"Конфликт терминов глоссария: {exc}") from None
-        ctx.invalidate_glossary()
         return {"term": term}
 
     @router.put("/api/glossary/{term_id}")
@@ -63,7 +62,6 @@ def routes(ctx: AppContext) -> APIRouter:
             raise HTTPException(422, f"Некорректный термин: {exc}") from None
         except GlossaryConflictError as exc:
             raise HTTPException(409, f"Конфликт терминов глоссария: {exc}") from None
-        ctx.invalidate_glossary()
         return {"term": term}
 
     @router.delete("/api/glossary/{term_id}")
@@ -73,7 +71,6 @@ def routes(ctx: AppContext) -> APIRouter:
             deleted = delete_term(conn, term_id)
         if not deleted:
             raise HTTPException(404, "Термин глоссария не найден")
-        ctx.invalidate_glossary()
         return {"deleted": term_id}
 
     @router.post("/api/glossary/preview")

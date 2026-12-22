@@ -35,7 +35,7 @@ data: {"id": 5, "channel": "them", "label": "Собеседник", "speaker": "
 |---|---|---|
 | `status` | `{"state": "live", "title", "source"}` / `{"state": "ended"}` | First and last event of a session. An agent call's `ended` carries `meeting_id`, the meeting it was saved as |
 | `segment` | see above | One utterance. `id` is the utterance number within the session; a later `segment` with the same `id` replaces the earlier one (`final: false` -> `true`). A `final` with an empty `text` takes the utterance back (an echo, or a draft that came out empty): the screen drops the line |
-| `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "truncated", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items). `truncated`: an answer hit the length limit, items may be missing |
+| `summary` | `{"points": [...], "decisions": [...], "action_items": [...], "dropped", "truncated", "read_from", "provider", "model", "usage"}` | Rolling summary; each decision / item has `text`, `quote`, `t_start`, `timestamp` (`owner`, `due` for items). `truncated`: an answer hit the length limit, items may be missing. `read_from`: seconds; the transcript before it did not fit into the prompt and is not in the summary (else `null`) |
 | `notice` | `{"level": "warning" or "error", "message"}` | Something the user should know (summary failed, budget reached, a phrase that could not be recognised; in a call from the Mac agent, a microphone that has sent nothing or only zeros for 10 s, and its return). `error`: the call could not be saved, and the message names the file its text went to |
 
 **Snapshot.** A tab that opens (or reloads) an hour into a call would replay thousands of
@@ -83,11 +83,16 @@ with `403` unless all of these hold, and with `409` while another call is record
 | -> agent | `{"type": "started", "session": "<id>", "vad": "silero-v6.3", "stt": "gigaam"}` | The models are loaded and the live session exists (the Live screen opens it by itself) |
 | agent -> | binary frame | One byte of channel code (`0` me, `1` them, `2` mixed), then 16 kHz mono PCM, signed 16-bit little-endian: 1 to 16000 samples. The agent sends 100 ms frames, each channel in time order |
 | agent -> | `{"type": "stop"}` | End of the call |
-| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats", "timing"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `finals_ready_early`, `engine_passes`, `engine_busy_s`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` (from the moment the end of the speech was taken in), `engine_wait_p95_s`, `engine_wait_max_s` (how long a final or settled draft that needed the speech engine waited for it: a draft or the other channel's phrase was on it). `timing`: `intake_behind_max_s` and `intake_behind_at_stop_s`, how far the server's intake of audio fell behind real time (meaningful only for audio sent in real time), and `last_phrases_s`, `summary_s`, `save_s`, the steps after the stop |
+| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats", "timing"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `finals_ready_early`, `engine_passes`, `engine_busy_s`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` (from the moment the end of the speech was taken in), `engine_wait_p95_s`, `engine_wait_max_s` (how long a final or settled draft that needed the speech engine waited for it: a draft or the other channel's phrase was on it). `timing`: `intake_behind_max_s` and `intake_behind_at_stop_s`, how far the server's intake of audio fell behind real time (meaningful only for audio sent in real time), and `last_phrases_s`, `save_s`, `summary_s`, the steps after the stop, in this order |
 | -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first. Also sent just before `saved` when the database refused the call: its text is then in `data/unsaved/<time>-<session>.md`, which `mc import-transcript` adds to the archive, and `meeting_id` is `null` |
 
 The call also ends, and is saved, when the agent disconnects, when someone presses Stop on
 the Live screen (the next frame finds out) and after 4 hours.
+
+After the stop the last phrases are transcribed, then the meeting is saved and indexed with
+the summary the call has so far, and only then the final summary is asked for: it may wait
+minutes for the model, and a server that dies meanwhile must not take the transcript with it.
+The meeting's date (`started_at`) is when the call began, in the Mac's time with its offset.
 
 **On the server.** Each channel is cut into phrases by Silero VAD (32 ms windows): a phrase
 ends after 0.6 s of silence; past 10 s, at its first pause over 0.2 s; at 15 s, in the

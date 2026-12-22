@@ -94,8 +94,8 @@ statistics. Details: [docs/live-protocol.md](../live-protocol.md).
   back (an empty final for its id).
 
 **Text only.** A phrase's audio lives in memory until it is transcribed, then it is dropped.
-At the end the meeting is saved as text (source `live`), its summary stored, its search
-index built. Neither the agent nor the server writes audio.
+At the end the meeting is saved as text (source `live`) and its search index built, then the
+final summary is written and stored. Neither the agent nor the server writes audio.
 
 **The endpoint does not exist in the demo and is narrow in local mode.**
 - `MC_MODE=demo`: the route is not registered, and uvicorn runs with `ws="none"`, so an

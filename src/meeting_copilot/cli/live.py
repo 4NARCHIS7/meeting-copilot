@@ -104,7 +104,7 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
             )
         print(
             f"After the stop: last phrases {timing['last_phrases_s']:.1f} s,"
-            f" summary {timing['summary_s']:.1f} s, saving {timing['save_s']:.1f} s"
+            f" saving {timing['save_s']:.1f} s, summary {timing['summary_s']:.1f} s"
         )
     if args.reference and saved["meeting_id"] is not None:
         # The same machine and data folder as the server (the agent is local-only).

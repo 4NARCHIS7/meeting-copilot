@@ -329,21 +329,22 @@ def ensure_seeded(conn: sqlite3.Connection, toml_path: Path | None) -> None:
         seed_from_toml(conn, toml_path, overwrite=False)
 
 
-def load_effective_glossary(conn: sqlite3.Connection, toml_path: Path | None) -> Glossary:
+def effective_terms(conn: sqlite3.Connection, toml_path: Path | None) -> list[Term]:
+    """The terms in use: the database's, or the TOML file's until the database has its own."""
     try:
         rows = conn.execute("SELECT canonical, variants FROM glossary_terms ORDER BY id").fetchall()
     except sqlite3.OperationalError:
         rows = []
     if rows:
-        return Glossary(
-            [
-                Term(str(r["canonical"]), tuple(str(v) for v in json.loads(r["variants"])))
-                for r in rows
-            ]
-        )
+        return [
+            Term(str(r["canonical"]), tuple(str(v) for v in json.loads(r["variants"])))
+            for r in rows
+        ]
     seeded = conn.execute("SELECT value FROM kb_meta WHERE key = 'glossary_seeded'").fetchone()
     if seeded and seeded[0] == "1":
-        return Glossary.empty()
-    if toml_path and Path(toml_path).exists():
-        return Glossary.load(toml_path)
-    return Glossary.empty()
+        return []
+    return _parse_toml_terms(toml_path) if toml_path and Path(toml_path).exists() else []
+
+
+def load_effective_glossary(conn: sqlite3.Connection, toml_path: Path | None) -> Glossary:
+    return Glossary(effective_terms(conn, toml_path))

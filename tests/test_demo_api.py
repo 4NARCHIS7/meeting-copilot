@@ -14,7 +14,7 @@ from meeting_copilot.db import connect, open_db
 from meeting_copilot.demo import cache
 from meeting_copilot.demo.sandbox import COOKIE, new_visitor_id, sign_visitor, sweep_expired
 from meeting_copilot.demo.seed import import_corpus
-from meeting_copilot.kb.embeddings import FakeEmbedder
+from meeting_copilot.kb.embeddings import EmbeddingModelError, FakeEmbedder
 from meeting_copilot.rag.answer import ask
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.providers.fake import FakeLLM
@@ -376,6 +376,26 @@ def test_questions_that_cost_nothing_do_not_use_the_quota(isolated_env):
         assert message.startswith("Не удалось получить ответ модели (") and "overloaded" in message
     assert failing.calls == 3
     assert client.get("/api/config").json()["demo"]["questions_left"] == 2
+
+
+def test_a_question_to_an_index_of_another_search_model_says_what_to_do(isolated_env):
+    """MC_EMBEDDING_MODEL was changed: search said so, a question got «Внутренняя ошибка»."""
+
+    class NoModel(FakeEmbedder):
+        def load(self) -> None:
+            raise EmbeddingModelError("offline", repo="intfloat/multilingual-e5-small")
+
+    settings = demo_settings(isolated_env)
+    seed(settings)
+    llm = CountingLLM()
+    for embedder, said in (
+        (FakeEmbedder(128), "переиндексируйте её командой mc reindex --all"),
+        (NoModel(), "Не удалось скачать модель поиска"),
+    ):
+        client = visitor(create_app(settings, embedder=embedder, llm=llm))
+        assert said in ask_events(client, "Кто берёт регресс?")["error"]["message"]
+        assert client.get("/api/config").json()["demo"]["questions_left"] == 2
+    assert llm.calls == 0
 
 
 def test_rate_limit_per_ip(isolated_env):

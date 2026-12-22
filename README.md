@@ -381,7 +381,8 @@ src/meeting_copilot/
                    0006 ids never reused; 0007 connected folders, folder files, OCR cache;
                    0008 retry count for folder files; 0009 folder notes as codes;
                    0010 the search index reads only what changed;
-                   0011 glossary terms, GitHub issue drafts for action items
+                   0011 glossary terms, GitHub issue drafts for action items; 0012 the task
+                   of a draft, whether it was edited
   constants.py     limits several modules and the web UI agree on (sizes, lengths, 16 kHz)
   notes.py         why a file or folder was not (fully) read: codes, English text
   workspace.py     who sees and changes what: the shared archive and visitor sandboxes
@@ -469,7 +470,7 @@ agent (menu bar or mc-agent): ScreenCaptureKit ─▶ call audio (them) + microp
    ─▶ 16 kHz mono, 100 ms frames ─WebSocket (loopback, no Origin)─▶ server
 server, per channel: Silero VAD ─▶ phrases (pause, or a breath before 15 s)
    ─▶ GigaAM: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
-end of call ─▶ meeting saved as text ─▶ summary ─▶ search index (the audio is dropped)
+end of call ─▶ meeting saved as text ─▶ search index ─▶ final summary (the audio is dropped)
 ```
 
 Data flow of search:

@@ -2,8 +2,8 @@
 
 The WebSocket handler (``api.py``) owns the connection; this owns the call: a live session
 with source "agent", the ``LiveCapture`` that turns frames into segments, the rolling
-summary, and at the end the meeting saved as text (source "live") with its search index
-and its last summary. Blocking work only: the handler runs it in worker threads.
+summary, and at the end the meeting saved as text (source "live") with its search index,
+then its final summary. Blocking work only: the handler runs it in worker threads.
 
 The agent sends audio in real time, so the server must take it in at that pace too. How far
 its intake fell behind is measured here: the latency of a phrase is counted from the moment
@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,12 @@ from meeting_copilot.live import LiveHub, RollingSummarizer
 from meeting_copilot.rag.llm import LLMProvider
 from meeting_copilot.rag.summary import store_summary
 from meeting_copilot.stt.base import STTEngine
-from meeting_copilot.transcripts import StoredSegment, format_transcript, save_meeting
+from meeting_copilot.transcripts import (
+    StoredSegment,
+    format_transcript,
+    local_now,
+    save_meeting,
+)
 from meeting_copilot.workspace import LOCAL
 
 log = logging.getLogger("meeting_copilot.capture")
@@ -44,8 +50,8 @@ MAX_CALL_S = 4 * 3600  # a call longer than this is ended and saved
 UNSAVED_DIR = "unsaved"  # under the data directory: calls the database did not take
 
 
-def default_title(now: datetime | None = None) -> str:
-    return f"Звонок {(now or datetime.now().astimezone()):%d.%m.%Y %H:%M}"  # the Mac's clock
+def default_title(started: datetime) -> str:
+    return f"Звонок {started:%d.%m.%Y %H:%M}"
 
 
 class AgentCall:
@@ -69,7 +75,9 @@ class AgentCall:
         self.save_problem: str | None = None  # set by finish() when the database refused
         self.engine = engine
         self.vad_name = vad.name
-        self.session = hub.create(start.title.strip() or default_title(), "agent", owner=LOCAL.own)
+        self.started = local_now()  # the meeting's date, on the Mac's clock
+        title = start.title.strip() or default_title(self.started)
+        self.session = hub.create(title, "agent", owner=LOCAL.own)
         try:
             self.summarizer = (
                 RollingSummarizer(self.session, settings.db_path, llm_factory, settings)
@@ -115,9 +123,13 @@ class AgentCall:
         return now - self._began - self.capture.duration_s
 
     def finish(self, db_path: Path, embedder: Callable[[], Embedder]) -> dict[str, Any]:
-        """The last phrases, the final summary, then the meeting is saved and the session
-        ends. Returns the agent's "saved" message. Nothing here may be skipped: it also
-        runs when the agent vanished mid-call.
+        """The last phrases, the meeting saved, the final summary, then the session ends.
+        Returns the agent's "saved" message. Nothing here may be skipped: it also runs when
+        the agent vanished mid-call.
+
+        The final summary waits for the model, up to minutes. The transcript is in the
+        database before that, with the summary the call has so far, so a server that dies
+        while it waits loses nothing but the summary's last update.
 
         If the database refuses the meeting, the transcript goes to a text file under
         ``data/unsaved`` instead, ``save_problem`` says where (for the agent's "error")
@@ -129,9 +141,7 @@ class AgentCall:
         try:
             segments = self.capture.finish()
             transcribed = self.clock()
-            if self.summarizer is not None:
-                self.summarizer.finish(final=True)
-            summarized = self.clock()
+            so_far = self.session.summary  # what is saved with the meeting, or older
             if segments:
                 try:
                     meeting_id = self._save(db_path, embedder, segments)
@@ -139,12 +149,17 @@ class AgentCall:
                     log.exception("saving the live call failed")
                     self.save_problem = self._keep_unsaved(segments)
                     self.session.publish("notice", {"level": "error", "message": self.save_problem})
+            saved = self.clock()
+            if self.summarizer is not None:
+                self.summarizer.finish(final=True)
+                if meeting_id is not None and self.session.summary is not so_far:
+                    self._save_summary(db_path, meeting_id)
             timing = {
                 "intake_behind_max_s": round(max(0.0, self._behind_max), 2),
                 "intake_behind_at_stop_s": round(max(0.0, behind_at_stop), 2),
                 "last_phrases_s": round(transcribed - stopped, 2),
-                "summary_s": round(summarized - transcribed, 2),
-                "save_s": round(self.clock() - summarized, 2),
+                "save_s": round(saved - transcribed, 2),
+                "summary_s": round(self.clock() - saved, 2),
             }
             log.info("call %s ended: %s", self.session.id, timing)
             return {
@@ -173,12 +188,11 @@ class AgentCall:
                 stt_engine=self.engine.name,
                 language=self.settings.stt_language,
                 segments=segments,
+                started_at=self.started.isoformat(timespec="seconds"),
                 workspace=LOCAL.own,
                 source="live",
             )
-            summary = self.session.summary
-            if summary is not None and summary.points:
-                store_summary(conn, meeting_id, summary, workspace=LOCAL.own)
+            self._save_summary(db_path, meeting_id)
             self.session.meeting_id = meeting_id
             try:
                 reindex_meeting(conn, embedder(), meeting_id)
@@ -196,15 +210,31 @@ class AgentCall:
         finally:
             conn.close()
 
+    def _save_summary(self, db_path: Path, meeting_id: int) -> None:
+        """The call's summary so far, over the one stored before. A failure is told and costs
+        only the summary: the meeting's page can make a new one."""
+        summary = self.session.summary
+        if summary is None or not summary.points:
+            return
+        try:
+            with closing(connect(db_path, check_same_thread=False)) as conn:
+                store_summary(conn, meeting_id, summary, workspace=LOCAL.own)
+        except Exception:
+            log.exception("saving the call's summary failed")
+            message = (
+                "Встреча сохранена, но саммари записать не удалось:"
+                " создайте его заново на её странице"
+            )
+            self.session.publish("notice", {"level": "warning", "message": message})
+
     def _keep_unsaved(self, segments: list[StoredSegment]) -> str:
         """The transcript as a file ``mc import-transcript`` reads. Returns what to tell."""
-        now = datetime.now().astimezone()
         folder = self.settings.data_dir / UNSAVED_DIR
-        path = folder / f"{now:%Y%m%d-%H%M%S}-{self.session.id}.md"
+        path = folder / f"{self.started:%Y%m%d-%H%M%S}-{self.session.id}.md"
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path.write_text(
-                format_transcript(self.session.title, segments, date=f"{now:%Y-%m-%d}"),
+                format_transcript(self.session.title, segments, date=f"{self.started:%Y-%m-%d}"),
                 encoding="utf-8",
             )
         except OSError:

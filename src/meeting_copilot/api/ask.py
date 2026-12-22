@@ -15,8 +15,10 @@ from meeting_copilot.constants import MAX_QUESTION_CHARS
 from meeting_copilot.demo import cache
 from meeting_copilot.demo.limits import give_back_quota, take_quota
 from meeting_copilot.kb.chunking import transcript_line
+from meeting_copilot.kb.embeddings import EmbeddingModelError
 from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.search import SearchHit
+from meeting_copilot.kb.store import KnowledgeBaseError
 from meeting_copilot.rag.answer import AskEvent, ask, ask_meeting, refusal
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.prompt import LIVE_SOURCE_TITLE
@@ -137,7 +139,9 @@ def routes(ctx: AppContext) -> APIRouter:
                         if event.type == "error":  # the provider's failure, in English
                             data = {"message": llm_failed(data["message"])}
                         yield sse(event.type, data)
-            except LLMError as exc:  # e.g. no key: the model was never called
+            # e.g. no key, or an index built by another search model: the language model was
+            # never called, and the user can fix it.
+            except (LLMError, KnowledgeBaseError, EmbeddingModelError) as exc:
                 if taken:
                     with db() as conn:
                         give_back_quota(conn, quotas)

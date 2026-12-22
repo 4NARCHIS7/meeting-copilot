@@ -21,7 +21,11 @@ from meeting_copilot.kb.store import (
 )
 from meeting_copilot.notes import Note
 from meeting_copilot.rag.llm import LLMError
-from meeting_copilot.rag.summary import SummaryBudgetError, SummaryTruncatedError
+from meeting_copilot.rag.summary import (
+    SummaryBudgetError,
+    SummaryTruncatedError,
+    TranscriptTooLongError,
+)
 from meeting_copilot.stt.base import EngineUnavailableError
 
 INTERNAL = "Внутренняя ошибка сервера, подробности в логе"
@@ -106,6 +110,11 @@ def user_message(exc: BaseException) -> str:
         return BUDGET_SPENT
     if isinstance(exc, SummaryTruncatedError):
         return "Ответ модели не поместился в лимит длины, прежнее саммари оставлено"
+    if isinstance(exc, TranscriptTooLongError):
+        return (
+            "Встреча не помещается в один запрос к модели целиком,"
+            " прежнее саммари, составленное вместе с началом, оставлено"
+        )
     if isinstance(exc, LLMError):
         return llm_failed(str(exc))
     if isinstance(exc, EngineUnavailableError):
