@@ -96,6 +96,9 @@ asked on a meeting's page is answered from that meeting only:
   the citation check cannot catch such a mistake.
 - The answer may be three times longer than usual (2,400 tokens by default). The quotes come after
   the text, and the tasks of an hour did not fit into 800: 13 of 17 citations were cut off.
+- Known limit: a list of everything from an hour of talk is a draft. In two runs over the same
+  invented hour, joined from seven meetings, Haiku 5.5 skipped different tasks. On single short
+  meetings its lists of tasks and decisions were mostly right.
 - In the demo such a question counts towards the visitor's daily limit. The stored example
   answers are about the archive and are not used here.
 
