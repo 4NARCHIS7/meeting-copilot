@@ -324,6 +324,7 @@ uv run mc search "когда релиз мобилки?"        # hybrid search 
 uv run mc reindex --meeting 3 --apply-glossary # after a glossary update or re-transcription
 uv run mc kb-eval                              # retrieval quality and latency
 uv run mc bench-folders                        # folder indexing speed
+uv run mc bench-speakers --audio call.wav --reference call.rttm   # voices told apart
 uv run mc ask "что решили по релизу?"          # streamed answer with verified citations
 uv run mc usage                                # tokens and cost of model calls
 uv run mc rag-eval                             # answer quality, refusals, injection, cost
@@ -349,7 +350,8 @@ binds loopback only).
 
 Downloaded on first use, then cached: the e5-small embedding model from Hugging Face
 (first `ingest`, `search` or `serve` with a question, ~470 MB into the Hugging Face cache),
-Silero VAD from GitHub (first live call, 2 MB into `data/models`), GigaAM-v4 weights from
+Silero VAD (first live call, 2 MB) and the CAM++ voice model (first `mc serve`, 29 MB) from
+GitHub into `data/models`, GigaAM-v4 weights from
 Sber's CDN (first transcription, ~490 MB into `~/.cache/gigaam`; Whisper's are ~1.6 GB from
 Hugging Face if you choose it). Without network access these steps fail, and the
 error names the fake engine that lets you go on without the model.
@@ -402,6 +404,8 @@ src/meeting_copilot/
     whisper_mlx.py   Whisper large-v3-turbo (MLX), glossary via initial_prompt
     nemotron_mlx.py  Nemotron 3.5 ASR Streaming 0.6B (MLX), whole-file + streaming
   glossary.py      canonical spellings of project terms + deterministic fixes
+  pinned.py        small ONNX models: downloaded once, checked by size and SHA-256
+  speakers.py      who is speaking: a voice vector per phrase, voices told apart as they come
   transcripts.py   tracks -> engine -> glossary -> one timeline -> SQLite; text import
   kb/              knowledge base
     text.py          words, Snowball stems (ru + en), stop words, injection-safe FTS queries
@@ -429,7 +433,7 @@ src/meeting_copilot/
     eval.py          answer quality / refusals / injection / latency / cost on bench/kb
     summary.py       summary points, decisions, action items verified by quotes
   bench/           STT benchmark: WER, term accuracy, speed, memory, streaming lag;
-                   Office / scan generators and the folder indexing benchmark
+                   Office / scan generators and the folder indexing benchmark; speakers
   api/             FastAPI, one module per part: meetings (summaries, export, audio jobs),
                    documents, folders, search, glossary, issues, ask (SSE), live sessions
                    (SSE + /context), Mac agent WebSocket; app.py: loopback/Origin/CSRF guard

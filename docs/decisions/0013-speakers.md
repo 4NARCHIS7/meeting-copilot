@@ -66,6 +66,7 @@ labels: a phrase has one speaker, so people talking over each other always cost 
 | 6 other AMI meetings of four, not looked at before | **15.1%** | 10.5% | 4, 4, 4, 5, 6, 9 |
 | the same six, the first prototype | 30.5% | 10.5% | 12 and more |
 | Russian standup, 5.6 min, a host and seven others | 9.7% | 2.2% | 6 |
+| the same standup, the first prototype, its threshold chosen on it | 5.4% | 2.2% | 7 |
 
 AMI: headset mix of the [AMI corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (CC BY 4.0);
 ES2011a/b, IS1008a/b, TS3004a and IB4010 for the constants, EN2002a/d, ES2004a, IS1009a and
@@ -74,7 +75,8 @@ people talk over each other the most and nine voices were found). In the standup
 joined with others: one of them says a single short phrase in the same breath as the host. The
 standup's reference was marked up from the text, not by ear.
 
-Each of 27 one-person recordings (one speaker of a meeting at a time) stayed one voice.
+One person is not split in two: of the phrases that one participant said (39 participants of the
+twelve meetings with 30 s of them or more), taken as a call of its own, each gave one voice.
 
 The model takes about 0.02 s of a cloud CPU per second of speech.
 
