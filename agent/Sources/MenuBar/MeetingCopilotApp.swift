@@ -18,6 +18,7 @@ struct MeetingCopilotApp: App {
             MenuBarLabel(recorder: recorder)
         }
         .menuBarExtraStyle(.window)
+        .commands { AppCommands() }
     }
 }
 
@@ -25,7 +26,6 @@ struct MeetingCopilotApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        MainMenu.install()
         MainWindowController.shared.show(address: homePage(server: Settings.server))
     }
 

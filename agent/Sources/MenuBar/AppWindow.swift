@@ -1,7 +1,7 @@
 // Native desktop window for Meeting Copilot: hosts a top call control bar bound to
 // `Recorder.shared` alongside a `WKWebView` serving the full local web interface, with
 // file upload (`NSOpenPanel`), Markdown export download (`NSSavePanel`), JS dialogs,
-// external link handoff, and standard macOS menus/shortcuts.
+// external link handoff, and the app's menus and shortcuts.
 import AgentCore
 import AppKit
 import SwiftUI
@@ -219,31 +219,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         navigateOrBoot(to: livePage(server: Settings.server))
     }
 
-    @objc func showMainWindow(_ sender: Any?) {
-        show()
-    }
-
-    @objc func navigateAsk(_ sender: Any?) {
-        show(address: askPage(server: Settings.server))
-    }
-
-    @objc func navigateLive(_ sender: Any?) {
-        show(address: livePage(server: Settings.server))
-    }
-
-    @objc func navigateArchive(_ sender: Any?) {
-        show(address: archivePage(server: Settings.server))
-    }
-
-    @objc func navigateKB(_ sender: Any?) {
-        show(address: kbPage(server: Settings.server))
-    }
-
-    @objc func openExternalBrowser(_ sender: Any?) {
-        Recorder.shared.openInBrowser()
-    }
-
-    @objc func reloadContent(_ sender: Any?) {
+    /// The page again, or another try to start the server while there is no page.
+    func reload() {
         if showingPlaceholder {
             navigateOrBoot(to: desiredAddress)
         } else {
@@ -541,7 +518,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         else { return }
         desiredAddress = url.absoluteString
         showPlaceholderHTML(
-            title: "Страница не открылась", detail: failure.localizedDescription, isError: true)
+            title: "Страница не открылась",
+            detail: "Сервер Meeting Copilot не отвечает (код \(failure.code)).", isError: true)
     }
 
     /// macOS ended the page's process (it does so when memory runs short): open it again.
@@ -672,154 +650,56 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
     }
 }
 
-@MainActor
-enum MainMenu {
-    static func install() {
-        let bar = NSMenu()
-        let controller = MainWindowController.shared
+/// The app's menus. They are the scene's commands, not an `NSMenu` set at launch: SwiftUI
+/// builds the main menu itself and replaces any other one a moment after the start.
+struct AppCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Открыть главное окно") { MainWindowController.shared.show() }
+                .keyboardShortcut("o")
+            Button("Открыть «Звонок» в браузере") { Recorder.shared.openInBrowser() }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("Закрыть окно") { NSApp.keyWindow?.performClose(nil) }
+                .keyboardShortcut("w")
+        }
 
-        // 1. Application menu
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(
-            withTitle: "О программе Meeting Copilot",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-            keyEquivalent: ""
-        )
-        appMenu.addItem(.separator())
-        appMenu.addItem(
-            withTitle: "Скрыть Meeting Copilot",
-            action: #selector(NSApplication.hide(_:)),
-            keyEquivalent: "h"
-        )
-        let hideOthers = appMenu.addItem(
-            withTitle: "Скрыть остальные",
-            action: #selector(NSApplication.hideOtherApplications(_:)),
-            keyEquivalent: "h"
-        )
-        hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(
-            withTitle: "Показать все",
-            action: #selector(NSApplication.unhideAllApplications(_:)),
-            keyEquivalent: ""
-        )
-        appMenu.addItem(.separator())
-        appMenu.addItem(
-            withTitle: "Выйти из Meeting Copilot",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        appItem.submenu = appMenu
-        bar.addItem(appItem)
+        // ⌘C, ⌘V and the like reach the page and the text fields only through a menu.
+        CommandGroup(replacing: .undoRedo) {
+            edit("Отменить", "undo:", "z")
+            edit("Повторить", "redo:", "z", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .pasteboard) {
+            edit("Вырезать", "cut:", "x")
+            edit("Копировать", "copy:", "c")
+            edit("Вставить", "paste:", "v")
+            edit("Выбрать всё", "selectAll:", "a")
+        }
 
-        // 2. File menu
-        let fileItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "Файл")
-        let openWindow = NSMenuItem(
-            title: "Открыть главное окно",
-            action: #selector(MainWindowController.showMainWindow(_:)),
-            keyEquivalent: "o"
-        )
-        openWindow.target = controller
-        fileMenu.addItem(openWindow)
+        CommandMenu("Переход") {
+            page("Вопрос", "1", askPage)
+            page("Звонок", "2", livePage)
+            page("Архив", "3", archivePage)
+            page("База знаний", "4", kbPage)
+            Divider()
+            Button("Обновить") { MainWindowController.shared.reload() }
+                .keyboardShortcut("r")
+        }
+    }
 
-        let openBrowser = NSMenuItem(
-            title: "Открыть в браузере",
-            action: #selector(MainWindowController.openExternalBrowser(_:)),
-            keyEquivalent: "B"
-        )
-        openBrowser.keyEquivalentModifierMask = [.command, .shift]
-        openBrowser.target = controller
-        fileMenu.addItem(openBrowser)
+    /// An action for whatever has the cursor: the page or a text field of the bar.
+    private func edit(
+        _ title: String, _ action: String, _ key: KeyEquivalent, modifiers: EventModifiers = .command
+    ) -> some View {
+        Button(title) { NSApp.sendAction(Selector(action), to: nil, from: nil) }
+            .keyboardShortcut(key, modifiers: modifiers)
+    }
 
-        fileMenu.addItem(.separator())
-        fileMenu.addItem(
-            withTitle: "Закрыть окно",
-            action: #selector(NSWindow.performClose(_:)),
-            keyEquivalent: "w"
-        )
-        fileItem.submenu = fileMenu
-        bar.addItem(fileItem)
-
-        // 3. Edit menu (enables Cmd+C/V/X/A/Z inside WKWebView and SwiftUI TextFields)
-        let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Правка")
-        editMenu.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(
-            withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "Z"
-        )
-        redo.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(
-            withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"
-        )
-        editItem.submenu = editMenu
-        bar.addItem(editItem)
-
-        // 4. Navigation / View menu
-        let navItem = NSMenuItem()
-        let navMenu = NSMenu(title: "Переход")
-        let tabAsk = NSMenuItem(
-            title: "Вопрос", action: #selector(MainWindowController.navigateAsk(_:)), keyEquivalent: "1"
-        )
-        tabAsk.target = controller
-        navMenu.addItem(tabAsk)
-
-        let tabLive = NSMenuItem(
-            title: "Звонок", action: #selector(MainWindowController.navigateLive(_:)), keyEquivalent: "2"
-        )
-        tabLive.target = controller
-        navMenu.addItem(tabLive)
-
-        let tabArchive = NSMenuItem(
-            title: "Архив",
-            action: #selector(MainWindowController.navigateArchive(_:)),
-            keyEquivalent: "3"
-        )
-        tabArchive.target = controller
-        navMenu.addItem(tabArchive)
-
-        let tabKB = NSMenuItem(
-            title: "База знаний",
-            action: #selector(MainWindowController.navigateKB(_:)),
-            keyEquivalent: "4"
-        )
-        tabKB.target = controller
-        navMenu.addItem(tabKB)
-
-        navMenu.addItem(.separator())
-        let reload = NSMenuItem(
-            title: "Обновить",
-            action: #selector(MainWindowController.reloadContent(_:)),
-            keyEquivalent: "r"
-        )
-        reload.target = controller
-        navMenu.addItem(reload)
-        navItem.submenu = navMenu
-        bar.addItem(navItem)
-
-        // 5. Window menu
-        let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Окно")
-        windowMenu.addItem(
-            withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"
-        )
-        windowMenu.addItem(
-            withTitle: "Изменить масштаб", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: ""
-        )
-        windowMenu.addItem(.separator())
-        windowMenu.addItem(
-            withTitle: "Все окна — на передний план",
-            action: #selector(NSApplication.arrangeInFront(_:)),
-            keyEquivalent: ""
-        )
-        windowItem.submenu = windowMenu
-        bar.addItem(windowItem)
-        NSApp.windowsMenu = windowMenu
-
-        NSApp.mainMenu = bar
+    private func page(
+        _ title: String, _ key: KeyEquivalent, _ address: @escaping (URL) -> String
+    ) -> some View {
+        Button(title) { MainWindowController.shared.show(address: address(Settings.server)) }
+            .keyboardShortcut(key)
     }
 }
