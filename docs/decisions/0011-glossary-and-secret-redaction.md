@@ -27,9 +27,11 @@ transcription workflows:
 **Schema and hot-reload.** Migration `0011` introduces `glossary_terms (id, canonical, variants,
 created_at, updated_at)`. On first access (`ensure_seeded` / `load_effective_glossary`), an
 unseeded database imports `MC_GLOSSARY_PATH` if configured; subsequent CRUD via `/api/glossary` or
-`mc glossary` updates SQLite and invalidates `GlossaryCache` on `AppContext`. `LiveCapture`
-resolves a callable glossary provider per recognized phrase so edits take effect immediately during
-an active call.
+`mc glossary` updates SQLite. `LiveCapture` resolves a callable glossary provider per recognized
+phrase, and the server reads the terms again each time (`GlossaryCache` rebuilds the matcher only
+when they changed), so edits take effect immediately during an active call, also those another
+process made with `mc glossary` (changed 2026-12-22: the cache used to be dropped only by the API,
+and the command line reached a running server after a restart).
 
 **Exact variants + safe prefix matching for long words only (`>= 6` characters).** `glossary.py`
 never imports `snowballstemmer`:

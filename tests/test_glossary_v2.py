@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from meeting_copilot import glossary as glossary_mod
-from meeting_copilot.api import create_app
+from meeting_copilot.api import context, create_app
 from meeting_copilot.audio import Channel
 from meeting_copilot.capture.pipeline import LiveCapture
 from meeting_copilot.capture.vad import WINDOW, EnergyVAD
@@ -26,7 +26,7 @@ from meeting_copilot.db import (
     open_db,
     schema_version,
 )
-from meeting_copilot.glossary import Glossary, Term
+from meeting_copilot.glossary import Glossary, Term, upsert_term
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.live import LiveHub
 from meeting_copilot.rag.providers.fake import FakeLLM
@@ -278,7 +278,7 @@ class _PhraseSTT(STTEngine):
         return [Segment(0.0, len(samples) / 16_000, text)] if text else []
 
 
-def test_glossary_hot_reload_in_live_capture(isolated_env: Path):
+def test_glossary_hot_reload_in_live_capture(isolated_env: Path, monkeypatch):
     settings = load_settings(data_dir=isolated_env / "data", llm_provider="fake")
     app = create_app(settings, embedder=FakeEmbedder(), llm=FakeLLM())
     client = TestClient(app, base_url=BASE)
@@ -315,7 +315,7 @@ def test_glossary_hot_reload_in_live_capture(isolated_env: Path):
         wait_finals(1)
         assert session.segments[0].text == "поднимаем кубернетис"
 
-        # Add term via API -> invalidates ctx.glossary() -> next phrase sees updated term
+        # Add a term via the API -> the next phrase sees it
         resp = client.post(
             "/api/glossary",
             headers=WEB,
@@ -326,5 +326,34 @@ def test_glossary_hot_reload_in_live_capture(isolated_env: Path):
         send_phrase(0.3)
         wait_finals(2)
         assert session.segments[1].text == "поднимаем Kubernetes"
+
+        # The command line is another process: the running server must see its edits too.
+        monkeypatch.setenv("MC_DATA_DIR", str(settings.data_dir))
+        assert main(["glossary", "add", "Targeting", "--variants", "таргетинг"]) == 0
+        send_phrase(0.6)
+        wait_finals(3)
+        assert session.segments[2].text == "поднимаем Targeting"
+
+        unchanged = ctx.glossary()
+        assert ctx.glossary() is unchanged  # the matcher is built once per edit
+        assert main(["glossary", "delete", "2"]) == 0
+        assert ctx.glossary().apply("таргетинг") == "таргетинг"
     finally:
         capture.finish()
+
+
+def test_a_call_keeps_its_glossary_when_the_database_cannot_be_read(isolated_env, monkeypatch):
+    settings = load_settings(data_dir=isolated_env / "data")
+    conn = open_db(settings.db_path)
+    upsert_term(conn, "Kubernetes", ["кубернетис"])
+    conn.close()
+    cache = context.GlossaryCache(settings.db_path, None)
+    before = cache.get()
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(context, "connect", locked)
+    assert cache.get() is before
+    with pytest.raises(sqlite3.OperationalError):  # nothing to fall back to
+        context.GlossaryCache(settings.db_path, None).get()

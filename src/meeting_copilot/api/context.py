@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -21,7 +22,7 @@ from meeting_copilot.db import connect, delete_in_workspace, row_by_id
 from meeting_copilot.demo.limits import StreamLimiter, give_back_quota, take_quota
 from meeting_copilot.folders.sync import extractor_from
 from meeting_copilot.folders.watch import FolderWatcher
-from meeting_copilot.glossary import Glossary, Term
+from meeting_copilot.glossary import Glossary, Term, effective_terms
 from meeting_copilot.jobs import JobQueue
 from meeting_copilot.kb.embeddings import Embedder, create_embedder
 from meeting_copilot.kb.search import VectorIndex
@@ -32,6 +33,8 @@ from meeting_copilot.streaming import ClosingStreamingResponse
 from meeting_copilot.stt import SerialSTT, STTEngine, create_engine
 from meeting_copilot.ui_text import user_message
 from meeting_copilot.workspace import Scope
+
+log = logging.getLogger("meeting_copilot.api")
 
 CLIENT_HEADER = "x-mc-client"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -148,51 +151,36 @@ class Models:
 
 
 class GlossaryCache:
-    """Thread-safe cache for the effective glossary (DB ``glossary_terms`` or TOML fallback)."""
+    """The effective glossary (DB ``glossary_terms``, or the TOML file before it is seeded).
+
+    The terms are read on every call and the glossary is built again only when they changed,
+    so an edit counts from the next phrase of a call on, also one that another process made
+    (``mc glossary``)."""
 
     def __init__(self, db_path: Path, toml_path: Path | None) -> None:
         self._db_path = db_path
         self._toml_path = toml_path
-        self._lock = threading.Lock()
         self._cached: Glossary | None = None
 
     def get(self) -> Glossary:
         cached = self._cached
-        if cached is not None:
-            return cached
-        with self._lock:
-            if self._cached is not None:
-                return self._cached
-            loaded = self._load()
-            self._cached = loaded
-            return loaded
+        try:
+            terms = self._terms()
+        except (sqlite3.Error, OSError, ValueError):
+            if cached is None:
+                raise
+            log.warning("reading the glossary failed, the last one stays", exc_info=True)
+            return cached  # a phrase of a call is worth more than the latest edit
+        if cached is None or cached.terms != terms:
+            self._cached = cached = Glossary(terms)
+        return cached
 
-    def invalidate(self) -> None:
-        with self._lock:
-            self._cached = None
-
-    def _load(self) -> Glossary:
+    def _terms(self) -> list[Term]:
         if self._db_path.exists():
             with closing(connect(self._db_path, check_same_thread=False)) as conn:
-                try:
-                    rows = conn.execute(
-                        "SELECT canonical, variants FROM glossary_terms ORDER BY id"
-                    ).fetchall()
-                except sqlite3.OperationalError:
-                    rows = []
-                if rows:
-                    terms = [
-                        Term(str(r["canonical"]), tuple(str(v) for v in json.loads(r["variants"])))
-                        for r in rows
-                    ]
-                    return Glossary(terms)
-                seeded = conn.execute(
-                    "SELECT value FROM kb_meta WHERE key = 'glossary_seeded'"
-                ).fetchone()
-                if seeded and seeded[0] == "1":
-                    return Glossary.empty()
+                return effective_terms(conn, self._toml_path)
         path = self._toml_path
-        return Glossary.load(path) if path and Path(path).exists() else Glossary.empty()
+        return Glossary.load(path).terms if path and Path(path).exists() else []
 
 
 class AppContext:
@@ -226,9 +214,6 @@ class AppContext:
 
     def glossary(self) -> Glossary:
         return self.glossary_cache.get()
-
-    def invalidate_glossary(self) -> None:
-        self.glossary_cache.invalidate()
 
     @staticmethod
     def scope_of(request: Request) -> Scope:
