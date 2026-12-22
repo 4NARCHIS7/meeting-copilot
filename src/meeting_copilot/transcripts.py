@@ -6,12 +6,16 @@ import math
 import re
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
+import numpy as np
+
 from meeting_copilot.audio import Channel, Track
+from meeting_copilot.constants import SAMPLE_RATE
 from meeting_copilot.db import inserted_id
 from meeting_copilot.glossary import Glossary
+from meeting_copilot.speakers import SpeakerModel, Voices
 from meeting_copilot.stt.base import STTEngine
 from meeting_copilot.workspace import SHARED, Scope
 
@@ -25,27 +29,57 @@ class StoredSegment:
     t_end: float
     text: str
     text_raw: str
-    speaker: str | None = None  # a name inside the channel; None until diarization (v1.5)
+    # Who in the channel: a name, or "1", "2"… for a voice nobody has named (speakers.py).
+    # None: not told apart (one person on that side, a phrase too short to tell).
+    speaker: str | None = None
 
     @property
     def label(self) -> str:
         return CHANNEL_LABELS[self.channel]
 
+    @property
+    def who(self) -> str:
+        """«Собеседник», «Собеседник 2» or «Собеседник (Олег)»."""
+        if not self.speaker:
+            return self.label
+        numbered = self.speaker.isdecimal()
+        return f"{self.label} {self.speaker}" if numbered else f"{self.label} ({self.speaker})"
+
 
 def transcribe_tracks(
-    tracks: list[Track], engine: STTEngine, *, language: str, glossary: Glossary
+    tracks: list[Track],
+    engine: STTEngine,
+    *,
+    language: str,
+    glossary: Glossary,
+    speakers: SpeakerModel | None = None,
 ) -> list[StoredSegment]:
-    """Transcribe every track and merge the results into one timeline."""
+    """Transcribe every track and merge the results into one timeline. ``speakers``: also
+    tell the voices of a track apart, except the user's own."""
     prompt = glossary.prompt() if engine.supports_prompt else None
     out: list[StoredSegment] = []
     for track in tracks:
-        for seg in engine.transcribe(track.samples, language=language, prompt=prompt):
-            out.append(
-                StoredSegment(track.channel, seg.start, seg.end, glossary.apply(seg.text), seg.text)
-            )
+        segments = [
+            StoredSegment(track.channel, seg.start, seg.end, glossary.apply(seg.text), seg.text)
+            for seg in engine.transcribe(track.samples, language=language, prompt=prompt)
+        ]
+        if speakers is not None and track.channel is not Channel.ME:
+            segments = _tell_apart(segments, track.samples, speakers)
+        out += segments
     # Tracks are transcribed one after another; sort so "me" and "them" interleave by time.
     out.sort(key=lambda s: (s.t_start, s.channel.value))
     return out
+
+
+def _tell_apart(
+    segments: list[StoredSegment], samples: np.ndarray, model: SpeakerModel
+) -> list[StoredSegment]:
+    """The same as a live call does, phrase by phrase (``capture.pipeline``)."""
+    voices = Voices(model)
+    for i, s in enumerate(segments):
+        voices.add(i, samples[int(s.t_start * SAMPLE_RATE) : int(s.t_end * SAMPLE_RATE)])
+    labels = voices.labels()
+    return [replace(s, speaker=labels[i]) for i, s in enumerate(segments)]
 
 
 def local_now() -> datetime:
@@ -108,6 +142,41 @@ def load_segments(conn: sqlite3.Connection, meeting_id: int) -> list[StoredSegme
         )
         for r in rows
     ]
+
+
+def rename_speaker(
+    conn: sqlite3.Connection,
+    meeting_id: int,
+    channel: Channel,
+    speaker: str | None,
+    name: str,
+    *,
+    workspace: str,
+) -> int:
+    """Everything ``speaker`` of the channel said gets ``name``; None: nobody was told apart
+    there. A name another speaker has makes the two one. In the caller's transaction; returns
+    the number of phrases, 0 when the meeting (in this workspace) has no such speaker."""
+    return conn.execute(
+        "UPDATE segments SET speaker = ? WHERE meeting_id = ? AND channel = ? AND speaker IS ?"
+        " AND EXISTS (SELECT 1 FROM meetings WHERE id = ? AND workspace = ?)",
+        (name, meeting_id, channel.value, speaker, meeting_id, workspace),
+    ).rowcount
+
+
+def with_speaker_named(text: str, channel: Channel, speaker: str | None, name: str) -> str:
+    """A text about the meeting (a summary) after ``rename_speaker``: «Собеседник 2» becomes
+    «Олег». In another case than the nominative the name is only added, «Собеседнику 2 (Олег)»:
+    nothing here can decline it. A speaker who had a name already is left as written, since
+    the text may mean another person of that name."""
+    label = CHANNEL_LABELS[channel]
+    if speaker is None:
+        return re.sub(rf"(?<!\w){label}(?!\w|\s+\d|\s*\()", lambda _: name, text)
+    if not speaker.isdecimal():
+        return text
+    text = re.sub(rf"(?<!\w){label}\s+{speaker}(?!\d)", lambda _: name, text)
+    return re.sub(
+        rf"(?<!\w){label}(?:а|у|ом|е)\s+{speaker}(?!\d)", lambda m: f"{m[0]} ({name})", text
+    )
 
 
 def meetings_for(conn: sqlite3.Connection, scope: Scope) -> list[sqlite3.Row]:
@@ -186,7 +255,10 @@ def format_timestamp(seconds: float) -> str:
 # ------------------------------------------------------------------ text transcript import
 
 _LABEL_TO_CHANNEL = {label.lower(): channel for channel, label in CHANNEL_LABELS.items()}
-_LINE = re.compile(r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s*([^:(]+?)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$")
+_LINE = re.compile(
+    r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s*"  # [0:12:30]
+    r"([^:(]+?)(?:\s+(\d{1,3}))?\s*(?:\(([^)]*)\))?\s*:\s*(.*)$"  # Собеседник 2 (Олег): text
+)
 _DATE = re.compile(r"^date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.IGNORECASE)
 LAST_SEGMENT_S = 5.0
 
@@ -206,8 +278,10 @@ def parse_transcript(text: str, *, default_title: str) -> ParsedTranscript:
 
         [00:05] Я: Всем привет.
         [00:12] Собеседник (Олег): Привет! По релизу...
+        [00:20] Собеседник 2: И по тестам...
 
-    Labels are Я / Собеседник / Спикер, an optional name goes in brackets. A line without
+    Labels are Я / Собеседник / Спикер, then an optional name in brackets, or a number for
+    one of several people without a name. A line without
     a timestamp continues the previous utterance. Each utterance ends where the next begins.
     """
     title, date = default_title, None
@@ -224,12 +298,13 @@ def parse_transcript(text: str, *, default_title: str) -> ParsedTranscript:
             continue
         m = _LINE.match(line)
         if m:
-            h, mm, ss, label, name, body = m.groups()
+            h, mm, ss, label, number, name, body = m.groups()
             channel = _LABEL_TO_CHANNEL.get(label.strip().lower())
             if channel is None:
                 raise ValueError(f"Unknown speaker label {label!r} in line: {line!r}")
             seconds = int(h or 0) * 3600 + int(mm) * 60 + int(ss)
-            rows.append((float(seconds), channel, (name or "").strip() or None, body.strip()))
+            speaker = (name or "").strip() or number
+            rows.append((float(seconds), channel, speaker, body.strip()))
         elif rows:
             t, channel, name, body = rows[-1]
             rows[-1] = (t, channel, name, f"{body} {line}")
@@ -250,7 +325,6 @@ def format_transcript(title: str, segments: list[StoredSegment], *, date: str | 
         lines.append(f"date: {date}")
     lines.append("")
     for s in segments:
-        who = f"{s.label} ({s.speaker})" if s.speaker else s.label
         text = " ".join(s.text.split())  # one line each: a newline would start a new one
-        lines.append(f"[{format_timestamp(s.t_start)}] {who}: {text}")
+        lines.append(f"[{format_timestamp(s.t_start)}] {s.who}: {text}")
     return "\n".join(lines) + "\n"

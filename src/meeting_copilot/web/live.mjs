@@ -14,6 +14,8 @@ import {
   Switch,
   showInList,
   TapePanel,
+  voiceKey,
+  voicesOf,
 } from "./ui.mjs";
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 
@@ -242,6 +244,7 @@ export function LivePage({ demo, call }) {
   if (!session) return html`<${StartReplay} demo=${demo} onStart=${start} error=${error} />`;
 
   const live = state === "live";
+  const voices = voicesOf(segments);
   const duration = segments.reduce((end, s) => Math.max(end, s.t_end), 0);
   return html`
     <div class="split">
@@ -273,8 +276,8 @@ export function LivePage({ demo, call }) {
             : null
         }
         <${ErrorBox} error=${error} />
-        <${TapePanel} segments=${segments} duration=${duration} summary=${summary} live=${live}
-          onSeek=${jump} />
+        <${TapePanel} segments=${segments} voices=${voices} duration=${duration}
+          summary=${summary} live=${live} onSeek=${jump} />
         ${segments.length ? null : html`<p class="muted wait">Ждём первую реплику…</p>`}
         <div class="transcript">
           <ol class="segments" ref=${list} aria-label="Расшифровка"
@@ -283,7 +286,7 @@ export function LivePage({ demo, call }) {
               setFollowing(box.scrollHeight - box.scrollTop - box.clientHeight < 40);
             }}>
             ${segments.map(
-              (s) => html`<${SegmentLine} key=${s.id} segment=${s}
+              (s) => html`<${SegmentLine} key=${s.id} segment=${s} voice=${voiceKey(voices, s)}
               onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`,
             )}
           </ol>

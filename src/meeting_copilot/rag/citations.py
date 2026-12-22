@@ -65,7 +65,7 @@ def normalize(text: str) -> str:
 # both prefixes skipped. Each form is checked against the source with the same parts
 # removed; the spoken words themselves must still match verbatim.
 _TIMESTAMP = re.compile(r"\[\d+:\d{2}(?::\d{2})?\]\s*")
-_SPEAKER = re.compile(r"(?<!\w)(?:Я|Собеседник|Спикер)(?:\s*\([^)\n]{1,40}\))?\s*:\s*")
+_SPEAKER = re.compile(r"(?<!\w)(Я|Собеседник|Спикер)(?:\s+\d{1,3})?(?:\s*\([^)\n]{1,40}\))?\s*:\s*")
 
 
 def _forms(text: str) -> tuple[str, str]:
@@ -114,7 +114,12 @@ def quote_in_source(quote: str, source_text: str) -> bool:
         return False
     source_with_labels, source_without_labels = _forms(source_text)
     if _SPEAKER.search(_TIMESTAMP.sub(" ", quote)):
-        return _parts_in_order(with_labels, source_with_labels)
+        # Or says less than the source does: «Собеседник:» for what «Собеседник 2:» said.
+        # In a call, the summary may have quoted a line before its speaker was known.
+        sides = normalize(_SPEAKER.sub(r"\1: ", _TIMESTAMP.sub(" ", source_text)))
+        return _parts_in_order(with_labels, source_with_labels) or _parts_in_order(
+            with_labels, sides
+        )
     return _parts_in_order(without_labels, source_without_labels)
 
 

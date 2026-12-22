@@ -45,6 +45,7 @@ from meeting_copilot.folders.sync import extractor_from, options_from
 from meeting_copilot.folders.watch import FolderWatcher
 from meeting_copilot.kb.embeddings import Embedder
 from meeting_copilot.rag.llm import LLMProvider
+from meeting_copilot.speakers import SpeakerModel
 from meeting_copilot.stt import STTEngine
 from meeting_copilot.workspace import LOCAL, sandbox_scope
 
@@ -81,12 +82,13 @@ def create_app(
     llm: LLMProvider | None = None,
     stt: STTEngine | None = None,
     vad: VADModel | None = None,
+    speakers: SpeakerModel | None = None,
     replay_sleep: Callable[[float], None] | None = None,
     watch_folders: bool = False,
 ) -> FastAPI:
     app = FastAPI(title="Meeting Copilot", version=__version__, docs_url=None, redoc_url=None)
     demo = settings.mode is Mode.DEMO
-    models = Models(settings, embedder, llm, stt, vad)
+    models = Models(settings, embedder, llm, stt, vad, speakers)
     rate = RateLimiter(settings.demo_requests_per_minute)
     secret = settings.demo_secret.get_secret_value() if demo and settings.demo_secret else ""
     open_db(settings.db_path).close()  # create / migrate once at start-up, not per request

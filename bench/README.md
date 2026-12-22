@@ -74,6 +74,19 @@ Reports are written to `data/bench/reports/stt-<time>.md` (tables + full transcr
 4. If an engine misses the same term consistently, add the misspelling to `glossary.toml`
    and re-run; do not tune the glossary on set B, so set B stays an honest check.
 
+## Who spoke when
+
+`mc bench-speakers` tells the voices of a recording apart as a live call does and scores it
+against a record of who spoke when (RTTM, or CSV with `start,end,speaker` in seconds):
+
+```bash
+uv run mc bench-speakers --audio data/bench/ami/ES2004a.wav --reference data/bench/ami/ES2004a.rttm
+```
+
+The AMI meetings are at <https://groups.inf.ed.ac.uk/ami/download/> (headset mix), their RTTM
+files in [AMI-diarization-setup](https://github.com/pyannote/AMI-diarization-setup)
+(`only_words`). Numbers: [ADR 0013](../docs/decisions/0013-speakers.md).
+
 ## Result (2026-12-01)
 
 Whisper large-v3-turbo won on the author's built-in-microphone takes: hold-out WER 26.9% vs

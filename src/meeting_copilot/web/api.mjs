@@ -10,6 +10,7 @@ export const MAX_QUESTION_CHARS = 1000;
 export const MAX_QUERY_CHARS = 1000;
 export const MAX_ISSUE_TITLE_CHARS = 120;
 export const MAX_REASON_CHARS = 1000;
+export const MAX_SPEAKER_CHARS = 40;
 
 export const CONFIG_STALE = "mc:config-stale";
 export function configChanged() {

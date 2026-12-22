@@ -41,6 +41,12 @@ the text 0.7 s after a phrase ends instead of 1.0–1.2 s. Whisper stays one set
 [ADR 0009](docs/decisions/0009-stt-engine-gigaam.md) (and [ADR 0001](docs/decisions/0001-stt-engine.md)
 for the v1 choice against NVIDIA Nemotron).
 
+**Speakers: the other side's voices told apart, offline.** «Собеседник 1», «Собеседник 2»… while the
+call goes on, names given afterwards. On six four-person meetings of the AMI corpus 15.1% of the
+speech time is credited to the wrong person, where the best possible with one speaker per phrase is
+10.5%; a call of two stays without numbers:
+[docs/decisions/0013-speakers.md](docs/decisions/0013-speakers.md).
+
 **Search: SQLite FTS5 over Snowball stems + multilingual-e5-small vectors, fused with RRF.**
 On the evaluation corpus: hybrid recall@5 96%, recall@1 70%, p95 latency 8 ms (with Office
 files and scans; 94% / 65% / 6 ms before them, and the old questions keep their ranks). Design and
@@ -81,7 +87,8 @@ uv run mc serve          # then open http://127.0.0.1:8765
   the meeting. The source is a call recorded by the Mac agent (it opens here by itself) or a
   replay of a stored meeting ([docs/live-protocol.md](docs/live-protocol.md)).
 - **Архив** — every meeting with its headline and tape, by date, and a filter. A meeting opens
-  with its transcript, summary, decisions and action items; each item links to its timestamp, and
+  with its transcript, participants (click one to name them), summary, decisions and action
+  items; each item links to its timestamp, and
   a click on the tape moves there. The field next to the transcript asks about that meeting only:
   the answer names its sources by time, and a click goes to the reply. Summaries are generated on demand, meetings export to
   Obsidian-ready Markdown («Скачать .md» / «Копировать Markdown» via
@@ -132,7 +139,8 @@ cd agent && swift build -c release && cd ..       # once
 agent/.build/release/mc-agent --title "Планёрка"  # terminal 2; Ctrl+C ends the call
 ```
 
-The agent records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** and
+The agent records the call's audio (any app: Zoom, Meet, Telegram) as **Собеседник** (several
+people there become **Собеседник 1**, **Собеседник 2**…) and
 the microphone as **Я** through ScreenCaptureKit and streams them to the server. The server
 finds speech with Silero VAD, transcribes each phrase with GigaAM-v4 (drafts while it is still
 spoken), drops loudspeaker echoes and, at the end, saves the meeting to the archive as text:

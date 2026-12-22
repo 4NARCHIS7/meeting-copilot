@@ -1,5 +1,6 @@
 import socket
 import sys
+import threading
 
 import httpx2
 import pytest
@@ -135,9 +136,25 @@ def no_server(monkeypatch):
     import meeting_copilot.api
 
     started: list = []
-    monkeypatch.setattr(meeting_copilot.api, "create_app", lambda settings: "app")
+    monkeypatch.setattr(meeting_copilot.api, "create_app", lambda settings, **kw: "app")
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
     return started
+
+
+def test_local_serve_loads_the_voice_model_ahead_of_the_first_call(monkeypatch, isolated_env):
+    import uvicorn
+
+    from meeting_copilot.api.context import Models
+
+    loaded = threading.Event()
+    monkeypatch.setattr(Models, "speakers", lambda self: loaded.set())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setenv("MC_LLM_PROVIDER", "fake")
+    assert main(["serve"]) == 0
+    assert not loaded.is_set()  # turned off (conftest)
+    monkeypatch.setenv("MC_SPEAKERS", "true")
+    assert main(["serve"]) == 0
+    assert loaded.wait(5)
 
 
 def test_demo_starts_only_with_a_model_whose_price_is_known(monkeypatch, no_server, capsys):

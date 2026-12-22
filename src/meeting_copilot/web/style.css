@@ -18,7 +18,9 @@
 }
 
 /* ------------------------------------------------------------------ colours
-   Two voices carry the colour, me (blue) and them (coral). Everything else is ink on paper. */
+   Voices carry the colour, me (blue) and them (coral). Several people on the other side get
+   coral and four more, told apart in any pair also by the colour-blind, and always by the name
+   next to them. Everything else is ink on paper. */
 :root {
   color-scheme: light dark;
   --bg: light-dark(#ffffff, #1f1e22);
@@ -39,6 +41,14 @@
   --me-fill: light-dark(#5b97f0, #8db9ff);
   --them-fill: light-dark(#ff9470, #ff9b7a);
   --mixed-fill: light-dark(#a28fd8, #bda9f2);
+  --voice-2: light-dark(#0d7063, #5fcdbb);
+  --voice-3: light-dark(#7446b8, #c3a8f7);
+  --voice-4: light-dark(#7d5a00, #e0b54a);
+  --voice-5: light-dark(#ad2e6c, #f39ac4);
+  --voice-2-fill: light-dark(#048c78, #1a9a87);
+  --voice-3-fill: light-dark(#8f63d6, #9d7bea);
+  --voice-4-fill: light-dark(#b98900, #b98d1f);
+  --voice-5-fill: light-dark(#d94f93, #e56aa8);
   --mark: light-dark(#fff0c2, #4b3f1f);
   --warn: light-dark(#8a4b06, #f2c078);
   --warn-soft: light-dark(#fff3e0, #3a2f20);
@@ -214,8 +224,13 @@ main { overflow-y: auto; height: 100dvh; display: flex; flex-direction: column; 
 /* ------------------------------------------------------------------ who spoke when */
 .tape { display: block; width: 100%; height: 24px; }
 .tape-me { fill: var(--me-fill); }
-.tape-them { fill: var(--them-fill); }
-.tape-mixed { fill: var(--mixed-fill); }
+.tape-them, .tape-voice-1 { fill: var(--them-fill); color: var(--them-fill); }
+.tape-mixed { fill: var(--mixed-fill); color: var(--mixed-fill); }
+.tape-voice-2 { fill: var(--voice-2-fill); color: var(--voice-2-fill); }
+.tape-voice-3 { fill: var(--voice-3-fill); color: var(--voice-3-fill); }
+.tape-voice-4 { fill: var(--voice-4-fill); color: var(--voice-4-fill); }
+.tape-voice-5 { fill: var(--voice-5-fill); color: var(--voice-5-fill); }
+.tape-rest { fill: var(--line-strong); color: var(--line-strong); }
 .tape-panel { display: flex; gap: 18px; padding: 18px 20px 12px; border-radius: 16px; background: var(--soft); }
 .tape-names { display: flex; flex-direction: column; gap: 9px; font-size: 0.87rem; font-weight: 600; line-height: 22px; }
 .tape-track { flex: 1; position: relative; }
@@ -229,6 +244,13 @@ main { overflow-y: auto; height: 100dvh; display: flex; flex-direction: column; 
 .tape-seek { position: absolute; inset: -8px 0 auto; width: 100%; height: 69px; margin: 0; opacity: 0; cursor: pointer; }
 .tape-track:has(.tape-seek:focus-visible) { outline: 2px solid var(--me); outline-offset: 6px; border-radius: 4px; }
 .tape-times { display: flex; justify-content: space-between; margin-top: 8px; font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.people { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.people .chip { display: inline-flex; align-items: center; gap: 8px; }
+.people .icon { width: 15px; height: 15px; color: var(--muted); }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.naming { display: flex; align-items: center; gap: 6px; }
+.naming input { width: 200px; min-height: 34px; padding: 4px 12px; }
 
 /* ------------------------------------------------------------------ a call, a meeting */
 .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
@@ -245,7 +267,12 @@ main { overflow-y: auto; height: 100dvh; display: flex; flex-direction: column; 
 .ts { color: var(--muted); font-size: 0.87rem; line-height: 1.72; font-variant-numeric: tabular-nums; }
 .speaker { font-weight: 600; overflow-wrap: anywhere; }
 .speaker-me { color: var(--me); }
-.speaker-them { color: var(--them); }
+.speaker-them, .speaker-voice-1 { color: var(--them); }
+.speaker-voice-2 { color: var(--voice-2); }
+.speaker-voice-3 { color: var(--voice-3); }
+.speaker-voice-4 { color: var(--voice-4); }
+.speaker-voice-5 { color: var(--voice-5); }
+.speaker-rest { color: var(--muted); }
 .speaker-mixed { color: var(--mixed); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
 .to-end { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); border-radius: 99px; box-shadow: var(--shadow); }

@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     stt_engine: STTEngineName = STTEngineName.GIGAAM  # ADR 0009
     stt_language: str = Field(default="ru", pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
     glossary_path: Path | None = None
+    # Tell the people on the other side apart by voice (ADR 0013).
+    speakers: bool = True
     embedding_model: EmbeddingModelName = EmbeddingModelName.E5_SMALL
     max_document_mb: int = Field(default=20, ge=1, le=200)
     max_audio_mb: int = Field(default=200, ge=1, le=2000)

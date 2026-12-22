@@ -1,7 +1,7 @@
 // Archive: list of meetings, and one meeting with its transcript, summary and questions.
 // Citations open "#/archive/<id>?t=<seconds>": the segment at that time is highlighted.
 
-import { formatTime, getJSON, send } from "./api.mjs";
+import { formatTime, getJSON, MAX_SPEAKER_CHARS, send } from "./api.mjs";
 import { AskPanel } from "./ask.mjs";
 import { IssuesPanel } from "./issues.mjs";
 import { dayLabel, groupByDate, reloadMeetings, useMeetings } from "./meetings.mjs";
@@ -16,9 +16,12 @@ import {
   SummaryView,
   Switch,
   showInList,
+  speakerName,
   Tape,
   TapePanel,
   useReconnects,
+  voiceKey,
+  voicesOf,
   voicesToSpans,
 } from "./ui.mjs";
 import { useEffect, useMemo, useRef, useState } from "./vendor/preact-hooks.mjs";
@@ -29,6 +32,7 @@ const BUSY_TEXT = {
   export: "Готовлю .md…",
   copy: "Копирую…",
   delete: "Удаляю…",
+  speaker: "Записываю имя…",
 };
 const JUMP_DELAY_MS = 50; // a link to a moment scrolls after the transcript is in the page
 
@@ -84,6 +88,60 @@ export function ArchiveList({ demo }) {
             : html`<${Empty}>Встреч пока нет.</${Empty}>`
       }
     </div>`;
+}
+
+// The other people of the meeting, and a name for each of them. Two voices given one name
+// become one person: that is also how a person taken for two is put together again.
+function People({ voices, busy, onName }) {
+  const [naming, setNaming] = useState(null); // the voice whose name is being written
+  const [name, setName] = useState("");
+  const field = useRef(null);
+  useEffect(() => field.current?.focus(), [naming]);
+  const people = voices.filter((v) => v.person);
+  if (!people.length || (!onName && people.length < 2)) return null;
+  const total = people.reduce((sum, v) => sum + v.seconds, 0) || 1;
+  const id = (v) => `${v.channel}:${v.speaker}`;
+
+  function open(voice) {
+    setNaming(id(voice));
+    setName(voice.speaker && speakerName(voice) === voice.speaker ? voice.speaker : "");
+  }
+  async function save(event, voice) {
+    event.preventDefault();
+    await onName(voice, name);
+    setNaming(null);
+  }
+
+  return html`
+    <ul class="people" aria-label="Участники, кроме вас">${people.map((v) => {
+      const share =
+        people.length > 1 ? `${Math.max(1, Math.round((v.seconds / total) * 100))}%` : null;
+      const who = html`<i class=${`dot tape-${v.key}`}></i>${speakerName(v)}
+        ${share ? html`<span class="muted">${share}</span>` : null}`;
+      if (naming === id(v)) {
+        return html`
+        <li key=${id(v)}><form class="naming" onSubmit=${(e) => save(e, v)}>
+          <input type="text" aria-label=${`Имя: ${speakerName(v)}`} placeholder=${speakerName(v)}
+            value=${name} maxlength=${MAX_SPEAKER_CHARS} list="people-names" autocomplete="off"
+            ref=${field}
+            onInput=${(e) => setName(e.currentTarget.value)}
+            onKeyDown=${(e) => e.key === "Escape" && setNaming(null)} />
+          <button type="submit" class="small" disabled=${busy || !name.trim()}>Назвать</button>
+          <button type="button" class="small secondary" onClick=${() => setNaming(null)}>
+            Отмена</button>
+        </form></li>`;
+      }
+      return html`<li key=${id(v)}>${
+        onName
+          ? html`<button type="button" class="chip" disabled=${busy} onClick=${() => open(v)}
+              title="Назвать участника">${who}<${Icon} name="edit" /></button>`
+          : html`<span class="chip">${who}</span>`
+      }</li>`;
+    })}
+      <datalist id="people-names">${people
+        .filter((v) => speakerName(v) === v.speaker && id(v) !== naming)
+        .map((v) => html`<option value=${v.speaker}></option>`)}</datalist>
+    </ul>`;
 }
 
 export function MeetingView({ id, at, demo }) {
@@ -142,6 +200,15 @@ export function MeetingView({ id, at, demo }) {
       const { summary } = await send("POST", `/api/meetings/${id}/summary`);
       setData((d) => ({ ...d, summary }));
       reloadMeetings();
+    });
+  const nameSpeaker = ({ channel, speaker }, name) =>
+    run("speaker", async () => {
+      try {
+        await send("POST", `/api/meetings/${id}/speakers`, { channel, speaker, name });
+      } finally {
+        // Named even if the search could not be brought up to date.
+        setData(await getJSON(`/api/meetings/${id}`));
+      }
     });
   const reindex = () =>
     run("reindex", async () => {
@@ -207,6 +274,7 @@ export function MeetingView({ id, at, demo }) {
     busy === "summary" ? "Генерирую…" : data.summary ? "Пересоздать саммари" : "Сделать саммари";
   // One summary per meeting in the demo: there is nothing to make again.
   const canSummarize = m.editable && !(demo && data.summary);
+  const voices = voicesOf(data.segments);
   const duration = m.duration_s || data.segments[data.segments.length - 1]?.t_end || 0;
   return html`
     <div class="split">
@@ -260,12 +328,14 @@ export function MeetingView({ id, at, demo }) {
         }
         <${ErrorBox} error=${error} />
         <p class="ok" role="status">${BUSY_TEXT[busy] || message}</p>
-        <${TapePanel} segments=${data.segments} duration=${duration} summary=${data.summary}
-          position=${position} onSeek=${jump} />
+        <${TapePanel} segments=${data.segments} voices=${voices} duration=${duration}
+          summary=${data.summary} position=${position} onSeek=${jump} />
+        <${People} voices=${voices} busy=${!!busy} onName=${m.editable ? nameSpeaker : null} />
         <div class="transcript">
           <ol class="segments" aria-label="Расшифровка">${data.segments.map(
             (s) => html`
-            <${SegmentLine} key=${s.id} segment=${s} highlight=${highlight === s.id}
+            <${SegmentLine} key=${s.id} segment=${s} voice=${voiceKey(voices, s)}
+              highlight=${highlight === s.id}
               onRef=${(el) => (el ? refs.current.set(s.id, el) : refs.current.delete(s.id))} />`,
           )}
           </ol>

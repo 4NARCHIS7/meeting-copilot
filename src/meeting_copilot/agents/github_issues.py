@@ -13,7 +13,7 @@ import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
@@ -418,6 +418,23 @@ def generate_drafts(
 
     skipped = sum(t.body is None and t.key not in matched for t in tasks)
     return list_issues(conn, meeting_id=meeting_id), skipped
+
+
+def rename_in_drafts(
+    conn: sqlite3.Connection, meeting_id: int, rename: Callable[[str], str]
+) -> None:
+    """A speaker got a name: the drafts nobody edited say it too. In the caller's transaction."""
+    rows = conn.execute(
+        "SELECT * FROM action_item_issues WHERE meeting_id = ?", (meeting_id,)
+    ).fetchall()
+    conn.executemany(
+        "UPDATE action_item_issues SET owner = ?, title = ?, body = ? WHERE id = ?",
+        [
+            (r["owner"] and rename(r["owner"]), rename(r["title"]), rename(r["body"]), r["id"])
+            for r in rows
+            if _is_untouched(r)
+        ],
+    )
 
 
 def _is_untouched(row: sqlite3.Row) -> bool:

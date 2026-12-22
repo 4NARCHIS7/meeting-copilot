@@ -12,6 +12,7 @@ from meeting_copilot.config import Mode, Settings, STTEngineName
 from meeting_copilot.db import schema_version
 from meeting_copilot.kb.embeddings import create_embedder
 from meeting_copilot.kb.store import KnowledgeBaseError
+from meeting_copilot.speakers import load_speakers
 from meeting_copilot.stt import create_engine
 from meeting_copilot.transcripts import format_timestamp, save_meeting, transcribe_tracks
 
@@ -30,9 +31,10 @@ def cmd_transcribe(settings: Settings, args: argparse.Namespace) -> int:
         engine,
         language=settings.stt_language,
         glossary=load_glossary(settings, args.glossary),
+        speakers=load_speakers(settings.data_dir) if settings.speakers else None,
     )
     for seg in segments:
-        print(f"[{format_timestamp(seg.t_start)}] {seg.label}: {seg.text}")
+        print(f"[{format_timestamp(seg.t_start)}] {seg.who}: {seg.text}")
     if args.no_save:
         return 0
     conn = open_conn(settings)

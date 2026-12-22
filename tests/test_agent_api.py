@@ -24,7 +24,6 @@ from test_demo_api import demo_settings
 
 from meeting_copilot.api import agent, context, create_app
 from meeting_copilot.audio import Channel
-from meeting_copilot.capture import vad
 from meeting_copilot.capture.protocol import AGENT_PATH, StartMessage, encode_frame
 from meeting_copilot.capture.server import AgentCall
 from meeting_copilot.capture.vad import WINDOW, EnergyVAD
@@ -34,6 +33,7 @@ from meeting_copilot.db import open_db
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.live import LiveHub
+from meeting_copilot.pinned import PinnedModel
 from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.summary import MeetingSummary, stored_summary
@@ -573,7 +573,7 @@ def test_the_speech_model_is_downloaded_on_first_use_and_errors_reach_the_agent(
 ):
     # No VAD given and none on disk: the server downloads Silero first, and when that
     # fails the agent hears why the call cannot start.
-    monkeypatch.setattr(vad, "_download", offline)
+    monkeypatch.setattr(PinnedModel, "_download", offline)
     _, app = local(isolated_env, detector=None)
     with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
         reply = start(ws, channels=["me"])

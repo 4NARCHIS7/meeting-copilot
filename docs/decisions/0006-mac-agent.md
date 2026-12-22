@@ -195,7 +195,7 @@ threshold above it would also lose two pauses of 224 ms between sentences, so it
   tool has no bundle of its own). A signed `.app` would hold them itself: done in ADR 0008,
   the menu bar app.
 - System audio is the whole Mac: a video with speech playing during the call ends up in
-  «Собеседник». Everyone on the other side is one speaker.
+  «Собеседник». Everyone on the other side is one speaker (told apart since ADR 0013).
 - Text appears about 1 s after a phrase ends (p50; the slowest phrases about 2 s), because
   Whisper transcribes whole phrases, now during the pause that ends them. A streaming engine
   (Nemotron, ADR 0001) could lower that further; not needed for v1.
