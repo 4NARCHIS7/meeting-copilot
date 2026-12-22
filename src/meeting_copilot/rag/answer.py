@@ -12,6 +12,9 @@ Refusals happen at three points:
    daily budget would be exceeded - no tokens are spent;
 2. the model says the sources hold no answer (NO_ANSWER) or refuses on its own;
 3. after the model: no citation survived verification.
+
+``ask`` answers from the whole knowledge base, ``ask_meeting`` from one meeting: there the
+sources are the meeting itself, so nothing is searched for and gate 1 is only the budget.
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,17 +44,22 @@ from meeting_copilot.rag.llm import (
     LLMError,
     LLMProvider,
     LLMRequest,
+    Source,
     TextDelta,
     Usage,
     estimate_tokens,
     token_upper_bound,
 )
+from meeting_copilot.rag.meeting import read_meeting
 from meeting_copilot.rag.prompt import (
+    ONE_MEETING_RULES,
+    PART_OF_MEETING_RULE,
     SYSTEM_MARKERS,
     SYSTEM_NATIVE_CITATIONS,
     make_source,
     user_message_with_markers,
 )
+from meeting_copilot.rag.summary import _locate
 
 log = logging.getLogger("meeting_copilot.answer")
 
@@ -68,6 +77,25 @@ REFUSAL_MESSAGES = {
         "Лимит вопросов на сегодня исчерпан. Примеры вопросов под полем ввода работают без лимита."
     ),
 }
+
+# The same on a meeting's own page, where the "base" is that meeting and no examples are shown.
+MEETING_REFUSALS = REFUSAL_MESSAGES | {
+    "nothing_relevant": "В этой встрече нет реплик, по которым можно ответить.",
+    "no_answer": "В этой встрече нет ответа на этот вопрос.",
+    "unverified": "Не нашёл в этой встрече подтверждения ответа, поэтому не отвечаю.",
+    "budget_exhausted": "Дневной лимит расходов на модель исчерпан.",
+    "visitor_limit": (
+        "Лимит вопросов на сегодня исчерпан. Примеры на странице «Вопрос» работают без лимита."
+    ),
+}
+PART_OF_MEETING = (
+    "Встреча длинная: ответ собран по её частям, ближайшим к вопросу, а не по всему разговору."
+)
+
+# A list of an hour's tasks with a quote for each is three times an ordinary answer. The quotes
+# come last, so a cut answer loses the proof of what it has already said.
+MEETING_ANSWER_LENGTH = 3
+MAX_MEETING_OUTPUT_TOKENS = 4000  # as much as a summary
 
 # Refusals given before the model is called: they cost nothing.
 REFUSED_BEFORE_THE_MODEL = frozenset({"empty_question", "nothing_relevant", "budget_exhausted"})
@@ -114,14 +142,15 @@ def _source_payload(number: int, hit: SearchHit, suspicious: bool) -> dict[str, 
     }
 
 
-def refusal(reason: str, **extra: Any) -> AskEvent:
+def refusal(reason: str, *, about_meeting: bool = False, **extra: Any) -> AskEvent:
     """An "answer" event that declines, with the user-facing text for ``reason``."""
+    texts = MEETING_REFUSALS if about_meeting else REFUSAL_MESSAGES
     return AskEvent(
         "answer",
         {
             "refused": True,
             "reason": reason,
-            "text": REFUSAL_MESSAGES[reason],
+            "text": texts[reason],
             "citations": [],
             "warnings": [],
             **extra,
@@ -160,7 +189,7 @@ def ask(
     meeting going on now). It comes first among the sources and skips the relevance gate;
     its quotes are verified like any other source. ``workspaces``: search only these
     (the demo: the shared archive and the visitor's sandbox); None searches everything."""
-    question = " ".join(question.split())[:MAX_QUESTION_CHARS]
+    question = _one_line(question)
     if not question:
         yield refusal("empty_question")
         return
@@ -170,16 +199,8 @@ def ask(
     )
     context = list(context_hits or [])
     hits = context + found.hits
-    sources = [make_source(i, h.citation, h.text) for i, h in enumerate(hits, start=1)]
-    yield AskEvent(
-        "sources",
-        {
-            "sources": [
-                _source_payload(s.number, h, s.suspicious)
-                for s, h in zip(sources, hits, strict=True)
-            ]
-        },
-    )
+    sources = _numbered(hits)
+    yield _sources_event(sources, hits)
 
     floor = min_cosine_for(embedder.name, settings.rag_min_cosine)
     if not hits or (not context and _nothing_relevant(found, floor)):
@@ -191,21 +212,96 @@ def ask(
         )
         return
 
-    system = SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS
+    yield from _call_model(conn, llm, question, sources, hits, settings, purpose)
+
+
+def ask_meeting(
+    conn: sqlite3.Connection,
+    embedder: Callable[[], Embedder],
+    llm: LLMProvider,
+    question: str,
+    meeting_id: int,
+    settings: Settings,
+    *,
+    index: VectorIndex | None = None,
+    workspaces: Sequence[str] | None = None,
+) -> Iterator[AskEvent]:
+    """The same events as ``ask``, from one meeting only (``rag.meeting``). A citation's
+    ``t_start`` is the reply its quote is from, not the start of the source."""
+    question = _one_line(question)
+    if not question:
+        yield refusal("empty_question")
+        return
+
+    excerpt = read_meeting(conn, embedder, question, meeting_id, index=index, workspaces=workspaces)
+    sources = _numbered(excerpt.hits)
+    yield _sources_event(sources, excerpt.hits)
+    if not sources:
+        yield refusal("nothing_relevant", about_meeting=True)
+        return
+
+    rules = ONE_MEETING_RULES + ("" if excerpt.complete else PART_OF_MEETING_RULE)
+    max_output = min(
+        MEETING_ANSWER_LENGTH * settings.llm_max_output_tokens, MAX_MEETING_OUTPUT_TOKENS
+    )
+    events = _call_model(
+        conn, llm, question, sources, excerpt.hits, settings, "answer", rules, max_output
+    )
+    with closing(events):  # closed with this generator: an abandoned answer is billed at once
+        for event in events:
+            if event.type == "answer":
+                data = event.data
+                if data["refused"]:
+                    data["text"] = MEETING_REFUSALS[data["reason"]]
+                for c in data["citations"]:
+                    said_at = _locate(c["quote"], excerpt.replies[c["number"] - 1])
+                    c["t_start"] = c["t_start"] if said_at is None else said_at
+                if not excerpt.complete and data["reason"] != "budget_exhausted":
+                    data["warnings"].append(PART_OF_MEETING)
+            yield event
+
+
+def _one_line(question: str) -> str:
+    return " ".join(question.split())[:MAX_QUESTION_CHARS]
+
+
+def _numbered(hits: list[SearchHit]) -> list[Source]:
+    return [make_source(i, h.citation, h.text) for i, h in enumerate(hits, start=1)]
+
+
+def _sources_event(sources: list[Source], hits: list[SearchHit]) -> AskEvent:
+    payload = [
+        _source_payload(s.number, h, s.suspicious) for s, h in zip(sources, hits, strict=True)
+    ]
+    return AskEvent("sources", {"sources": payload})
+
+
+def _call_model(
+    conn: sqlite3.Connection,
+    llm: LLMProvider,
+    question: str,
+    sources: list[Source],
+    hits: list[SearchHit],
+    settings: Settings,
+    purpose: str,
+    extra_rules: str = "",
+    max_output_tokens: int | None = None,
+) -> Generator[AskEvent]:
+    """The budget gate, then the model's answer, verified and logged."""
+    system = (SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS) + extra_rules
+    max_output = max_output_tokens or settings.llm_max_output_tokens
     price = ledger.price_for(llm.provider, llm.model, settings)
     # Reserved and, for an abandoned answer, billed by the upper bound: the budget is a cap.
     prompt_tokens = token_upper_bound(system + user_message_with_markers(question, sources))
     reservation = None
     if price is not None and price != ledger.FREE:
-        worst = ledger.cost_usd(
-            Usage(prompt_tokens, settings.llm_max_output_tokens), price, llm.model
-        )
+        worst = ledger.cost_usd(Usage(prompt_tokens, max_output), price, llm.model)
         reservation = ledger.reserve(conn, worst or 0.0, settings.llm_daily_budget_usd)
         if reservation is None:
             yield refusal("budget_exhausted")
             return
 
-    request = LLMRequest(system, question, sources, settings.llm_max_output_tokens)
+    request = LLMRequest(system, question, sources, max_output)
     run = _Run(started=time.perf_counter())
     logged = False
     try:

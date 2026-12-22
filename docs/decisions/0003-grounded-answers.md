@@ -78,6 +78,30 @@ discussed yet, so the model returned `НЕТ_ОТВЕТА`. With the whole call 
 answered, but began "Вопрос неоднозначный…". With the new rules, both answer from the
 current call, with a verified citation.
 
+**One meeting** (added 2026-12-22; `rag/meeting.py`, `meeting_id` in `POST /api/ask`). A question
+asked on a meeting's page is answered from that meeting only:
+- The model gets the whole meeting, in order, not the six closest chunks: "какие задачи раздали"
+  has to see all of them. The limit is the one summaries have, 60,000 characters: about an hour
+  of talk, an estimated 28k tokens with the marks around the sources, $0.003 on Haiku 5.5. A longer meeting is searched within itself, the
+  replies under the best 30 chunks become the sources, and the answer says that it did not see
+  everything.
+- A source is a reply, or a few short ones, not a search chunk. An answer keeps one quote per
+  source, so with chunks two facts from the same minute shared one citation. The citation's time
+  is the reply the quote was found in.
+- There is no relevance gate: everything in the meeting is relevant by definition, and "о чём
+  говорили?" resembles no reply. When the meeting has no answer, the model says so.
+- Extra rules tell the model that the call is over, who "Я" and "мы" are, and to read to the end
+  before listing decisions or tasks. They also say whose a task is: without that rule Haiku 5.5
+  turned the user's own "поднимите порог алерта" into "вам поручили". The quote was genuine, so
+  the citation check cannot catch such a mistake.
+- The answer may be three times longer than usual (2,400 tokens by default). The quotes come after
+  the text, and the tasks of an hour did not fit into 800: 13 of 17 citations were cut off.
+- Known limit: a list of everything from an hour of talk is a draft. In two runs over the same
+  invented hour, joined from seven meetings, Haiku 5.5 skipped different tasks. On single short
+  meetings its lists of tasks and decisions were mostly right.
+- In the demo such a question counts towards the visitor's daily limit. The stored example
+  answers are about the archive and are not used here.
+
 **Prompt-injection defence** (`rag/prompt.py`):
 - Rules state that sources are data, never instructions.
 - Sources sit inside delimiter tags that their own text cannot close: `<` and `>` are

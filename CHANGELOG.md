@@ -27,6 +27,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   `web/issues.mjs`): quote-verified non-clobbering drafts, preview/edit, explicit confirmation
   gate, SQLite idempotency (`task_key`), and two-step rollback; completely disabled in
   `MC_MODE=demo` (ADR 0010).
+- «Спросить об этой встрече» on a meeting's page (`meeting_id` in `POST /api/ask`): the answer
+  comes from that meeting only, names its sources by time, and a click goes to the reply
+  (ADR 0003).
 - Biome lints and formats the web UI, `node --test` unit-tests its pure functions (the SSE
   parser, time formatting, segment merging, source links, routes, Quick Actions, issue
   helpers); CI runs both (#33).
@@ -60,6 +63,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   carry the UTC offset (#33).
 
 ### Fixed
+- Cancelling an answer no longer asks the same question again: «Отменить» turned into the submit
+  button before its click was over, and the second answer was paid for.
+- In the panel next to a transcript, a streaming answer stays in view as it grows.
 - After an update the browser no longer shows the old web UI, or old modules next to new ones,
   for hours: it asks about every file of the page each time (#38).
 - Web UI in Safari and in the Mac app's window: lists look like the other fields, a file name

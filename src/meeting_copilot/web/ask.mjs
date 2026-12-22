@@ -1,16 +1,18 @@
-// A conversation with the archive: questions, streamed and then verified answers, Quick
-// Actions. Live text arrives as "delta" events and is shown greyed out (provisional); the
+// A conversation with the archive, or with one meeting of it: questions, streamed and then
+// verified answers, Quick Actions. Live text arrives as "delta" events and is shown greyed out (provisional); the
 // final "answer" event replaces it with the server-verified text and structured citations.
 
-import { configChanged, MAX_QUESTION_CHARS, postStream } from "./api.mjs";
-import { copyText, ErrorBox, html, Icon, sourceHref } from "./ui.mjs";
+import { configChanged, formatTime, MAX_QUESTION_CHARS, postStream } from "./api.mjs";
+import { copyText, ErrorBox, html, Icon, sourceHref, TimeLink } from "./ui.mjs";
 import { useEffect, useRef, useState } from "./vendor/preact-hooks.mjs";
 
 export const QUICK_ACTIONS_KEY = "mc_quick_actions";
 
+const COMPARE_ACTION = "compare_decisions"; // needs the archive: not offered for one meeting
+
 export const DEFAULT_QUICK_ACTIONS = [
   {
-    id: "compare_decisions",
+    id: COMPARE_ACTION,
     label: "Сверить с прошлыми решениями",
     prompt:
       "Сверь текущие договорённости и формулировки с прошлыми решениями в архиве встреч и " +
@@ -73,13 +75,29 @@ export function saveQuickActions(storage, actions) {
   return normalized;
 }
 
+// What stands for a source in the text of an answer: its number; on a meeting's own page,
+// where every source is that meeting, the moment it was said.
+export function markerLabel(entry, number) {
+  if (!entry.meetingId) return String(number);
+  const citation = entry.answer?.citations?.find((c) => c.number === number);
+  return citation ? formatTime(citation.t_start) : String(number);
+}
+
+const MARKER = /\[(\d+)\]/g;
+
+// While an answer about one meeting streams, its markers are numbers of replies that mean
+// nothing to the reader; the verified answer brings the times.
+export function withoutMarkers(draft) {
+  return draft.replace(/\s?\[\d[\d,;\s]*\]|\s?\[[\d,;\s]*$/g, "");
+}
+
 export function formatAnswerForCopy(entry) {
   if (!entry) return "";
   const parts = [];
   if (entry.question) parts.push(`Вопрос: ${entry.question}`);
   const ans = entry.answer ?? entry;
   if (ans?.text) {
-    parts.push(ans.text);
+    parts.push(ans.text.replace(MARKER, (_, n) => `[${markerLabel(entry, Number(n))}]`));
   } else if (entry.error) {
     parts.push(`Ошибка: ${entry.error}`);
   } else if (entry.stopped) {
@@ -88,7 +106,7 @@ export function formatAnswerForCopy(entry) {
   const cites = Array.isArray(ans?.citations) ? ans.citations : [];
   if (cites.length) {
     const lines = cites.map(
-      (c) => `[${c.number}] ${c.citation}${c.quote ? ` — «${c.quote}»` : ""}`,
+      (c) => `[${markerLabel(entry, c.number)}] ${c.citation}${c.quote ? ` — «${c.quote}»` : ""}`,
     );
     parts.push(`Источники:\n${lines.join("\n")}`);
   }
@@ -96,29 +114,36 @@ export function formatAnswerForCopy(entry) {
 }
 
 // "[2]" markers become buttons that highlight the matching citation card in the same entry.
-function AnswerText({ text, onMarker }) {
-  const parts = text.split(/(\[\d+\])/g);
+function AnswerText({ entry, onMarker }) {
+  const parts = entry.answer.text.split(/(\[\d+\])/g);
   return html`<p class="answer-text">${parts.map((part) => {
     const m = /^\[(\d+)\]$/.exec(part);
-    return m
-      ? html`<button type="button" class="marker" aria-label=${`Источник ${m[1]}`}
-          onClick=${() => onMarker(Number(m[1]))}>${m[1]}</button>`
-      : part;
+    if (!m) return part;
+    const label = markerLabel(entry, Number(m[1]));
+    return html`<button type="button" class="marker" aria-label=${`Источник ${label}`}
+      onClick=${() => onMarker(Number(m[1]))}>${label}</button>`;
   })}</p>`;
 }
 
-function CitationCard({ entryId, citation, active, onJump }) {
+function CitationCard({ entry, citation, active, onJump }) {
   const href = sourceHref(citation);
   const title = html`<span class="cite-title">${citation.citation}</span>`;
+  const here = Boolean(entry.meetingId); // the transcript is on this page: go to the reply
   return html`
-    <li id=${`cite-${entryId}-${citation.number}`} class=${`cite ${active ? "active" : ""}`}>
-      <span class="cite-num">${citation.number}</span>
+    <li id=${`cite-${entry.id}-${citation.number}`} class=${`cite ${active ? "active" : ""}`}>
+      ${
+        here
+          ? html`<${TimeLink} seconds=${citation.t_start} onJump=${onJump} />`
+          : html`<span class="cite-num">${citation.number}</span>`
+      }
       <div>
         ${
-          href
-            ? html`<a href=${href}>${title}</a>`
-            : html`<button type="button" class="link"
-            onClick=${() => onJump?.(citation.t_start)}>${title}</button>`
+          here
+            ? null
+            : href
+              ? html`<a href=${href}>${title}</a>`
+              : html`<button type="button" class="link"
+                  onClick=${() => onJump?.(citation.t_start)}>${title}</button>`
         }
         ${
           citation.suspicious
@@ -163,6 +188,7 @@ function HistoryEntry({ entry, active, onMarker, onJump, onCopy, copied }) {
   const { answer, sources, error, stopped, draft } = entry;
   const canCopy = Boolean(formatAnswerForCopy(entry));
   const showRefusalSources =
+    !entry.meetingId &&
     (answer?.reason === "budget_exhausted" || answer?.reason === "visitor_limit") &&
     sources.length > 0;
 
@@ -199,12 +225,12 @@ function HistoryEntry({ entry, active, onMarker, onJump, onCopy, copied }) {
       ${
         answer && !answer.refused
           ? html`
-            <${AnswerText} text=${answer.text} onMarker=${(n) => onMarker(entry.id, n)} />
+            <${AnswerText} entry=${entry} onMarker=${(n) => onMarker(entry, n)} />
             <ul class="cites">${answer.citations.map(
               (c) => html`
               <${CitationCard}
                 key=${c.number}
-                entryId=${entry.id}
+                entry=${entry}
                 citation=${c}
                 active=${active?.entryId === entry.id && active?.number === c.number}
                 onJump=${onJump} />`,
@@ -271,7 +297,7 @@ function QuickActionsEditor({ actions, onChange, onReset }) {
 }
 
 // Conversations outlive the page they are on: going to a source and back keeps them. In
-// memory only, one per live session and one for the archive.
+// memory only: one per live session, one per meeting and one for the archive.
 const threads = new Map();
 const BASE_THREAD = "base";
 const THREAD_LIMIT = 50;
@@ -279,19 +305,24 @@ let lastEntryId = 0;
 
 const NEAR_END_PX = 80;
 
-// `children`: what stands in place of the conversation while `showThread` is off (the live
-// page shows the summary there). `onAsk` is called when a question goes out.
+// `meetingId`: answers come from that meeting only, and `onJump` moves its transcript.
+// `children`: what stands in place of the conversation while `showThread` is off (the pages of
+// a call and of a meeting show the summary there); it stays in the page, hidden, so that
+// nothing typed in it is lost. `hint`: shown until the first question. `onAsk` is called when a
+// question goes out.
 export function AskPanel({
   liveSessionId,
+  meetingId,
   placeholder,
   onJump,
   examples,
   title,
+  hint,
   onAsk,
   showThread = true,
   children,
 }) {
-  const threadKey = liveSessionId || BASE_THREAD;
+  const threadKey = liveSessionId || (meetingId ? `meeting-${meetingId}` : BASE_THREAD);
   const [, redraw] = useState(0);
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState(null); // {key, question, draft} while an answer comes
@@ -309,6 +340,8 @@ export function AskPanel({
   const stoppedRef = useRef(false);
   const mountedRef = useRef(true);
   const root = useRef(null);
+  const thread = useRef(null);
+  const dock = useRef(null);
   const box = useRef(null);
   const follow = useRef(true); // the reader is at the end: new text keeps it in view
 
@@ -327,15 +360,24 @@ export function AskPanel({
     if (title && matchMedia("(pointer: fine)").matches) box.current.focus({ preventScroll: true });
   }, []);
 
-  const scroller = () => root.current?.closest("[data-scroll]") || root.current;
+  // What scrolls the conversation: next to a transcript on a wide screen its own box, anywhere
+  // else the page.
+  const scroller = () => {
+    const own = thread.current && getComputedStyle(thread.current).overflowY === "auto";
+    return own ? thread.current : root.current?.closest("[data-scroll]") || root.current;
+  };
 
   useEffect(() => {
-    const area = scroller();
-    const onScroll = () => {
+    const areas = [thread.current, root.current.closest("[data-scroll]")].filter(Boolean);
+    const onScroll = (e) => {
+      const area = scroller();
+      if (e.currentTarget !== area) return;
       follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < NEAR_END_PX;
     };
-    area.addEventListener("scroll", onScroll, { passive: true });
-    return () => area.removeEventListener("scroll", onScroll);
+    for (const area of areas) area.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      for (const area of areas) area.removeEventListener("scroll", onScroll);
+    };
   }, []);
 
   useEffect(() => {
@@ -343,6 +385,13 @@ export function AskPanel({
     const area = scroller();
     area.scrollTop = area.scrollHeight;
   }, [pending, showThread]);
+
+  // Going to the questions brings their field into view: on a phone it is under the transcript.
+  const wasShown = useRef(showThread);
+  useEffect(() => {
+    if (showThread && !wasShown.current) dock.current.scrollIntoView({ block: "nearest" });
+    wasShown.current = showThread;
+  }, [showThread]);
 
   // The box grows with the text, up to the height the stylesheet allows.
   useEffect(() => {
@@ -383,7 +432,7 @@ export function AskPanel({
     try {
       await postStream(
         "/api/ask",
-        { question: q, live_session_id: sessionId || null },
+        { question: q, live_session_id: sessionId || null, meeting_id: meetingId || null },
         (type, data) => {
           if (type === "sources") {
             finalSources = data.sources || [];
@@ -405,12 +454,13 @@ export function AskPanel({
       if (mountedRef.current) {
         const entry = {
           id: ++lastEntryId,
+          meetingId,
           question: q,
           answer: finalAnswer,
           sources: finalSources,
           error: finalError,
           stopped: stoppedRef.current,
-          draft: currentDraft,
+          draft: meetingId ? withoutMarkers(currentDraft) : currentDraft,
         };
         threads.set(key, [...(threads.get(key) || []), entry].slice(-THREAD_LIMIT));
         setPending(null);
@@ -432,11 +482,14 @@ export function AskPanel({
     abort.current?.abort();
   }
 
-  function highlight(entryId, number) {
-    setActive({ entryId, number });
+  function highlight(entry, number) {
+    setActive({ entryId: entry.id, number });
     if (typeof document !== "undefined") {
-      document.getElementById(`cite-${entryId}-${number}`)?.scrollIntoView({ block: "nearest" });
+      document.getElementById(`cite-${entry.id}-${number}`)?.scrollIntoView({ block: "nearest" });
     }
+    // The marker is a time there, and a time leads to the reply, as in the summary.
+    const citation = entry.meetingId && entry.answer.citations.find((c) => c.number === number);
+    if (citation) onJump?.(citation.t_start);
   }
 
   async function copyEntry(entry) {
@@ -458,43 +511,43 @@ export function AskPanel({
   }
 
   const empty = !history.length && !busy;
+  const draft = pending && (meetingId ? withoutMarkers(pending.draft) : pending.draft);
+  const offered = meetingId ? quickActions.filter((a) => a.id !== COMPARE_ACTION) : quickActions;
   return html`
     <section class=${`ask ${empty ? "ask-empty" : ""}`} ref=${root}>
-      ${
-        showThread
-          ? html`
-        <div class="thread">
-          ${empty && title ? html`<h1 class="hello">${title}</h1>` : null}
-          ${history.map(
-            (entry) => html`
-            <${HistoryEntry}
-              key=${entry.id}
-              entry=${entry}
-              active=${active}
-              onMarker=${highlight}
-              onJump=${onJump}
-              onCopy=${copyEntry}
-              copied=${copiedId === entry.id} />`,
-          )}
-          <div aria-live="polite" aria-busy=${busy ? "true" : "false"}>
-            ${
-              busy
-                ? html`<article class="turn">
-                  <p class="question">${pending.question}</p>
-                  ${
-                    pending.draft
-                      ? html`<p class="answer-text provisional">${pending.draft}</p>`
-                      : html`<p class="thinking">Ищу в базе…</p>`
-                  }
-                </article>`
-                : null
-            }
-          </div>
-          <${ErrorBox} error=${copyError} />
-        </div>`
-          : html`<div class="thread">${children}</div>`
-      }
-      <div class="composer-dock">
+      ${children ? html`<div class="thread" hidden=${showThread}>${children}</div>` : null}
+      <div class="thread" hidden=${!showThread} ref=${thread}>
+        ${empty && title ? html`<h1 class="hello">${title}</h1>` : null}
+        ${empty && hint ? html`<p class="muted">${hint}</p>` : null}
+        ${history.map(
+          (entry) => html`
+          <${HistoryEntry}
+            key=${entry.id}
+            entry=${entry}
+            active=${active}
+            onMarker=${highlight}
+            onJump=${onJump}
+            onCopy=${copyEntry}
+            copied=${copiedId === entry.id} />`,
+        )}
+        <div aria-live="polite" aria-busy=${busy ? "true" : "false"}>
+          ${
+            busy
+              ? html`<article class="turn">
+                <p class="question">${pending.question}</p>
+                ${
+                  draft
+                    ? html`<p class="answer-text provisional">${draft}</p>`
+                    : html`<p class="thinking">
+                        ${meetingId ? "Читаю расшифровку…" : "Ищу в базе…"}</p>`
+                }
+              </article>`
+              : null
+          }
+        </div>
+        <${ErrorBox} error=${copyError} />
+      </div>
+      <div class="composer-dock" ref=${dock}>
         <form class="composer" onSubmit=${submit}>
           <textarea rows="1" ref=${box} maxlength=${MAX_QUESTION_CHARS}
             placeholder=${placeholder || "Спросите о встречах и документах"}
@@ -505,15 +558,17 @@ export function AskPanel({
               if (e.key === "Enter" && !e.shiftKey && !e.isComposing) submit(e);
             }}></textarea>
           ${
+            // Two buttons, not one that changes (the keys): cancelling brings the question back
+            // before the click is over, and a button that is "submit" by then would ask it again.
             busy
-              ? html`<button type="button" class="send" title="Отменить" aria-label="Отменить"
+              ? html`<button type="button" key="stop" class="send" title="Отменить" aria-label="Отменить"
                   onClick=${cancel}><i class="stop" aria-hidden="true"></i></button>`
-              : html`<button type="submit" class="send" title="Спросить" aria-label="Спросить"
+              : html`<button type="submit" key="send" class="send" title="Спросить" aria-label="Спросить"
                   disabled=${!question.trim()}><${Icon} name="send" /></button>`
           }
         </form>
         <div class="chips">
-          ${quickActions.map(
+          ${offered.map(
             (action) => html`
             <button type="button" class="chip" disabled=${busy} title=${action.prompt}
               onClick=${() => run(action.prompt, liveSessionId)}>${action.label}</button>`,

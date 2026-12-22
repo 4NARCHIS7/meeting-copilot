@@ -242,7 +242,7 @@ export function SegmentLine({ segment, highlight, onRef }) {
     </li>`;
 }
 
-function TimeLink({ seconds, onJump }) {
+export function TimeLink({ seconds, onJump }) {
   const label = formatTime(seconds);
   return onJump
     ? html`<button class="time" type="button" title="Показать в расшифровке"

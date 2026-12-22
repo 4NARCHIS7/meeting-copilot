@@ -1,7 +1,8 @@
-// Archive: list of meetings, and one meeting with its transcript and summary.
+// Archive: list of meetings, and one meeting with its transcript, summary and questions.
 // Citations open "#/archive/<id>?t=<seconds>": the segment at that time is highlighted.
 
 import { formatTime, getJSON, send } from "./api.mjs";
+import { AskPanel } from "./ask.mjs";
 import { IssuesPanel } from "./issues.mjs";
 import { dayLabel, groupByDate, reloadMeetings, useMeetings } from "./meetings.mjs";
 import {
@@ -108,6 +109,7 @@ export function MeetingView({ id, at, demo }) {
     if (!data) return;
     const segs = data.segments;
     const target =
+      segs.find((s) => s.t_start === seconds) || // exact: voices overlap
       segs.find((s) => s.t_start <= seconds && seconds < s.t_end) ||
       segs.find((s) => s.t_start >= seconds) ||
       segs[segs.length - 1];
@@ -270,24 +272,30 @@ export function MeetingView({ id, at, demo }) {
         </div>
       </div>
       <aside class="split-side">
-        ${
-          canIssue
-            ? html`<${Switch} label="Что показать" value=${view} onChange=${setView}
-                options=${[["summary", "Саммари"], ["issues", "Задачи в GitHub"]]} />`
-            : html`<h2>Саммари</h2>`
-        }
-        <div class="side-body" hidden=${canIssue && view === "issues"}>${
-          data.summary
-            ? html`<${SummaryView} summary=${data.summary} onJump=${jump} />`
-            : html`<p class="muted">Саммари ещё нет.</p>`
-        }</div>
-        ${
-          // Hidden, not removed: a draft being edited must survive a look at the summary.
-          canIssue
-            ? html`<div class="side-body" hidden=${view !== "issues"}>
-                <${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} /></div>`
-            : null
-        }
+        <${Switch} label="Что показать" value=${view} onChange=${setView}
+          options=${[
+            ["summary", "Саммари"],
+            ["ask", "Вопросы"],
+            ...(canIssue ? [["issues", "Задачи в GitHub"]] : []),
+          ]} />
+        <${AskPanel} meetingId=${m.id} onJump=${jump}
+          showThread=${view === "ask"} onAsk=${() => setView("ask")}
+          placeholder="Спросить об этой встрече"
+          hint=${html`Ответ берётся только из этой встречи. По всему архиву ищет страница${" "}
+            <a href="#/ask">«Вопрос»</a>.`}>
+          <div hidden=${view !== "summary"}>${
+            data.summary
+              ? html`<${SummaryView} summary=${data.summary} onJump=${jump} />`
+              : html`<p class="muted">Саммари ещё нет.</p>`
+          }</div>
+          ${
+            // Hidden, not removed: a draft being edited must survive a look at the summary.
+            canIssue
+              ? html`<div hidden=${view !== "issues"}>
+                  <${IssuesPanel} meetingId=${m.id} hasSummary=${!!data.summary} /></div>`
+              : null
+          }
+        </${AskPanel}>
       </aside>
     </div>`;
 }
