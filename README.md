@@ -122,9 +122,9 @@ agent/app/make-app.sh --install    # once: Command Line Tools are enough
 open "/Applications/Meeting Copilot.app"
 ```
 
-Meeting Copilot sits in the menu bar: **Начать звонок** starts a call (and `uv run mc serve`
-in this clone if no server is running), **Закончить звонок** saves it. The same call from a
-terminal:
+Meeting Copilot opens a window with the web UI and sits in the menu bar: **Начать звонок** in
+either starts a call (and `uv run mc serve` in this clone if no server is running),
+**Закончить звонок** saves it. The same call from a terminal:
 
 ```bash
 uv run mc serve                                   # terminal 1

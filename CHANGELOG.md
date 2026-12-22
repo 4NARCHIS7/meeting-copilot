@@ -34,6 +34,10 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   parser, time formatting, segment merging, source links, routes, Quick Actions, issue
   helpers); CI runs both (#33).
 - Tests for whole CLI commands and for the extract worker's side of the socket (#33).
+- The Mac app has a window and a Dock icon (ADR 0008): the call's controls in a bar on top and
+  the web UI under it, in the theme picked there, with menus, ⌘1 to ⌘4 for the sections, file
+  upload and downloads. It moves to «Звонок» when a call begins, starts the server again if it
+  stopped, and closing it leaves the menu bar item and the call alone (#41).
 
 ### Changed
 - A new web UI (ADR 0012): a side panel with the sections and the meetings by date, «Вопрос» as

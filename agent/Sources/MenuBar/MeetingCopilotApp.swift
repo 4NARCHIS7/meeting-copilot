@@ -1,6 +1,7 @@
-// Meeting Copilot in the menu bar: a call starts and ends with one button, the app holds
-// the Microphone and Screen & System Audio Recording permissions itself, and it starts the
-// local server when none is running. The call is the same one `mc-agent` runs (AgentMac).
+// Meeting Copilot on the Mac: a window with the web UI (AppWindow.swift) and an item in the
+// menu bar. A call starts and ends with one button in either, the app holds the Microphone
+// and Screen & System Audio Recording permissions itself, and it starts the local server
+// when none is running. The call is the same one `mc-agent` runs (AgentMac).
 import AgentCore
 import AppKit
 import SwiftUI

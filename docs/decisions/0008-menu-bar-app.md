@@ -1,7 +1,7 @@
 # 0008. The Mac agent as a menu bar app
 
-- Status: accepted
-- Date: 2026-12-13
+- Status: accepted; since 2026-12-22 the app also has a window and a Dock icon
+- Date: 2026-12-13, updated 2026-12-22
 
 ## Context
 
@@ -44,6 +44,16 @@ drops a call that never started); during it, it ends the call properly; while th
 saves it is disabled. Quitting mid-call ends the call first and waits up to a minute for
 the save.
 
+**A window with the web UI (2026-12-22).** The menu alone was enough to record, but the
+transcript, the archive and the questions were in a browser tab that the call's app often
+covered, and a menu bar item is easy to lose. The app now opens a window: the call's
+controls in a bar on top, bound to the same `Recorder` as the menu, and the web UI in a
+`WKWebView` under it. So it has a Dock icon and menus (`LSUIElement` is false). The web UI
+stays the only one: the window draws no page of its own except "the server is starting" and
+"it did not start". It follows the page's theme through one script message, hands links to
+other sites to the browser, and does not come to the front when a call begins. Closing it
+ends nothing; quitting does.
+
 ## Alternatives
 
 - **The app runs `mc-agent` as a child process** and reads its output. The child's
@@ -51,6 +61,8 @@ the save.
   the terminal tool would stay untouched. But the app would parse text, or a second output
   format would have to be kept in step, and levels a few times a second would go through a
   pipe. One library is less code and the compiler checks the contract.
+- **The window's pages in SwiftUI.** A second UI to keep in step with the web one, for the
+  same screens.
 - **An Xcode project.** Needs Xcode and adds a project file that SwiftPM already replaces.
 - **A Developer ID signature and notarization.** Needs a paid account; the app is personal,
   built from the clone on the Mac that runs it.
@@ -66,5 +78,6 @@ the save.
   call needs a restart of the app; the menu offers it.
 - The app finds `uv` in the usual places (`~/.local/bin`, Homebrew, `~/.cargo/bin`) or via a
   login shell; an app does not inherit the terminal's PATH.
+- The server starts with the window, not with the first call, and runs until the app quits.
 - CI builds the bundle, checks its signature and launches it for a few seconds; a call
   itself needs a Mac with a microphone and a person to allow the permissions.

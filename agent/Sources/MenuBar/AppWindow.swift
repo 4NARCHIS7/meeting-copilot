@@ -205,7 +205,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
         // Only brought back: the page stays where it was, with its conversation.
-        if address == nil && !showingPlaceholder { return }
+        if address == nil && !showingPlaceholder {
+            reviveServer()
+            return
+        }
         navigateOrBoot(to: address ?? desiredAddress)
     }
 
@@ -314,6 +317,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         win.delegate = self
         win.center()
         win.setFrameAutosaveName("MeetingCopilotMainWindow")
+        win.initialFirstResponder = web  // typing goes to the page, not to the call's title
 
         self.window = win
         return win
@@ -334,6 +338,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
             } else {
                 webView.load(URLRequest(url: targetURL))
             }
+            reviveServer()
             return
         }
 
@@ -368,6 +373,14 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
                 )
             }
         }
+    }
+
+    /// Starts the server again if it is gone while the page is open. The page says by itself
+    /// that the connection is lost and goes on when it is back, so it is not replaced. Not
+    /// during a call: then the server is there, only possibly slow to answer.
+    private func reviveServer() {
+        guard !Recorder.shared.model.isBusy else { return }
+        Task { try? await Recorder.shared.ensureServerUp() }
     }
 
     private func loadAppURL(_ url: URL) {
@@ -516,6 +529,28 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         download.delegate = self
     }
 
+    /// The page did not load, for example because the server is gone: say so, with a button
+    /// that starts it, instead of leaving an empty window.
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        let failure = error as NSError
+        // Other domains: a load this window itself turned into a download or a browser tab.
+        guard failure.domain == NSURLErrorDomain, failure.code != NSURLErrorCancelled,
+            let url = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL, isLocalServerURL(url)
+        else { return }
+        desiredAddress = url.absoluteString
+        showPlaceholderHTML(
+            title: "Страница не открылась", detail: failure.localizedDescription, isError: true)
+    }
+
+    /// macOS ended the page's process (it does so when memory runs short): open it again.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let address = webView.url.flatMap { isLocalServerURL($0) ? $0.absoluteString : nil }
+        showingPlaceholder = true  // nothing is on the screen, so load the page in full
+        navigateOrBoot(to: address ?? desiredAddress)
+    }
+
     // MARK: WKUIDelegate (target="_blank", <input type="file">, confirm/alert)
 
     func webView(
@@ -622,6 +657,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain, failure.code == NSURLErrorCancelled { return }  // «Отменить»
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Не удалось сохранить файл"
