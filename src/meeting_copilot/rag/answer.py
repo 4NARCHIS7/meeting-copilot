@@ -92,6 +92,11 @@ PART_OF_MEETING = (
     "Встреча длинная: ответ собран по её частям, ближайшим к вопросу, а не по всему разговору."
 )
 
+# A list of an hour's tasks with a quote for each is three times an ordinary answer. The quotes
+# come last, so a cut answer loses the proof of what it has already said.
+MEETING_ANSWER_LENGTH = 3
+MAX_MEETING_OUTPUT_TOKENS = 4000  # as much as a summary
+
 # Refusals given before the model is called: they cost nothing.
 REFUSED_BEFORE_THE_MODEL = frozenset({"empty_question", "nothing_relevant", "budget_exhausted"})
 
@@ -236,7 +241,12 @@ def ask_meeting(
         return
 
     rules = ONE_MEETING_RULES + ("" if excerpt.complete else PART_OF_MEETING_RULE)
-    events = _call_model(conn, llm, question, sources, excerpt.hits, settings, "answer", rules)
+    max_output = min(
+        MEETING_ANSWER_LENGTH * settings.llm_max_output_tokens, MAX_MEETING_OUTPUT_TOKENS
+    )
+    events = _call_model(
+        conn, llm, question, sources, excerpt.hits, settings, "answer", rules, max_output
+    )
     with closing(events):  # closed with this generator: an abandoned answer is billed at once
         for event in events:
             if event.type == "answer":
@@ -275,23 +285,23 @@ def _call_model(
     settings: Settings,
     purpose: str,
     extra_rules: str = "",
+    max_output_tokens: int | None = None,
 ) -> Generator[AskEvent]:
     """The budget gate, then the model's answer, verified and logged."""
     system = (SYSTEM_NATIVE_CITATIONS if llm.native_citations else SYSTEM_MARKERS) + extra_rules
+    max_output = max_output_tokens or settings.llm_max_output_tokens
     price = ledger.price_for(llm.provider, llm.model, settings)
     # Reserved and, for an abandoned answer, billed by the upper bound: the budget is a cap.
     prompt_tokens = token_upper_bound(system + user_message_with_markers(question, sources))
     reservation = None
     if price is not None and price != ledger.FREE:
-        worst = ledger.cost_usd(
-            Usage(prompt_tokens, settings.llm_max_output_tokens), price, llm.model
-        )
+        worst = ledger.cost_usd(Usage(prompt_tokens, max_output), price, llm.model)
         reservation = ledger.reserve(conn, worst or 0.0, settings.llm_daily_budget_usd)
         if reservation is None:
             yield refusal("budget_exhausted")
             return
 
-    request = LLMRequest(system, question, sources, settings.llm_max_output_tokens)
+    request = LLMRequest(system, question, sources, max_output)
     run = _Run(started=time.perf_counter())
     logged = False
     try:

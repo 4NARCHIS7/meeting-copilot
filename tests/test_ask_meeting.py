@@ -105,6 +105,16 @@ def test_two_facts_of_one_minute_are_two_citations_each_at_its_own_reply(archive
     assert [c["t_start"] for c in answer["citations"]] == [36.0, 50.0]
 
 
+@pytest.mark.parametrize(("configured", "asked"), [(800, 2400), (100, 300), (4000, 4000)])
+def test_a_list_of_tasks_has_room_for_its_quotes(archive, configured, asked):
+    conn, ids = archive
+    llm = FakeLLM()
+    overrides = {"llm_max_output_tokens": configured}
+    run(conn, llm, "Перечисли все задачи", ids["retro"], **overrides)
+    list(ask(conn, FakeEmbedder(), llm, "Кто чинит тесты?", settings(**overrides)))
+    assert [r.max_output_tokens for r in llm.requests] == [asked, configured]
+
+
 def test_what_another_meeting_said_is_not_an_answer_here(archive):
     conn, ids = archive
     question = "На какую дату перенесли релиз мобильного приложения?"

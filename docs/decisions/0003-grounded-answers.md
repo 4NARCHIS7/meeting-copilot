@@ -91,7 +91,11 @@ asked on a meeting's page is answered from that meeting only:
 - There is no relevance gate: everything in the meeting is relevant by definition, and "о чём
   говорили?" resembles no reply. When the meeting has no answer, the model says so.
 - Extra rules tell the model that the call is over, who "Я" and "мы" are, and to read to the end
-  before listing decisions or tasks.
+  before listing decisions or tasks. They also say whose a task is: without that rule Haiku 5.5
+  turned the user's own "поднимите порог алерта" into "вам поручили". The quote was genuine, so
+  the citation check cannot catch such a mistake.
+- The answer may be three times longer than usual (2,400 tokens by default). The quotes come after
+  the text, and the tasks of an hour did not fit into 800: 13 of 17 citations were cut off.
 - In the demo such a question counts towards the visitor's daily limit. The stored example
   answers are about the archive and are not used here.
 
