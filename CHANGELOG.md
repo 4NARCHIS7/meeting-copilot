@@ -62,6 +62,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 ### Fixed
 - After an update the browser no longer shows the old web UI, or old modules next to new ones,
   for hours: it asks about every file of the page each time (#38).
+- Web UI in Safari and in the Mac app's window: lists look like the other fields, a file name
+  under a meeting's title moves to the next line whole, and «Вопрос» opens with the cursor in
+  its field (#39).
 - `deploy/Caddyfile` is formatted as `caddy fmt` writes it, so Caddy no longer warns at start (#33).
 - A summary cut off at the model's length limit no longer passes for a complete one: the limit
   is 4,000 tokens instead of 1,200, the page and the Markdown export say when items may be

@@ -212,14 +212,14 @@ export function MeetingView({ id, at, demo }) {
         <header class="page-head">
           <div>
             <h1>${m.title}</h1>
-            <p class="muted">${[
+            <p class="muted meta">${[
               dayLabel(m.started_at),
               formatTime(m.duration_s),
               m.source_name,
               m.stt_engine,
             ]
               .filter(Boolean)
-              .join(" · ")}</p>
+              .map((text, i) => html`${i ? " · " : ""}<span>${text}</span>`)}</p>
           </div>
           ${
             canSummarize && !data.summary
