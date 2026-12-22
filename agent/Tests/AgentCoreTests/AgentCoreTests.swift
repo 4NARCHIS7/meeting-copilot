@@ -134,4 +134,14 @@ import Testing
         #expect(abs(db + 6.02) < 0.1)
         #expect(LevelMeter.bar(0) == "[##########]" && LevelMeter.bar(-60) == "[..........]")
     }
+
+    @Test func appRoutesMatchServerOrigin() throws {
+        let server = try #require(URL(string: "ws://127.0.0.1:8765/api/live/agent"))
+        #expect(homePage(server: server) == "http://127.0.0.1:8765/")
+        #expect(askPage(server: server) == "http://127.0.0.1:8765/#/ask")
+        #expect(livePage(server: server) == "http://127.0.0.1:8765/#/live")
+        #expect(archivePage(server: server) == "http://127.0.0.1:8765/#/archive")
+        #expect(kbPage(server: server) == "http://127.0.0.1:8765/#/kb")
+        #expect(meetingPage(server: server, meetingID: 42) == "http://127.0.0.1:8765/#/archive/42")
+    }
 }

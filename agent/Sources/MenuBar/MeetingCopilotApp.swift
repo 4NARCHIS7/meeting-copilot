@@ -1,6 +1,8 @@
-// Meeting Copilot in the menu bar: a call starts and ends with one button, the app holds
-// the Microphone and Screen & System Audio Recording permissions itself, and it starts the
-// local server when none is running. The call is the same one `mc-agent` runs (AgentMac).
+// Meeting Copilot on the Mac: a window with the web UI (AppWindow.swift) and an item in the
+// menu bar. A call starts and ends with one button in either, the app holds the Microphone
+// and Screen & System Audio Recording permissions itself, and it starts the local server
+// when none is running. The call is the same one `mc-agent` runs (AgentMac).
+import AgentCore
 import AppKit
 import SwiftUI
 
@@ -16,15 +18,27 @@ struct MeetingCopilotApp: App {
             MenuBarLabel(recorder: recorder)
         }
         .menuBarExtraStyle(.window)
+        .commands { AppCommands() }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Only the menu bar, no Dock icon: also when run straight from .build, without the
-        // bundle's LSUIElement.
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
+        MainWindowController.shared.show(address: homePage(server: Settings.server))
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Closing the window keeps the menu bar icon, warm local server, and any active call alive.
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            MainWindowController.shared.show()
+        }
+        return true
     }
 
     /// Quitting mid-call ends the call properly first, then stops the server this app

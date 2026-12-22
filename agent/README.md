@@ -1,11 +1,12 @@
-# Live capture on the Mac: the menu bar app and mc-agent
+# Live capture on the Mac: the app and mc-agent
 
 Records a call on this Mac and streams it to the local Meeting Copilot server
 (`mc serve`). Speech recognition, the transcript and saving all happen on the server; the
 agent only captures, converts and sends. Two front ends run the same call:
 
-- **Meeting Copilot in the menu bar**: one button starts and ends a call, and the app
-  starts the server itself when none is running. It holds the macOS permissions itself.
+- **Meeting Copilot, the app**: a window with the web UI and one button that starts and
+  ends a call, and the same button in the menu bar. It starts the server itself when none is
+  running, and holds the macOS permissions itself.
 - **`mc-agent`**, a command-line tool: the same call from a terminal, plus `--check` and
   `--test-audio`.
 
@@ -27,7 +28,7 @@ saves only the text.
 - Swift 6: the Xcode Command Line Tools are enough (`xcode-select --install`), Xcode is not
   needed.
 
-## The menu bar app
+## The app
 
 ### Build and install
 
@@ -37,28 +38,35 @@ open "/Applications/Meeting Copilot.app"
 ```
 
 Without `--install` the app stays in `agent/.build/Meeting Copilot.app`. The script builds
-the `mc-menubar` product, wraps it in an app bundle (menu bar only, no Dock icon) and signs
-it ad hoc: no Apple Developer account is needed, but the app is for this Mac, not for
-handing out (not notarized).
+the `mc-menubar` product, wraps it in an app bundle and signs it ad hoc: no Apple Developer
+account is needed, but the app is for this Mac, not for handing out (not notarized).
 
 ### Use
 
-Click the waveform in the menu bar: a meeting title (optional), which channels to record,
-and **Начать звонок**.
+The window opens with the app: the call's controls in a bar on top (a meeting title,
+optional, which channels to record, and **Начать звонок**) and the web UI under it. The
+waveform in the menu bar has the same controls, for when another app is in front.
 
+- **The window** opens on «Вопрос» and moves to «Звонок» when a call begins, without coming
+  to the front. ⌘1 to ⌘4 open «Вопрос», «Звонок», «Архив» and «База знаний», ⌘R reloads the
+  page, ⇧⌘B opens «Звонок» in the browser. Links to other sites open there too. The bar
+  follows the theme picked in the web UI. Closing the window (⌘W) ends nothing: the menu bar
+  item, the server and a call go on, and the Dock icon or ⌘O brings the window back on the
+  page where it was.
 - **The server.** If no server answers on `127.0.0.1:8765`, the app runs `uv run mc serve`
-  in the clone it was built from, waits until it answers and goes on with the call. Its
-  output goes to `~/Library/Logs/Meeting Copilot/server.log`. That server stops when the app
-  quits; a server you started in a terminal is never touched. An environment you set up
-  (`uv sync …`) is used as it is (`uv run --no-sync`): after a `git pull` that changes the
-  dependencies, run your `uv sync` again. In a clone with no environment yet, the app sets
-  one up with GigaAM and OCR (`--extra gigaam --extra ocr`).
-- **During the call** the menu bar shows its time, the menu shows both channels' levels and
-  the same warnings as the terminal (a silent microphone, a switched input). **Закончить
-  звонок** ends it; **Остановить** on the web does too.
-- **At the end** the menu shows what the server saved and **Открыть встречу #N**. Quitting
-  the app mid-call ends the call properly first.
-- **Открыть вкладку «Звонок»** opens the web UI (and starts the server if needed).
+  in the clone it was built from, as soon as its window opens, and shows the page when it
+  answers. Its output goes to `~/Library/Logs/Meeting Copilot/server.log`. That server stops
+  when the app quits; a server you started in a terminal is never touched. An environment you
+  set up (`uv sync …`) is used as it is (`uv run --no-sync`): after a `git pull` that changes
+  the dependencies, run your `uv sync` again. In a clone with no environment yet, the app
+  sets one up with GigaAM and OCR (`--extra gigaam --extra ocr`).
+- **During the call** the menu bar shows its time, the window and the menu show both
+  channels' levels and the same warnings as the terminal (a silent microphone, a switched
+  input). **Закончить звонок** ends it; **Остановить** on the web does too.
+- **At the end** both show what the server saved and **Открыть встречу #N**. Quitting the
+  app mid-call ends the call properly first.
+- **If the server stops**, the page says that the connection is lost; ⌘1 to ⌘4 or bringing
+  the window back starts it again.
 
 ### Permissions
 
@@ -66,9 +74,9 @@ They belong to the app, «Meeting Copilot», not to a terminal:
 
 1. **Microphone**: a system dialog on the first call.
 2. **Screen & System Audio Recording**: on the first call macOS shows its request and the
-   menu says what is missing. Turn on Meeting Copilot in *System Settings → Privacy &
-   Security → Screen & System Audio Recording*, then press **Перезапустить приложение** in
-   the menu: macOS gives this permission to an app only when it starts.
+   window and the menu say what is missing. Turn on Meeting Copilot in *System Settings →
+   Privacy & Security → Screen & System Audio Recording*, then press **Перезапустить
+   приложение**: macOS gives this permission to an app only when it starts.
 
 The ad hoc signature changes with every build, and macOS ties the permissions to it: after a
 rebuild it may ask again. If the switch is on but the app still has no access, remove
@@ -108,9 +116,9 @@ agent/.build/release/mc-agent --check              # terminal 2: is the server t
 agent/.build/release/mc-agent --title "Планёрка"   # record a call
 ```
 
-Open http://127.0.0.1:8765, tab **Звонок**: the call appears there by itself, with the badge
-«звонок с Mac». Lines in grey italics are drafts that are still being spoken; they turn into
-final text when the phrase ends.
+Open http://127.0.0.1:8765, page **Звонок**: the call appears there by itself, as «Идёт звонок
+с Mac». Grey lines on a tinted background are drafts that are still being spoken; they turn
+into final text when the phrase ends.
 
 **Ctrl+C** ends the call: the server transcribes the last phrases, saves the meeting to the
 archive, indexes it for search and prints a link. A second Ctrl+C leaves at once (the server
@@ -204,7 +212,7 @@ ScreenCaptureKit stream ── .audio ──────▶ Converter ──▶ 
 | `Sources/AgentCore` | everything that needs no microphone, screen or network: the wire format, timeline, level meter, the channel watch, the menu's states and wording; covered by `swift test` |
 | `Sources/AgentMac` | the call on this Mac: ScreenCaptureKit, Core Audio, URLSession |
 | `Sources/mc-agent` | the command line |
-| `Sources/MenuBar` | the menu bar app (SwiftUI `MenuBarExtra`) and the server it starts |
+| `Sources/MenuBar` | the app: its window (`WKWebView` with the call's bar), the menu bar item (SwiftUI `MenuBarExtra`) and the server it starts |
 | `app/` | the app bundle's `Info.plist` and `make-app.sh` |
 
 Design and alternatives: [ADR 0008](../docs/decisions/0008-menu-bar-app.md).
