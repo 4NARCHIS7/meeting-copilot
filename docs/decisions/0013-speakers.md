@@ -81,8 +81,9 @@ twelve meetings with 30 s of them or more), taken as a call of its own, each gav
 The model takes about 0.02 s of a CPU per second of speech, in the cloud and on a Mac alike. The
 standup played into a live call on the Mac (GigaAM, `mc live-feed`), without speakers and with
 them: the same text, a phrase after 0.60 s and 0.61 s (median), 3.04 s and 3.28 s (95th
-percentile), and six voices again. The very first run is slow, so it is made when the model is
-loaded and not on a call's first phrase.
+percentile), and six voices again. In the first call after a start the voice model took 1.2 s
+longer than its usual pace and the sound was taken in 1.3 s late: most likely the model's first
+run, which is now made when the model is loaded. Not measured on the Mac again since.
 
 ## Consequences
 
