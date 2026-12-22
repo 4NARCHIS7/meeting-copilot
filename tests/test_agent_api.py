@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,9 @@ from meeting_copilot.db import open_db
 from meeting_copilot.glossary import Glossary
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.live import LiveHub
+from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.providers.fake import FakeLLM
+from meeting_copilot.rag.summary import MeetingSummary, stored_summary
 from meeting_copilot.stt.base import Segment, STTEngine, mlx_missing
 from meeting_copilot.transcripts import load_segments
 
@@ -230,6 +233,86 @@ def test_the_rolling_summary_is_kept_with_the_meeting(isolated_env):
         .fetchone()
     )
     assert stored is not None and "Обсудили релиз" in stored[0]
+
+
+class WaitingLLM(FakeLLM):
+    """Answers only when told to: a slow provider."""
+
+    def __init__(self, script):
+        super().__init__(script=script)
+        self.asked, self.answer = threading.Event(), threading.Event()
+
+    def stream(self, request):
+        self.asked.set()
+        assert self.answer.wait(10)
+        yield from super().stream(request)
+
+
+def test_the_call_is_saved_before_its_final_summary_is_written(isolated_env):
+    """The final summary may take minutes: a server that dies meanwhile must not take the
+    transcript with it."""
+    llm = WaitingLLM([SUMMARY])
+    settings, app = local(isolated_env, llm=llm)
+    with TestClient(app, client=LOOPBACK).websocket_connect(URL, headers=dict(AGENT)) as ws:
+        session = app.state.hub.get(start(ws, channels=["me"], summarize=True)["session"])
+        for frame in frames(Channel.ME, call_audio(0.3)):
+            ws.send_bytes(frame)
+        ws.send_text(json.dumps({"type": "stop"}))
+        assert llm.asked.wait(10)
+        conn = open_db(settings.db_path)
+        (meeting_id,) = conn.execute("SELECT id FROM meetings").fetchone()
+        assert [s.text for s in load_segments(conn, meeting_id)] == [TEXTS[0.3]]
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0  # searchable
+        assert stored_summary(conn, meeting_id) is None and session.state == "live"
+        llm.answer.set()
+        assert ws.receive_json()["meeting_id"] == meeting_id
+    assert stored_summary(conn, meeting_id).points == ["Обсудили релиз."]
+    assert conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 1
+
+
+def test_the_summary_so_far_is_saved_with_the_call(isolated_env):
+    """The provider fails at the end of the call: the summary the call had is kept."""
+
+    def down():
+        raise LLMError("provider is down")
+
+    settings, _ = local(isolated_env)
+    call = AgentCall(
+        LiveHub(),
+        StartMessage(type="start", channels=["me"], summarize=True),
+        engine=LevelSTT(),
+        vad=EnergyVAD(),
+        glossary=Glossary([]),
+        settings=settings,
+        llm_factory=down,
+    )
+    call.session.summary = MeetingSummary(points=["Начало звонка"])
+    call.feed(Channel.ME, call_audio(0.3))
+    saved = call.finish(settings.db_path, FakeEmbedder)
+    kept = stored_summary(open_db(settings.db_path), saved["meeting_id"])
+    assert kept is not None and kept.points == ["Начало звонка"]
+
+
+def test_an_evening_call_keeps_the_date_it_began_on(isolated_env, monkeypatch):
+    """19:30 west of Greenwich is already tomorrow in UTC, and a call may end after
+    midnight: its date, wherever only a date is shown, is the user's day when it began."""
+    from meeting_copilot.capture import server
+
+    settings, app = local(isolated_env)
+    began = datetime(2026, 12, 21, 19, 30, tzinfo=timezone(timedelta(hours=-6)))
+    monkeypatch.setattr(server, "local_now", lambda: began)
+    client = TestClient(app, client=LOOPBACK, base_url="http://127.0.0.1")
+    with client.websocket_connect(URL, headers=dict(AGENT)) as ws:
+        start(ws, channels=["me"], title="")
+        for frame in frames(Channel.ME, call_audio(0.3)):
+            ws.send_bytes(frame)
+        meeting_id = stop(ws)["meeting_id"]
+    meeting = client.get(f"/api/meetings/{meeting_id}").json()["meeting"]
+    assert meeting["title"] == "Звонок 21.12.2026 19:30"
+    assert meeting["started_at"] == "2026-12-21T19:30:00-06:00"
+    assert "\ndate: 2026-12-21\n" in client.get(f"/api/meetings/{meeting_id}/export").text
+    context = open_db(settings.db_path).execute("SELECT search_text FROM chunks").fetchone()[0]
+    assert "(2026-12-21)" in context
 
 
 def test_a_call_with_no_speech_saves_nothing(isolated_env):

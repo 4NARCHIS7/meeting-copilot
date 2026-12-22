@@ -1,3 +1,6 @@
+import time
+from datetime import UTC, datetime, timedelta
+
 from meeting_copilot.audio import Channel, load_tracks
 from meeting_copilot.db import open_db
 from meeting_copilot.glossary import Glossary
@@ -6,6 +9,7 @@ from meeting_copilot.transcripts import (
     StoredSegment,
     format_timestamp,
     load_segments,
+    local_now,
     meeting_cards,
     save_meeting,
     transcribe_tracks,
@@ -145,3 +149,27 @@ def test_cards_cover_only_the_meetings_in_scope():
         ids[0]: (None, "m" * 40 + "." * 40),
         ids[1]: (None, "m" * 80),  # no stored length: up to the last phrase
     }
+
+
+def test_a_meeting_without_a_date_gets_this_machines_date_not_utcs(tmp_path, monkeypatch):
+    """A file added at 19:30 west of Greenwich, when it is already tomorrow in UTC."""
+    monkeypatch.setenv("TZ", "Etc/GMT+6")  # POSIX sign: UTC-6
+    time.tzset()
+    try:
+        assert local_now().utcoffset() == timedelta(hours=-6)
+        conn = open_db(tmp_path / "db.sqlite3")
+        mid = save_meeting(
+            conn,
+            title="Планёрка",
+            source_name="call.wav",
+            duration_s=1.0,
+            stt_engine="fake",
+            language="ru",
+            segments=[],
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    (started,) = conn.execute("SELECT started_at FROM meetings WHERE id = ?", (mid,)).fetchone()
+    assert started.endswith("-06:00")
+    assert abs(datetime.fromisoformat(started) - datetime.now(UTC)) < timedelta(minutes=1)

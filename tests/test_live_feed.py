@@ -145,4 +145,4 @@ def test_live_feed_in_real_time_says_how_far_the_server_fell_behind(
     assert main(["live-feed", str(wav), "--no-summary"]) == 0
     out = capsys.readouterr().out
     assert "Audio intake behind real time: max 0.40 s, at the stop 0.10 s" in out
-    assert "After the stop: last phrases 1.2 s, summary 0.0 s, saving 0.3 s" in out
+    assert "After the stop: last phrases 1.2 s, saving 0.3 s, summary 0.0 s" in out

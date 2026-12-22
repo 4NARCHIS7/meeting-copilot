@@ -48,6 +48,11 @@ def transcribe_tracks(
     return out
 
 
+def local_now() -> datetime:
+    """This machine's clock, with its UTC offset."""
+    return datetime.now().astimezone()
+
+
 def save_meeting(
     conn: sqlite3.Connection,
     *,
@@ -61,6 +66,9 @@ def save_meeting(
     workspace: str = SHARED,
     source: str = "file",  # or "live": recorded by the Mac agent
 ) -> int:
+    """``started_at``: ISO 8601, a date or a local time with its UTC offset (``local_now``);
+    without one, now. The date in it is the meeting's date wherever only a date is shown
+    (search, citations, export, issue drafts), so it must be the user's, not UTC's."""
     with conn:  # one transaction: either the whole meeting is stored or nothing
         cur = conn.execute(
             "INSERT INTO meetings (workspace, title, source, source_name, started_at,"
@@ -70,7 +78,7 @@ def save_meeting(
                 title,
                 source,
                 source_name,
-                started_at or datetime.now(UTC).isoformat(timespec="seconds"),
+                started_at or local_now().isoformat(timespec="seconds"),
                 duration_s,
                 stt_engine,
                 language,
