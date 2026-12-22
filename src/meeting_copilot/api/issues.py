@@ -109,14 +109,16 @@ def routes(ctx: AppContext) -> APIRouter:
             row = owned_row(conn, "meetings", meeting_id, scope, "Встреча")
             require_change(scope, row["workspace"])
             try:
-                drafts = generate_drafts(conn, meeting_id, settings)
+                drafts, skipped = generate_drafts(conn, meeting_id, settings)
             except NotFoundError:
                 raise HTTPException(404, "Встреча не найдена") from None
             except ValueError:
                 raise HTTPException(
                     422, "У встречи ещё нет саммари для подготовки черновиков"
                 ) from None
-        return {"issues": drafts}
+        # Tasks whose quotes are not in the transcript (any more) get no draft, and the user is
+        # told how many: a new summary quotes it as it is now.
+        return {"issues": drafts, "skipped": skipped}
 
     @router.patch("/api/issues/{issue_id}")
     def patch_issue(issue_id: int, body: IssueUpdateBody, request: Request) -> dict[str, Any]:

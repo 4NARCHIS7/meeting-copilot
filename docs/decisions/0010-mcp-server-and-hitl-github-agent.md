@@ -66,8 +66,27 @@ panel renders only on local editable meetings.
 `action_item_issues` keyed by a 32-char SHA-256 `task_key` over `(meeting_id, round(t_start, 3),
 normalize(quote), normalize(text), occurrence)`. `generate_drafts()` re-verifies each quote
 against meeting segments with `rag.summary._locate()`, scrubs secrets via `redact_secrets()`, and
-inserts with `ON CONFLICT (task_key) DO NOTHING` so edited drafts or already-created issues are
-never overwritten.
+never overwrites edited drafts or already-created issues.
+
+**One draft per task, whatever the summary calls it** (changed 2026-12-22, migration `0012`). A
+regenerated summary words the same task differently, so the key changes: before, the task got a
+second draft and could become a second GitHub issue. A row now also stores the task's time, quote
+and owner, and a task without its own key among the drafts takes the closest one (title
+similarity decides) of the same person that has:
+- a quote of the same utterance sharing half of its words, or
+- a quote containing the other one, said within a minute, or
+- nearly the same title (0.8 by `difflib`), wherever it was quoted from.
+
+A matched draft nobody edited (`edited = 0`) follows the new wording, and one whose task the new
+summary no longer has is deleted. Edited drafts and issues that were sent keep their text and take
+the new key, so `GET /api/action-items` and MCP still know their status. `failed` and `creating`
+rows keep the old key: it is in the marker of a request that may have reached GitHub.
+
+**A glossary applied after the summary** rewrites `segments.text`, and a quote made before is no
+longer in it. It is also looked for in `text_raw`, and then in the utterance the summary took it
+from, where half of its words are enough: the quote was checked word for word when the summary
+was made. Tasks whose quotes are not found get no draft, and the response, the page and
+`mc issues draft` say how many (`skipped`).
 
 **Explicit confirmation, atomic claim, and rollback.**
 - `update_draft()` edits only rows in `draft` or `failed` state.

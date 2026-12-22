@@ -52,6 +52,20 @@ export function formatLabelsInput(labels) {
     .join(", ");
 }
 
+// Why «Подготовить черновики» made fewer drafts than the summary has tasks.
+export function skippedNote(count) {
+  return (
+    `Пропущено задач: ${count}. Их цитат нет в расшифровке.` +
+    " Пересоздайте саммари и подготовьте черновики ещё раз."
+  );
+}
+
+export function noDraftsNote(hasSummary, prepared) {
+  if (!hasSummary) return "Сначала создайте саммари встречи, чтобы извлечь задачи.";
+  if (prepared) return "В саммари этой встречи нет задач.";
+  return "Черновиков пока нет. Нажмите «Подготовить черновики».";
+}
+
 function statusBadgeClass(status) {
   if (status === "failed") return "badge warn";
   if (status === "created") return "badge mine";
@@ -310,10 +324,11 @@ function IssueCard({ issue, defaultRepo, githubConfigured, onUpdated, onFailed }
     </article>`;
 }
 
-export function IssuesPanel({ meetingId, hasSummary }) {
+export function IssuesPanel({ meetingId, summary }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState("");
+  const [prepared, setPrepared] = useState(null); // the last «Подготовить черновики»: {skipped}
   const reconnects = useReconnects();
 
   useEffect(() => {
@@ -332,6 +347,7 @@ export function IssuesPanel({ meetingId, hasSummary }) {
       active = false;
     };
   }, [meetingId, reconnects]);
+  useEffect(() => setPrepared(null), [meetingId, summary]); // it was about the old summary
 
   async function prepareDrafts() {
     setBusy("draft");
@@ -343,6 +359,7 @@ export function IssuesPanel({ meetingId, hasSummary }) {
         github_configured: prev ? prev.github_configured : false,
         default_repo: prev ? prev.default_repo : null,
       }));
+      setPrepared({ skipped: res.skipped });
     } catch (exc) {
       setError(exc);
     } finally {
@@ -376,7 +393,7 @@ export function IssuesPanel({ meetingId, hasSummary }) {
     <section class="issues">
       <p class="muted">Черновики собираются из задач саммари. В GitHub ничего не уходит,
         пока вы не подтвердите каждую.</p>
-      <button type="button" disabled=${!hasSummary || !!busy} onClick=${prepareDrafts}>
+      <button type="button" disabled=${!summary || !!busy} onClick=${prepareDrafts}>
         ${busy === "draft" ? "Готовлю…" : "Подготовить черновики"}
       </button>
       ${
@@ -389,17 +406,11 @@ export function IssuesPanel({ meetingId, hasSummary }) {
           : null
       }
       <${ErrorBox} error=${error} />
+      ${prepared?.skipped ? html`<p class="notice">${skippedNote(prepared.skipped)}</p>` : null}
       ${!state && !error ? html`<${Spinner} />` : null}
       ${
-        state && !state.issues.length
-          ? html`
-        <${Empty}>
-          ${
-            hasSummary
-              ? "Черновиков пока нет. Нажмите «Подготовить черновики»."
-              : "Сначала создайте саммари встречи, чтобы извлечь задачи."
-          }
-        </${Empty}>`
+        state && !state.issues.length && !prepared?.skipped
+          ? html`<${Empty}>${noDraftsNote(!!summary, !!prepared)}</${Empty}>`
           : null
       }
       ${
