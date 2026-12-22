@@ -83,6 +83,22 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   связи с сервером», and an issue card shows its new status without a reload (#36).
 - `mc mcp` answers from SQLite when `mc serve` stops mid-request, and one bad request gets an
   error instead of ending the process (#36).
+- A call from the Mac agent is dated by when it began, on the Mac's clock: an evening call west
+  of Greenwich used to get tomorrow's date in the export, the citations and the issue drafts.
+  Files and transcripts without a date get the local one too (#42).
+- A call is saved and searchable before its final summary is written, not after: the summary may
+  wait minutes for the model, and a crash meanwhile lost the whole call (#42).
+- A summary made in one go reads up to 240,000 characters of a meeting instead of its last
+  60,000 (about an hour); local models and the demo keep the old limit. When the start still does
+  not fit, the page and the export say from what moment the summary was made, and it never
+  replaces one of the whole meeting (#42).
+- GitHub issue drafts: a new summary no longer adds a second draft for a task it words
+  differently, drafts nobody edited follow it, and quotes are still found after
+  «Переиндексировать» rewrote terms; tasks left without a draft are counted (migration `0012`,
+  ADR 0010) (#42).
+- `mc glossary` reaches a running `mc serve`, also in the middle of a call (ADR 0011) (#42).
+- A question asked after `MC_EMBEDDING_MODEL` was changed says to run `mc reindex --all` instead
+  of «Внутренняя ошибка сервера» (#42).
 
 ## 0.4.0 - 2026-12-17
 
