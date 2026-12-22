@@ -82,7 +82,8 @@ uv run mc serve          # then open http://127.0.0.1:8765
   replay of a stored meeting ([docs/live-protocol.md](docs/live-protocol.md)).
 - **Архив** — every meeting with its headline and tape, by date, and a filter. A meeting opens
   with its transcript, summary, decisions and action items; each item links to its timestamp, and
-  a click on the tape moves there. Summaries are generated on demand, meetings export to
+  a click on the tape moves there. The field next to the transcript asks about that meeting only:
+  the answer names its sources by time, and a click goes to the reply. Summaries are generated on demand, meetings export to
   Obsidian-ready Markdown («Скачать .md» / «Копировать Markdown» via
   `GET /api/meetings/{id}/export?format=md`), and local editable meetings include the HITL
   «Задачи в GitHub» review panel.
@@ -496,6 +497,7 @@ Data flow of an answer:
 
 ```
 question ─▶ hybrid search (top 6) ─▶ gate: nothing relevant? budget? ──▶ refusal, no tokens
+   (on a meeting's page: all of its replies instead of a search; a very long one is searched)
    └─▶ model (Claude documents with citations | "[N]" markers + quotes) ─▶ live deltas
    └─▶ verify every quote against its source, drop the rest, strip links
    └─▶ answer with citations (or refusal) + tokens, cost, latency ─▶ llm_usage ledger

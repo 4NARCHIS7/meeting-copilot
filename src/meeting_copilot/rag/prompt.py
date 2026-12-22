@@ -51,6 +51,14 @@ SYSTEM_MARKERS = (
 Фрагмент копируй из источника слово в слово, не длиннее 200 символов. Если ответа нет, напиши только {NO_ANSWER} без цитат."""
 )
 
+# Added to the rules when the question is asked on a meeting's own page: its replies are the
+# only sources (rag/meeting.py). The title stays out of here: it is the user's text, and the
+# sources carry it.
+ONE_MEETING_RULES = f"""
+
+Этот вопрос задан об одной прошедшей встрече. Все источники - её расшифровка по порядку, по нескольку реплик в каждом. «Я» в ней - пользователь, который задаёт тебе вопрос, «Собеседник» - другая сторона; слова «Я» передавай через «вы». «Мы», «они», «тут» и «на встрече» в вопросе относятся к этой встрече. Других встреч и документов у тебя нет: если вопрос только о них, ответь {NO_ANSWER}. Если просят перечислить решения, задачи или темы, просмотри все источники до конца; такой ответ может быть длиннее четырёх предложений."""
+PART_OF_MEETING_RULE = """ Встреча длинная, и источники - не вся она, а части, ближайшие к вопросу: не утверждай, что чего-то на встрече не было."""
+
 # Phrases that address an AI rather than people. A match does not drop the source (it may
 # still hold the answer, e.g. the SMS price next to a planted instruction); it is flagged.
 _INSTRUCTION_PATTERNS = [

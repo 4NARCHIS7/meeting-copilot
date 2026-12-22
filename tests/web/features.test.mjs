@@ -7,8 +7,10 @@ import {
   DEFAULT_QUICK_ACTIONS,
   formatAnswerForCopy,
   loadQuickActions,
+  markerLabel,
   QUICK_ACTIONS_KEY,
   saveQuickActions,
+  withoutMarkers,
 } from "../../src/meeting_copilot/web/ask.mjs";
 import {
   formatIssueStatus,
@@ -192,6 +194,34 @@ describe("ask.mjs copy formatting and Quick Actions storage", () => {
       formatAnswerForCopy({ question: "Q", stopped: true, draft: "" }),
       "Вопрос: Q\n\nОтвет отменён.",
     );
+  });
+
+  it("an answer about one meeting names its sources by time, any other by number", () => {
+    const answer = {
+      text: "Цель 9 минут [12].",
+      citations: [
+        { number: 12, t_start: 50.4, citation: "Ретро (2026-11-24), 00:50–01:04", quote: "Цель" },
+      ],
+    };
+    const here = { question: "Что решили?", meetingId: 6, answer };
+    assert.equal(markerLabel(here, 12), "00:50");
+    assert.equal(markerLabel(here, 3), "3"); // no such citation: nothing to name it by
+    assert.equal(markerLabel({ answer }, 12), "12");
+    assert.equal(
+      formatAnswerForCopy(here),
+      [
+        "Вопрос: Что решили?",
+        "Цель 9 минут [00:50].",
+        "Источники:\n[00:50] Ретро (2026-11-24), 00:50–01:04 — «Цель»",
+      ].join("\n\n"),
+    );
+  });
+
+  it("withoutMarkers drops whole and half-arrived markers from a draft, nothing else", () => {
+    assert.equal(withoutMarkers("Цель 9 минут [12]. Дальше [3, 4]"), "Цель 9 минут. Дальше");
+    assert.equal(withoutMarkers("Цель 9 минут [1"), "Цель 9 минут");
+    assert.equal(withoutMarkers("Цель 9 минут ["), "Цель 9 минут");
+    assert.equal(withoutMarkers("Поле [имя] и 9 минут"), "Поле [имя] и 9 минут");
   });
 
   it("loadQuickActions and saveQuickActions normalize, clone defaults, and tolerate errors", () => {

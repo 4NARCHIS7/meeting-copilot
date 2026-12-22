@@ -235,7 +235,6 @@ main { overflow-y: auto; height: 100dvh; display: flex; flex-direction: column; 
 .split-main { display: flex; flex-direction: column; gap: 18px; min-height: 0; padding: 24px 28px 0; }
 .split-side { display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 20px; border-left: 1px solid var(--line); }
 .split-side > .switch { align-self: flex-start; }
-.side-body { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -20px; padding: 2px 20px 12px; }
 .clock { font-size: 2.1rem; line-height: 1; font-weight: 300; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .transcript { position: relative; flex: 1; min-height: 0; margin: 0 -12px; }
 .segments { height: 100%; overflow-y: auto; padding-bottom: 28px; }
@@ -387,7 +386,7 @@ main > .ask-empty .chips { justify-content: center; }
   .split-side { border-left: 0; border-top: 1px solid var(--line); padding: 20px 24px 28px; margin-top: 20px; }
   .transcript { flex: none; }
   .segments { height: auto; max-height: 56dvh; }
-  .side-body, .split-side .thread { overflow: visible; margin: 0; padding: 0; }
+  .split-side .thread { overflow: visible; margin: 0; padding: 0; }
 }
 @media (max-width: 860px) {
   .shell, .shell.side-hidden { grid-template-columns: minmax(0, 1fr); }
