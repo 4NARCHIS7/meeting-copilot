@@ -469,7 +469,7 @@ agent (menu bar or mc-agent): ScreenCaptureKit ─▶ call audio (them) + microp
    ─▶ 16 kHz mono, 100 ms frames ─WebSocket (loopback, no Origin)─▶ server
 server, per channel: Silero VAD ─▶ phrases (pause, or a breath before 15 s)
    ─▶ GigaAM: drafts every 2 s, final at the phrase's end ─▶ echo check ─▶ Live (SSE)
-end of call ─▶ meeting saved as text ─▶ summary ─▶ search index (the audio is dropped)
+end of call ─▶ meeting saved as text ─▶ search index ─▶ final summary (the audio is dropped)
 ```
 
 Data flow of search:

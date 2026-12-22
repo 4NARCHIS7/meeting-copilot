@@ -7,7 +7,7 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from meeting_copilot.audio import Channel, Track
 from meeting_copilot.db import inserted_id

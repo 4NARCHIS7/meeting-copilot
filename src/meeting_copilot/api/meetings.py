@@ -99,6 +99,9 @@ def _format_meeting_markdown(
         points = [f"- {redact_secrets(p)}" for p in summary.points] or ["- нет"]
         if summary.truncated:
             points += ["", "> Саммари неполное: части решений и задач может не быть."]
+        if summary.read_from is not None:
+            start = format_timestamp(summary.read_from)
+            points += ["", f"> Саммари составлено с [{start}]: начало встречи в него не вошло."]
         sections.append("## Саммари\n\n" + "\n".join(points))
 
         decisions = [

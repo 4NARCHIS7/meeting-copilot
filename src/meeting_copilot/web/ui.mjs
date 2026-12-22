@@ -261,6 +261,13 @@ export function SummaryView({ summary, onJump }) {
               Части решений и задач может не быть.</p>`
           : null
       }
+      ${
+        summary.read_from != null
+          ? html`<p class="notice">Встреча слишком длинная для одного запроса к модели:
+              саммари составлено с <${TimeLink} seconds=${summary.read_from} onJump=${onJump} />,
+              начало в него не вошло.</p>`
+          : null
+      }
       <h3>Главное</h3>
       ${
         summary.points.length

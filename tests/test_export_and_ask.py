@@ -14,7 +14,7 @@ from meeting_copilot.config import load_settings
 from meeting_copilot.db import open_db
 from meeting_copilot.kb.embeddings import FakeEmbedder
 from meeting_copilot.rag.providers.fake import FakeLLM
-from meeting_copilot.rag.summary import summarize_meeting
+from meeting_copilot.rag.summary import MeetingSummary, store_summary, summarize_meeting
 from meeting_copilot.transcripts import StoredSegment, save_meeting
 
 BASE = "http://127.0.0.1:8765"
@@ -137,6 +137,12 @@ def test_an_incomplete_summary_says_so_in_the_markdown(isolated_env: Path):
     client = TestClient(create_app(settings, embedder=FakeEmbedder(), llm=FakeLLM()), base_url=BASE)
     text = client.get(f"/api/meetings/{mid}/export?format=md").text
     assert "- Поздоровались\n\n> Саммари неполное" in text
+    assert "начало встречи" not in text
+
+    late = MeetingSummary(points=["Конец"], read_from=3723.0)
+    store_summary(open_db(settings.db_path), mid, late, workspace="shared")
+    text = client.get(f"/api/meetings/{mid}/export?format=md").text
+    assert "- Конец\n\n> Саммари составлено с [1:02:03]: начало встречи в него не вошло." in text
 
 
 def test_meeting_markdown_export_demo_sandbox_isolation(isolated_env: Path):

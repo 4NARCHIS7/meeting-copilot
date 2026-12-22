@@ -4,21 +4,27 @@ import sqlite3
 import pytest
 
 from meeting_copilot.audio import Channel
-from meeting_copilot.config import load_settings
+from meeting_copilot.config import Mode, load_settings
 from meeting_copilot.db import available_migrations, connect, migrate, open_db
 from meeting_copilot.rag.llm import Finished, LLMError, Usage
 from meeting_copilot.rag.providers.fake import FakeLLM
 from meeting_copilot.rag.summary import (
+    MAX_TRANSCRIPT_CHARS,
+    SHORT_TRANSCRIPT_CHARS,
     MeetingSummary,
     SummaryBudgetError,
     SummaryTruncatedError,
+    TranscriptTooLongError,
     parse_summary,
+    store_summary,
     stored_summary,
     summarize_meeting,
     summarize_segments,
+    transcript_text,
 )
-from meeting_copilot.transcripts import StoredSegment, save_meeting
+from meeting_copilot.transcripts import StoredSegment, format_timestamp, save_meeting
 from meeting_copilot.ui_text import user_message
+from meeting_copilot.workspace import SHARED
 
 SEGMENTS = [
     StoredSegment(Channel.ME, 4, 12, "Всем привет, три темы.", "Всем привет, три темы."),
@@ -142,6 +148,98 @@ def test_a_summary_stored_before_the_flag_still_reads():
     old = json.loads(parse_summary(GOOD, SEGMENTS).to_json())
     del old["truncated"]
     assert MeetingSummary.from_json(json.dumps(old)).truncated is False
+
+
+def _long_meeting(conn, chars: int) -> tuple[int, list[StoredSegment]]:
+    """The first and the last utterance say something, the rest is talk."""
+    talk = "слово " * 15
+    n = chars // 110  # a line is a little longer than its text
+    texts = ["Решили в начале: берём Postgres.", *[talk] * n, "Решили в конце: релиз в среду."]
+    segments = [
+        StoredSegment(Channel.THEM, i * 6 + 0.5, i * 6 + 5, t, t) for i, t in enumerate(texts)
+    ]
+    mid = save_meeting(
+        conn,
+        title="Длинная",
+        source_name=None,
+        duration_s=len(segments) * 6,
+        stt_engine="fake",
+        language="ru",
+        segments=segments,
+    )
+    return mid, segments
+
+
+class HostedLLM(FakeLLM):
+    local = False
+
+
+def test_a_meeting_of_several_hours_is_read_from_its_start():
+    conn = open_db(":memory:")
+    mid, segments = _long_meeting(conn, 180_000)
+    llm = HostedLLM(script=["САММАРИ:\n- Всё.\nРЕШЕНИЯ:\n- нет\nЗАДАЧИ:\n- нет"])
+    summary = summarize_meeting(conn, llm, mid, load_settings(llm_provider="fake"))
+    sent = llm.requests[0].sources[0].text
+    assert segments[-1].t_end > 2 * 3600  # over two hours
+    assert "берём Postgres" in sent and "релиз в среду" in sent
+    assert summary.read_from is None
+
+
+@pytest.mark.parametrize("kind", ["local model", "demo", "over the long limit"])
+def test_what_did_not_fit_is_said_to_the_model_and_kept_in_the_summary(kind):
+    conn = open_db(":memory:")
+    mid, segments = _long_meeting(conn, 300_000 if kind == "over the long limit" else 100_000)
+    llm = (FakeLLM if kind == "local model" else HostedLLM)(script=["САММАРИ:\n- Конец."])
+    settings = load_settings(llm_provider="fake")
+    if kind == "demo":
+        settings = settings.model_copy(update={"mode": Mode.DEMO})
+    summary = summarize_meeting(conn, llm, mid, settings)
+    request = llm.requests[0]
+    sent = request.sources[0].text
+    limit = MAX_TRANSCRIPT_CHARS if kind == "over the long limit" else SHORT_TRANSCRIPT_CHARS
+    assert limit - 200 < len(sent) <= limit
+    assert "берём Postgres" not in sent and "релиз в среду" in sent
+    assert summary.read_from in {s.t_start for s in segments} and summary.read_from > 0
+    first = f"[{format_timestamp(summary.read_from)}]"
+    assert sent.startswith(first) and f"Расшифровка дана с {first}" in request.question
+    assert stored_summary(conn, mid) == summary  # better than none, and marked
+
+
+def test_a_summary_without_the_start_never_replaces_one_of_the_whole_meeting():
+    conn = open_db(":memory:")
+    mid, _ = _long_meeting(conn, 100_000)
+    whole = MeetingSummary(points=["Весь звонок, обновление за обновлением"])
+    store_summary(conn, mid, whole, workspace=SHARED)
+    llm = FakeLLM(script=["САММАРИ:\n- Только конец."] * 2)
+    settings = load_settings(llm_provider="fake")
+    with pytest.raises(TranscriptTooLongError) as failed:
+        summarize_meeting(conn, llm, mid, settings)
+    assert stored_summary(conn, mid) == whole and not llm.requests  # nothing was paid for
+    assert "оставлено" in user_message(failed.value)
+    # A partial one is replaced: there is nothing better to lose.
+    store_summary(conn, mid, MeetingSummary(points=["x"], read_from=5.0), workspace=SHARED)
+    assert summarize_meeting(conn, llm, mid, settings).points == ["Только конец."]
+
+
+def test_a_live_refresh_remembers_that_the_start_was_never_read():
+    conn = open_db(":memory:")
+    llm = FakeLLM(script=["САММАРИ:\n- Дальше."])
+    summary = summarize_segments(
+        conn,
+        llm,
+        SEGMENTS,
+        load_settings(llm_provider="fake"),
+        title="x",
+        previous=MeetingSummary(points=["Раньше"], read_from=70.0),
+        delta_segments=SEGMENTS[2:],
+    )
+    assert summary.read_from == 70.0
+
+
+def test_one_endless_utterance_is_cut_to_its_end():
+    seg = StoredSegment(Channel.THEM, 7.0, 9.0, "а" * 500 + " конец", "")
+    text, read_from = transcript_text([seg], limit=100)
+    assert len(text) == 100 and text.endswith("конец") and read_from == 7.0
 
 
 def test_rolling_update_passes_the_previous_summary():
