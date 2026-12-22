@@ -3,33 +3,33 @@
 Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
-## Unreleased (0.5.0)
+## 0.5.0 - 2026-12-22
 
 ### Added
 - Thin-proxy local read-only MCP server (`mc mcp`) over stdio JSON-RPC 2.0 for Claude Code,
   Claude Desktop, and Cursor (`meetings_list`, `meeting_get`, `meetings_search`, `kb_search`,
   `action_items_list`, `live_context_get`), proxying to `mc serve` (`X-MC-Client: mcp`) when
   running and falling back to read-only SQLite + FTS5 (`< 60 MB` RSS, `< 100 ms` latency),
-  plus `GET /api/live/{session_id}/context` (ADR 0010).
+  plus `GET /api/live/{session_id}/context` (ADR 0010) (#34).
 - Retrieval debugger (`POST /api/search` over `search_detailed()` with `kind` filter and
-  `identifier_match`) and «Проверка поиска» page in the Web UI.
+  `identifier_match`) and «Проверка поиска» page in the Web UI (#34).
 - Deterministic linear-time secret redaction (`kb/redact.py`: PEM keys, `Bearer`, `sk-*`,
   `ghp_*`/`github_pat_*`, `AKIA*` -> `[REDACTED]`) applied pre-chunking, pre-embedding,
-  on reindex, on live context windows, and on all MCP outputs (ADR 0011).
+  on reindex, on live context windows, and on all MCP outputs (ADR 0011) (#34).
 - SQLite migration `0011` (`glossary_terms`, `action_item_issues`): editable IT glossary
   (`/api/glossary`, `mc glossary`, Web UI editor with live hot-reload into active calls)
-  (ADR 0011).
+  (ADR 0011) (#34).
 - Obsidian Markdown export (`GET /api/meetings/{id}/export?format=md`, «Скачать .md» /
-  «Копировать Markdown» in `web/archive.mjs`).
+  «Копировать Markdown» in `web/archive.mjs`) (#34).
 - In-session Q&A history, «Копировать» button, and configurable 1-click Quick Actions in
-  `web/ask.mjs`, including manually triggered «Сверить с прошлыми решениями».
+  `web/ask.mjs`, including manually triggered «Сверить с прошлыми решениями» (#34).
 - Post-call HITL GitHub Issues agent (`agents/github_issues.py`, `/api/issues*`, `mc issues`,
   `web/issues.mjs`): quote-verified non-clobbering drafts, preview/edit, explicit confirmation
   gate, SQLite idempotency (`task_key`), and two-step rollback; completely disabled in
-  `MC_MODE=demo` (ADR 0010).
+  `MC_MODE=demo` (ADR 0010) (#34).
 - «Спросить об этой встрече» on a meeting's page (`meeting_id` in `POST /api/ask`): the answer
   comes from that meeting only, names its sources by time, and a click goes to the reply
-  (ADR 0003).
+  (ADR 0003) (#40).
 - Biome lints and formats the web UI, `node --test` unit-tests its pure functions (the SSE
   parser, time formatting, segment merging, source links, routes, Quick Actions, issue
   helpers); CI runs both (#33).
@@ -49,8 +49,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   `cards` nothing changes (#37).
 - `Glossary.apply()` no longer uses `snowballstemmer`; it matches explicit word-boundary
   variants and applies safe case-suffix rules only for single-word terms `>= 6` characters,
-  preventing false positives on short Russian words such as «под» vs `Pod` (ADR 0011).
-- `cli/__init__.py` lazy-imports heavy modules and fast-paths `mc mcp` to keep RSS under 60 MB.
+  preventing false positives on short Russian words such as «под» vs `Pod` (ADR 0011) (#34).
+- `cli/__init__.py` lazy-imports heavy modules and fast-paths `mc mcp` to keep RSS under 60 MB
+  (#34).
 - Search after a write reads only what changed: new chunks are appended to the in-memory
   index, deleted ones dropped, and a full reload happens only when vectors are rewritten
   (migration 0010). 8,000 chunks: 37 ms for a full load, 4 ms after a new document (#33).
@@ -68,8 +69,8 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
 ### Fixed
 - Cancelling an answer no longer asks the same question again: «Отменить» turned into the submit
-  button before its click was over, and the second answer was paid for.
-- In the panel next to a transcript, a streaming answer stays in view as it grows.
+  button before its click was over, and the second answer was paid for (#40).
+- In the panel next to a transcript, a streaming answer stays in view as it grows (#40).
 - After an update the browser no longer shows the old web UI, or old modules next to new ones,
   for hours: it asks about every file of the page each time (#38).
 - Web UI in Safari and in the Mac app's window: lists look like the other fields, a file name
