@@ -321,6 +321,12 @@ export function AskPanel({
     };
   }, []);
 
+  // The page that is a question starts in its field. Not on a phone: the keyboard would cover
+  // the page before anyone asked for it.
+  useEffect(() => {
+    if (title && matchMedia("(pointer: fine)").matches) box.current.focus({ preventScroll: true });
+  }, []);
+
   const scroller = () => root.current?.closest("[data-scroll]") || root.current;
 
   useEffect(() => {
