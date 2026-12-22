@@ -87,7 +87,10 @@ class CamPlusPlus:
 
     @classmethod
     def load(cls, models_dir: Path, *, download: Downloader | None = None) -> CamPlusPlus:
-        return cls(CAMPPLUS.ensure(models_dir, download=download).read_bytes())
+        model = cls(CAMPPLUS.ensure(models_dir, download=download).read_bytes())
+        # The first run is slow (over a second on a Mac): not on a call's first phrase.
+        model.embed(np.zeros(SAMPLE_RATE, dtype=np.float32))
+        return model
 
     def embed(self, samples: np.ndarray) -> np.ndarray:
         features = fbank(samples)

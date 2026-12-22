@@ -221,6 +221,16 @@ def test_the_model_gets_the_sound_without_its_loudness(monkeypatch):
     np.testing.assert_allclose(model._session.seen, loud, atol=1e-3)
 
 
+def test_the_slow_first_run_is_over_before_a_call(tmp_path, monkeypatch):
+    runs: list[int] = []
+    (weights := tmp_path / "model.onnx").write_bytes(b"weights")
+    monkeypatch.setattr(PinnedModel, "ensure", lambda *args, **kw: weights)
+    monkeypatch.setattr(CamPlusPlus, "__init__", lambda self, model: None)
+    monkeypatch.setattr(CamPlusPlus, "embed", lambda self, samples: runs.append(len(samples)))
+    assert load_speakers(tmp_path) is not None
+    assert runs == [SR]
+
+
 # ------------------------------------------------------------------- a live call
 
 

@@ -78,7 +78,11 @@ standup's reference was marked up from the text, not by ear.
 One person is not split in two: of the phrases that one participant said (39 participants of the
 twelve meetings with 30 s of them or more), taken as a call of its own, each gave one voice.
 
-The model takes about 0.02 s of a cloud CPU per second of speech.
+The model takes about 0.02 s of a CPU per second of speech, in the cloud and on a Mac alike. The
+standup played into a live call on the Mac (GigaAM, `mc live-feed`), without speakers and with
+them: the same text, a phrase after 0.60 s and 0.61 s (median), 3.04 s and 3.28 s (95th
+percentile), and six voices again. The very first run is slow, so it is made when the model is
+loaded and not on a call's first phrase.
 
 ## Consequences
 
