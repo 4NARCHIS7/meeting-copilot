@@ -71,8 +71,8 @@ The standup gained nothing. People there speak in turn, only two phrases were cu
 the two short parts cut out are left without a speaker: 4 s and 1 s of a new voice are too little for a
 number. What is wrong there are two people joined with others.
 
-So a second recording was made of the same standup: 35 of its replies, some twice, put together so that people
-answer each other without a pause (197 s, 19 changes of speaker inside phrases). It shows what the
+So a second recording was made of the same standup: 12 pieces of it repeated and put together, 35
+replies in all, so that people answer each other without a pause (197 s, 19 changes of speaker). It shows what the
 cutting is for, with voices and words of the same meeting, and is no second meeting. 15 of the 19
 changes were cut, none was cut needlessly. *Wrong* went from 50% to 22% (at best 35% and 10%).
 
