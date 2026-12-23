@@ -31,6 +31,7 @@ SEGMENTATION = PinnedModel(
 )
 
 MIN_TURN_S = 0.5  # who speaks for less («угу», a laugh) does not cut the phrase
+REACH_S = 0.2  # how far from the model's answer the cut may move to miss a word
 
 _WINDOW = 10 * SAMPLE_RATE  # what the model was trained on
 _HOP = _WINDOW // 2
@@ -78,7 +79,7 @@ class Segmentation:
             until = starts[i + 1] + _HOP // 2 if i + 1 < len(starts) else len(samples)
             runs = _runs(self._speaking(samples[start : start + _WINDOW]))
             cuts = [start + (a.last + b.first) // 2 for a, b in pairwise(runs)]
-            found += [cut for cut in cuts if since <= cut < until]
+            found += [_quietest(samples, cut) for cut in cuts if since <= cut < until]
         return found
 
     def _speaking(self, samples: np.ndarray) -> np.ndarray:
@@ -88,6 +89,19 @@ class Segmentation:
         scores = self._session.run(None, {"x": audio[None, None]})[0][0]
         frames = max(0, (len(samples) - _FIRST + _STEP - 1) // _STEP)
         return (np.exp(scores) @ _SPEAKS)[:frames]
+
+
+def _quietest(samples: np.ndarray, cut: int) -> int:
+    """The quietest 40 ms near a cut, the closest of several: people who answer at once leave
+    no pause to cut in, and half a word is nobody's."""
+    half, reach = SAMPLE_RATE // 50, int(REACH_S * SAMPLE_RATE)
+    places = range(cut - reach, cut + reach + 1, SAMPLE_RATE // 100)
+    inside = [p for p in places if half <= p <= len(samples) - half]
+    return min(
+        inside,
+        key=lambda p: (float(np.square(samples[p - half : p + half]).mean()), abs(p - cut)),
+        default=cut,
+    )
 
 
 def _runs(speaking: np.ndarray) -> list[_Run]:

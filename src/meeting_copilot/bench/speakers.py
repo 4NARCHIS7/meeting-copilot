@@ -63,8 +63,8 @@ def label_phrases(
     spans: list[tuple[int, int]] = []
     for p in phrases:
         if p.final and len(p.samples):
-            for start, end in voices.turns(p.samples):
-                voices.add(len(spans), p.samples[start:end])
+            for start, end, heard in voices.turns(p.samples):
+                voices.add(len(spans), p.samples[start:end], heard)
                 spans.append((p.start + start, p.start + end))
     labels = voices.labels()
     return [(start, end, labels[i]) for i, (start, end) in enumerate(spans)]

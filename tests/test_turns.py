@@ -85,6 +85,13 @@ def test_a_long_phrase_is_heard_in_windows_and_each_change_is_found_once(segment
     assert segmentation._session.windows == 3
 
 
+def test_a_cut_moves_out_of_a_word_into_the_gap_beside_it(segmentation):
+    phrase = said((OLEG, 3.2), (ANNA, 2.0))  # the model hears the change at 3.4
+    phrase[int(3.25 * SR) : int(3.3 * SR)] = 0.0
+    [cut] = segmentation.changes(phrase)
+    assert 3.25 * SR <= cut <= 3.3 * SR
+
+
 # ------------------------------------------------------------------- cutting
 
 
@@ -92,7 +99,7 @@ def test_a_phrase_is_cut_only_between_different_voices():
     voices = Voices(LevelTurns())
     two = said((OLEG, 3.0), (ANNA, 2.0))
     cut = int(3.2 * SR)
-    assert voices.turns(two) == [(0, cut), (cut, len(two))]
+    assert [(p.start, p.end) for p in voices.turns(two)] == [(0, cut), (cut, len(two))]
 
     class Nervous(LevelTurns):
         """Hears a change every second."""
@@ -101,10 +108,12 @@ def test_a_phrase_is_cut_only_between_different_voices():
             return list(range(SR, len(samples), SR))
 
     one = said((OLEG, 5.0))
-    assert Voices(Nervous()).turns(one) == [(0, len(one))]
+    assert [(p.start, p.end) for p in Voices(Nervous()).turns(one)] == [(0, len(one))]
     parts = Voices(Nervous()).turns(two)
-    assert parts[0][0] == 0 and parts[-1][1] == len(two) and len(parts) > 1
-    assert all(a[1] == b[0] for a, b in pairwise(parts))  # nothing is lost
+    assert parts[0].start == 0 and parts[-1].end == len(two) and len(parts) > 1
+    assert all(a.end == b.start for a, b in pairwise(parts))  # nothing is lost
+    heard = [Voices(LevelTurns()).hear(two[p.start : p.end]) for p in parts]
+    assert [p.heard.vector.tolist() for p in parts] == [h.vector.tolist() for h in heard]
 
 
 # ------------------------------------------------------------------- a live call

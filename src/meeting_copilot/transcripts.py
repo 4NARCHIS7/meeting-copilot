@@ -16,7 +16,7 @@ from meeting_copilot.audio import Channel, Track
 from meeting_copilot.constants import SAMPLE_RATE
 from meeting_copilot.db import inserted_id
 from meeting_copilot.glossary import Glossary
-from meeting_copilot.speakers import SpeakerModel, Voices
+from meeting_copilot.speakers import Heard, SpeakerModel, Voices
 from meeting_copilot.stt.base import Segment, STTEngine, is_hallucination
 from meeting_copilot.workspace import SHARED, Scope
 
@@ -88,16 +88,16 @@ def _tell_apart(
     for s in segments:
         first = int(s.t_start * SAMPLE_RATE)
         audio = samples[first : int(s.t_end * SAMPLE_RATE)]
-        parts: list[StoredSegment] = []
+        parts: list[tuple[StoredSegment, np.ndarray, Heard | None]] = []
         turns = voices.turns(audio)
-        for start, end in turns if len(turns) > 1 else []:
+        for start, end, heard in turns if len(turns) > 1 else []:
             raw = " ".join(t for seg in transcribe(audio[start:end]) if (t := seg.text.strip()))
             if raw and not is_hallucination(raw):
                 t_start, t_end = (first + start) / SAMPLE_RATE, (first + end) / SAMPLE_RATE
-                parts.append(StoredSegment(s.channel, t_start, t_end, glossary.apply(raw), raw))
-        for part in parts or [s]:
-            t_start, t_end = int(part.t_start * SAMPLE_RATE), int(part.t_end * SAMPLE_RATE)
-            voices.add(len(out), samples[t_start:t_end])
+                part = StoredSegment(s.channel, t_start, t_end, glossary.apply(raw), raw)
+                parts.append((part, audio[start:end], heard))
+        for part, its_audio, heard in parts or [(s, audio, None)]:
+            voices.add(len(out), its_audio, heard)
             out.append(part)
     labels = voices.labels()
     return [replace(s, speaker=labels[i]) for i, s in enumerate(out)]

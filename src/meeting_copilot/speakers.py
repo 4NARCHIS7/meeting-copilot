@@ -27,7 +27,7 @@ import logging
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
@@ -186,6 +186,14 @@ class Heard:
         return Heard(self.vector + other.vector, self.seconds + other.seconds)
 
 
+class Part(NamedTuple):
+    """What one person says in a phrase: from ``start`` to ``end``, in samples."""
+
+    start: int
+    end: int
+    heard: Heard | None  # if the voice model already ran on it
+
+
 def likeness(a: Heard, b: Heard) -> float:
     """About 1 for one person, whatever the lengths; mostly under 0.5 for two."""
     norms = float(np.linalg.norm(a.vector) * np.linalg.norm(b.vector))
@@ -227,30 +235,28 @@ class Voices:
         seconds = max(0.1, len(samples) / SAMPLE_RATE - PADDING_S)
         return Heard(self.model.embed(samples) * seconds, seconds)
 
-    def turns(self, samples: np.ndarray) -> list[tuple[int, int]]:
-        """A phrase cut where another person takes over: (first sample, sample after the
-        last) of each part. One part: one person, or nobody can tell."""
+    def turns(self, samples: np.ndarray) -> list[Part]:
+        """A phrase cut where another person takes over. One part: one person, or nobody
+        can tell."""
         least = int(MIN_AUDIO_S * SAMPLE_RATE)
-        parts: list[tuple[int, int]] = []
+        spans: list[tuple[int, int]] = []
         start = 0
         for end in [*self.model.changes(samples), len(samples)]:
             if end - start < least and end < len(samples):
                 continue
-            parts.append((start, end))
+            spans.append((start, end))
             start = end
-        joined = parts[:1]
-        for part in parts[1:]:
-            before = joined[-1]
-            if self._alike(samples[slice(*before)], samples[slice(*part)]):
-                joined[-1] = (before[0], part[1])
-            else:
-                joined.append(part)
-        return joined
-
-    def _alike(self, a: np.ndarray, b: np.ndarray) -> bool:
-        """Too alike to cut between them, whatever the segmentation model heard."""
-        one, other = self.hear(a), self.hear(b)
-        return one is None or other is None or likeness(one, other) >= ONE_VOICE
+        if len(spans) < 2:
+            return [Part(0, len(samples), None)]
+        parts: list[Part] = []
+        for start, end in spans:
+            part = Part(start, end, self.hear(samples[start:end]))
+            if parts and _alike(parts[-1].heard, part.heard):
+                # No cut between them, whatever the segmentation model heard.
+                since = parts.pop().start
+                part = Part(since, end, self.hear(samples[since:end]))
+            parts.append(part)
+        return parts
 
     def add(self, phrase: int, samples: np.ndarray, heard: Heard | None = None) -> None:
         """The next phrase. ``heard``: from ``hear`` on the same samples, if already run."""
@@ -325,6 +331,11 @@ class Voices:
                 if who is second:
                     self._said_by[phrase] = first
             voice = first
+
+
+def _alike(one: Heard | None, other: Heard | None) -> bool:
+    """Is there no reason to cut between them? Too short to hear a voice in: none."""
+    return one is None or other is None or likeness(one, other) >= ONE_VOICE
 
 
 def _sum(heard: list[Heard]) -> Heard:

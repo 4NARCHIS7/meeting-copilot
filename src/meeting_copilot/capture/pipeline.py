@@ -271,28 +271,32 @@ class LiveCapture:
 
     def _listen(self, channel: Channel, phrase: PhraseAudio) -> list[_Part]:
         """The words of a whole phrase, by who says them; empty: there were none."""
-        parts = [_Part(p, *self._recognize(p.samples)) for p in self._by_person(channel, phrase)]
-        parts = [part for part in parts if part.text]
-        for part in parts:
-            part.heard = self._hear(channel, part.phrase.samples)
+        parts = []
+        for part, heard in self._by_person(channel, phrase):
+            text, raw = self._recognize(part.samples)
+            if text:
+                parts.append(_Part(part, text, raw, heard or self._hear(channel, part.samples)))
         return parts
 
-    def _by_person(self, channel: Channel, phrase: PhraseAudio) -> list[PhraseAudio]:
-        """The phrase cut where another person takes over."""
+    def _by_person(
+        self, channel: Channel, phrase: PhraseAudio
+    ) -> list[tuple[PhraseAudio, Heard | None]]:
+        """The phrase cut where another person takes over, and what the voice model heard
+        in each part, if it already ran."""
         voices = self._voices.get(channel)
         if voices is None or not len(phrase.samples):
-            return [phrase]
+            return [(phrase, None)]
         began = self.clock()
         try:
             turns = voices.turns(phrase.samples)
         except Exception:
             log.exception("a phrase was not cut by speaker")
-            return [phrase]
+            return [(phrase, None)]
         finally:
             self.stats.speakers_s += self.clock() - began
         return [
-            replace(phrase, start=phrase.start + start, samples=phrase.samples[start:end])
-            for start, end in turns
+            (replace(phrase, start=phrase.start + start, samples=phrase.samples[start:end]), heard)
+            for start, end, heard in turns
         ]
 
     def _hear(self, channel: Channel, samples: np.ndarray) -> Heard | None:
