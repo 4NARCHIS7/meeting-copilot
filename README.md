@@ -42,10 +42,10 @@ the text 0.7 s after a phrase ends instead of 1.0–1.2 s. Whisper stays one set
 for the v1 choice against NVIDIA Nemotron).
 
 **Speakers: the other side's voices told apart, offline.** «Собеседник 1», «Собеседник 2»… while the
-call goes on, names given afterwards. On six four-person meetings of the AMI corpus 15.1% of the
-speech time is credited to the wrong person, where the best possible with one speaker per phrase is
-10.5%; a call of two stays without numbers:
-[docs/decisions/0013-speakers.md](docs/decisions/0013-speakers.md).
+call goes on, names given afterwards, and a phrase is cut where another person takes over. On
+sixteen meetings of the AMI corpus 5.4% of the speech time is credited to the wrong person (14.4%
+with whole phrases); a call of two stays without numbers. Numbers, and where it fails:
+[ADR 0013](docs/decisions/0013-speakers.md) and [ADR 0014](docs/decisions/0014-speaker-turns.md).
 
 **Search: SQLite FTS5 over Snowball stems + multilingual-e5-small vectors, fused with RRF.**
 On the evaluation corpus: hybrid recall@5 96%, recall@1 70%, p95 latency 8 ms (with Office
@@ -351,7 +351,8 @@ binds loopback only).
 Downloaded on first use, then cached: the e5-small embedding model from Hugging Face
 (first `ingest`, `search` or `serve` with a question, ~470 MB into the Hugging Face cache),
 Silero VAD (first live call, 2 MB) and the CAM++ voice model (first `mc serve`, 29 MB) from
-GitHub into `data/models`, GigaAM-v4 weights from
+GitHub into `data/models`, pyannote's segmentation model (first `mc serve`, 6 MB) from Hugging
+Face into the same place, GigaAM-v4 weights from
 Sber's CDN (first transcription, ~490 MB into `~/.cache/gigaam`; Whisper's are ~1.6 GB from
 Hugging Face if you choose it). Without network access these steps fail, and the
 error names the fake engine that lets you go on without the model.
@@ -406,6 +407,7 @@ src/meeting_copilot/
   glossary.py      canonical spellings of project terms + deterministic fixes
   pinned.py        small ONNX models: downloaded once, checked by size and SHA-256
   speakers.py      who is speaking: a voice vector per phrase, voices told apart as they come
+  turns.py         where another person takes over inside a phrase
   transcripts.py   tracks -> engine -> glossary -> one timeline -> SQLite; text import
   kb/              knowledge base
     text.py          words, Snowball stems (ru + en), stop words, injection-safe FTS queries

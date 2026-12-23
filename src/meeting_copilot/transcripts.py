@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 
 import numpy as np
 
@@ -15,8 +16,8 @@ from meeting_copilot.audio import Channel, Track
 from meeting_copilot.constants import SAMPLE_RATE
 from meeting_copilot.db import inserted_id
 from meeting_copilot.glossary import Glossary
-from meeting_copilot.speakers import SpeakerModel, Voices
-from meeting_copilot.stt.base import STTEngine
+from meeting_copilot.speakers import Heard, SpeakerModel, Voices
+from meeting_copilot.stt.base import Segment, STTEngine, is_hallucination
 from meeting_copilot.workspace import SHARED, Scope
 
 CHANNEL_LABELS = {Channel.ME: "Я", Channel.THEM: "Собеседник", Channel.MIXED: "Спикер"}
@@ -64,7 +65,8 @@ def transcribe_tracks(
             for seg in engine.transcribe(track.samples, language=language, prompt=prompt)
         ]
         if speakers is not None and track.channel is not Channel.ME:
-            segments = _tell_apart(segments, track.samples, speakers)
+            again = partial(engine.transcribe, language=language, prompt=prompt, timestamps=False)
+            segments = _tell_apart(segments, track.samples, speakers, again, glossary)
         out += segments
     # Tracks are transcribed one after another; sort so "me" and "them" interleave by time.
     out.sort(key=lambda s: (s.t_start, s.channel.value))
@@ -72,14 +74,33 @@ def transcribe_tracks(
 
 
 def _tell_apart(
-    segments: list[StoredSegment], samples: np.ndarray, model: SpeakerModel
+    segments: list[StoredSegment],
+    samples: np.ndarray,
+    model: SpeakerModel,
+    transcribe: Callable[[np.ndarray], list[Segment]],
+    glossary: Glossary,
 ) -> list[StoredSegment]:
-    """The same as a live call does, phrase by phrase (``capture.pipeline``)."""
+    """The same as a live call does, phrase by phrase (``capture.pipeline``). A segment in
+    which another person takes over is cut there, and its parts are transcribed again: the
+    engines do not say which word was when."""
     voices = Voices(model)
-    for i, s in enumerate(segments):
-        voices.add(i, samples[int(s.t_start * SAMPLE_RATE) : int(s.t_end * SAMPLE_RATE)])
+    out: list[StoredSegment] = []
+    for s in segments:
+        first = int(s.t_start * SAMPLE_RATE)
+        audio = samples[first : int(s.t_end * SAMPLE_RATE)]
+        parts: list[tuple[StoredSegment, np.ndarray, Heard | None]] = []
+        turns = voices.turns(audio)
+        for start, end, heard in turns if len(turns) > 1 else []:
+            raw = " ".join(t for seg in transcribe(audio[start:end]) if (t := seg.text.strip()))
+            if raw and not is_hallucination(raw):
+                t_start, t_end = (first + start) / SAMPLE_RATE, (first + end) / SAMPLE_RATE
+                part = StoredSegment(s.channel, t_start, t_end, glossary.apply(raw), raw)
+                parts.append((part, audio[start:end], heard))
+        for part, its_audio, heard in parts or [(s, audio, None)]:
+            voices.add(len(out), its_audio, heard)
+            out.append(part)
     labels = voices.labels()
-    return [replace(s, speaker=labels[i]) for i, s in enumerate(segments)]
+    return [replace(s, speaker=labels[i]) for i, s in enumerate(out)]
 
 
 def local_now() -> datetime:

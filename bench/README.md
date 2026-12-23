@@ -85,7 +85,9 @@ uv run mc bench-speakers --audio data/bench/ami/ES2004a.wav --reference data/ben
 
 The AMI meetings are at <https://groups.inf.ed.ac.uk/ami/download/> (headset mix), their RTTM
 files in [AMI-diarization-setup](https://github.com/pyannote/AMI-diarization-setup)
-(`only_words`). Numbers: [ADR 0013](../docs/decisions/0013-speakers.md).
+(`only_words`). The same headset mixes are on Hugging Face, in `diarizers-community/ami` (`ihm`).
+Numbers: [ADR 0014](../docs/decisions/0014-speaker-turns.md), before phrases were cut where the
+speaker changes [ADR 0013](../docs/decisions/0013-speakers.md).
 
 ## Result (2026-12-01)
 

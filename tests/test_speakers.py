@@ -28,6 +28,7 @@ from meeting_copilot.rag.summary import Item, MeetingSummary, store_summary, sto
 from meeting_copilot.speakers import (
     NOISE_S,
     PADDING_S,
+    CallVoices,
     CamPlusPlus,
     Heard,
     Voices,
@@ -62,6 +63,9 @@ class LevelVoices:
         tenths = np.round(np.abs(samples) * 10).astype(int)
         shares = np.bincount(tenths, minlength=11)[1:11].astype(float)
         return shares / (np.linalg.norm(shares) + 1e-9)
+
+    def changes(self, samples: np.ndarray) -> list[int]:
+        return []
 
 
 def said(*parts: tuple[float, float]) -> np.ndarray:
@@ -296,6 +300,9 @@ def test_the_text_does_not_wait_for_a_voice_model_that_fails():
         def embed(self, samples):
             raise RuntimeError("no such operator")
 
+        def changes(self, samples):
+            return []
+
     session, capture = make_capture(LevelSTT(TEXTS), channels=[Channel.THEM], speakers=Broken())
     capture.feed(Channel.THEM, turn(OLEG))
     assert [(s.who, s.text) for s in capture.finish()] == [("Собеседник", "релиз в четверг")]
@@ -513,7 +520,7 @@ def test_the_benchmark_command(isolated_env, monkeypatch, capsys):
     from meeting_copilot.capture import vad
 
     monkeypatch.setattr(vad.SileroVAD, "load", lambda path: EnergyVAD())
-    monkeypatch.setattr(CamPlusPlus, "load", lambda path: LevelVoices())
+    monkeypatch.setattr(CallVoices, "load", lambda path: LevelVoices())
     audio = write_wav(isolated_env / "talk.wav", [cat(turn(OLEG), turn(ANNA))], SR)
     reference = isolated_env / "talk.csv"
     reference.write_text("start,end,speaker\n0,5.4,О\n6.4,11.8,А\n")
