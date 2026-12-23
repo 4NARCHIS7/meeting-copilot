@@ -43,7 +43,7 @@ for the v1 choice against NVIDIA Nemotron).
 
 **Speakers: the other side's voices told apart, offline.** «Собеседник 1», «Собеседник 2»… while the
 call goes on, names given afterwards, and a phrase is cut where another person takes over. On
-sixteen meetings of the AMI corpus 5.3% of the speech time is credited to the wrong person (14.4%
+sixteen meetings of the AMI corpus 5.4% of the speech time is credited to the wrong person (14.4%
 with whole phrases); a call of two stays without numbers. Numbers, and where it fails:
 [ADR 0013](docs/decisions/0013-speakers.md) and [ADR 0014](docs/decisions/0014-speaker-turns.md).
 
