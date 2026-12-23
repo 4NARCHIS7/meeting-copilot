@@ -335,6 +335,7 @@ def test_latency_is_measured_from_when_the_end_of_speech_arrived():
     summary = capture.stats.summary()
     assert summary.pop("engine_passes") == 1
     assert summary.pop("engine_busy_s") == 3.6  # the settled draft, from 1.4 s to 5.0
+    assert (summary.pop("speakers"), summary.pop("speakers_busy_s")) == (0, 0.0)  # no model
     assert summary == {
         "drafts": 1,  # the settled draft: the final took its text
         "finals": 1,

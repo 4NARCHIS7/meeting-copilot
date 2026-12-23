@@ -19,10 +19,10 @@ from test_agent_api import (
 )
 
 from meeting_copilot.audio import Channel, Track
-from meeting_copilot.capture import vad
 from meeting_copilot.capture.feed import FeedError, feed_tracks
 from meeting_copilot.capture.protocol import AGENT_PATH
 from meeting_copilot.cli import main
+from meeting_copilot.pinned import PinnedModel
 
 
 class StarletteLink:
@@ -59,7 +59,7 @@ def test_feed_tracks_plays_a_recording_as_a_call(isolated_env):
 
 
 def test_feed_tracks_reports_the_servers_error(isolated_env, monkeypatch):
-    monkeypatch.setattr(vad, "_download", offline)
+    monkeypatch.setattr(PinnedModel, "_download", offline)
     _, app = local(isolated_env, detector=None)
     client = TestClient(app, client=LOOPBACK)
     with (

@@ -81,6 +81,7 @@ def test_vendored_files_match_their_recorded_checksums():
         "MAX_QUERY_CHARS",
         "MAX_ISSUE_TITLE_CHARS",
         "MAX_REASON_CHARS",
+        "MAX_SPEAKER_CHARS",
     ],
 )
 def test_input_limits_match_the_server(name):

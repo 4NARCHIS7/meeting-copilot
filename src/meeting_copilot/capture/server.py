@@ -35,6 +35,7 @@ from meeting_copilot.kb.store import reindex_meeting
 from meeting_copilot.live import LiveHub, RollingSummarizer
 from meeting_copilot.rag.llm import LLMProvider
 from meeting_copilot.rag.summary import store_summary
+from meeting_copilot.speakers import SpeakerModel
 from meeting_copilot.stt.base import STTEngine
 from meeting_copilot.transcripts import (
     StoredSegment,
@@ -62,12 +63,14 @@ class AgentCall:
         *,
         engine: STTEngine,
         vad: VADModel,
+        speakers: SpeakerModel | None = None,
         glossary: Glossary | Callable[[], Glossary],
         settings: Settings,
         llm_factory: Callable[[], LLMProvider] | None,
         clock: Callable[[], float] = time.monotonic,
     ):
-        """``llm_factory``: None for no rolling summary. LiveError: no room for a session."""
+        """``llm_factory``: None for no rolling summary, ``speakers``: None for no telling the
+        other side's voices apart. LiveError: no room for a session."""
         self.settings = settings
         self.clock = clock
         self._began: float | None = None  # when the audio's first sample was spoken
@@ -91,6 +94,7 @@ class AgentCall:
                 channels=start.channel_list(),
                 language=settings.stt_language,
                 glossary=glossary,
+                speakers=speakers,
                 on_final=self.summarizer.maybe_run if self.summarizer else None,
             )
             self.mic_watch = MicWatch(start.channel_list())

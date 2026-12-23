@@ -59,7 +59,9 @@ drafts included and utterances taken back left out. `summary`: as in a `summary`
 meeting it was saved as), else `null`.
 
 `channel` is `me` (microphone), `them` (system audio) or `mixed` (one-track recording).
-`speaker` is a name inside the channel when known (diarization, later), else `null`.
+`speaker` is who speaks in the channel: a name, or `"1"`, `"2"`… for voices told apart and not
+named (ADR 0013), else `null`. In a call it may become known only later: the `segment` is then
+sent again, final, with the same `id` and text and another `speaker`.
 
 ## The Mac agent's WebSocket
 
@@ -83,7 +85,7 @@ with `403` unless all of these hold, and with `409` while another call is record
 | -> agent | `{"type": "started", "session": "<id>", "vad": "silero-v6.3", "stt": "gigaam"}` | The models are loaded and the live session exists (the Live screen opens it by itself) |
 | agent -> | binary frame | One byte of channel code (`0` me, `1` them, `2` mixed), then 16 kHz mono PCM, signed 16-bit little-endian: 1 to 16000 samples. The agent sends 100 ms frames, each channel in time order |
 | agent -> | `{"type": "stop"}` | End of the call |
-| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats", "timing"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `finals_ready_early`, `engine_passes`, `engine_busy_s`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` (from the moment the end of the speech was taken in), `engine_wait_p95_s`, `engine_wait_max_s` (how long a final or settled draft that needed the speech engine waited for it: a draft or the other channel's phrase was on it). `timing`: `intake_behind_max_s` and `intake_behind_at_stop_s`, how far the server's intake of audio fell behind real time (meaningful only for audio sent in real time), and `last_phrases_s`, `save_s`, `summary_s`, the steps after the stop, in this order |
+| -> agent | `{"type": "saved", "session", "meeting_id", "segments", "duration_s", "stats", "timing"}` | The call is saved (`meeting_id` is `null` when nothing was said). `stats`: `drafts`, `finals`, `echoes_dropped`, `failures`, `finals_ready_early`, `engine_passes`, `engine_busy_s`, `speakers` (voices told apart on the other side, 0 or 1 when nobody had to be), `speakers_busy_s`, `latency_p50_s`, `latency_p95_s`, `latency_max_s` (from the moment the end of the speech was taken in), `engine_wait_p95_s`, `engine_wait_max_s` (how long a final or settled draft that needed the speech engine waited for it: a draft or the other channel's phrase was on it). `timing`: `intake_behind_max_s` and `intake_behind_at_stop_s`, how far the server's intake of audio fell behind real time (meaningful only for audio sent in real time), and `last_phrases_s`, `save_s`, `summary_s`, the steps after the stop, in this order |
 | -> agent | `{"type": "error", "message"}` | Something was wrong (a bad message or frame, the speech model could not be loaded). The server then closes the socket; a call already started is still saved first. Also sent just before `saved` when the database refused the call: its text is then in `data/unsaved/<time>-<session>.md`, which `mc import-transcript` adds to the archive, and `meeting_id` is `null` |
 
 The call also ends, and is saved, when the agent disconnects, when someone presses Stop on
@@ -100,7 +102,8 @@ quietest moment of its last 3 s (with none, at the next gap between words, 18 s 
 (`final: false`), then the whole phrase (`final: true`, same `id`). The engine runs without word timestamps for live phrases, finals before drafts,
 and a waiting draft is replaced by a newer one. A `me` phrase that overlaps a `them`
 phrase and says nearly the same words is an echo of the loudspeakers and is dropped (or
-taken back). Only text is kept: the audio of a phrase is gone once it is transcribed.
+taken back). The voices of a `them` channel are told apart, phrase by phrase (ADR 0013).
+Only text is kept: the audio of a phrase is gone once it is transcribed.
 
 **Without the agent.** `mc live-feed call.m4a --split-stereo` plays a recording into the
 running server exactly like the agent would (100 ms frames at the recording's pace,

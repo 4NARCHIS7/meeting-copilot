@@ -11,7 +11,9 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
+from meeting_copilot.agents.github_issues import rename_in_drafts
 from meeting_copilot.api.context import (
     DEMO_FULL,
     MEETINGS_FULL,
@@ -19,9 +21,11 @@ from meeting_copilot.api.context import (
     save_limited,
     upload_name,
 )
-from meeting_copilot.constants import MAX_TITLE_CHARS, MIB
+from meeting_copilot.audio import Channel
+from meeting_copilot.constants import MAX_SPEAKER_CHARS, MAX_TITLE_CHARS, MIB
 from meeting_copilot.db import read_snapshot
 from meeting_copilot.demo.sandbox import visitors_chunks
+from meeting_copilot.glossary import Glossary
 from meeting_copilot.jobs import UPLOADS_DIR, Job
 from meeting_copilot.kb.redact import redact_secrets
 from meeting_copilot.kb.store import KnowledgeBaseError, NotFoundError, reindex_meeting
@@ -30,6 +34,7 @@ from meeting_copilot.rag.llm import LLMError
 from meeting_copilot.rag.summary import (
     MeetingSummary,
     SummaryBudgetError,
+    rename_in_summary,
     stored_summary,
     summarize_meeting,
 )
@@ -41,13 +46,36 @@ from meeting_copilot.transcripts import (
     meeting_cards,
     meeting_count,
     meetings_for,
+    rename_speaker,
     save_meeting,
     transcribe_tracks,
+    with_speaker_named,
 )
 from meeting_copilot.ui_text import UserError, user_message
 from meeting_copilot.workspace import SHARED, Scope
 
 AUDIO_SUFFIXES = frozenset({".wav", ".m4a", ".mp3", ".ogg", ".opus", ".flac", ".aac", ".webm"})
+
+
+NOT_ONE_PERSON = "Эти реплики без номера могли сказать разные люди, общее имя им не дать"
+
+
+class SpeakerBody(BaseModel):
+    channel: Literal["them", "mixed"]  # "me" is the user
+    speaker: str | None = Field(max_length=100)  # as the meeting has it; None: the only one
+    name: str = Field(max_length=200)
+
+
+def _speaker_name(raw: str) -> str:
+    """A name a transcript line can carry, «Собеседник (Олег): …», and be read back."""
+    name = " ".join(raw.split())
+    if not name:
+        raise HTTPException(422, "Введите имя")
+    if len(name) > MAX_SPEAKER_CHARS:
+        raise HTTPException(422, f"Имя длиннее {MAX_SPEAKER_CHARS} символов")
+    if name.isdecimal() or any(ch in "()[]:" for ch in name):
+        raise HTTPException(422, "Имя не может быть числом, скобки и двоеточие в нём нельзя")
+    return name
 
 
 def _yaml_scalar(value: Any) -> str:
@@ -122,8 +150,7 @@ def _format_meeting_markdown(
 
     transcript_lines = []
     for seg in segments:
-        speaker = redact_secrets(seg.speaker) if seg.speaker else None
-        who = f"{seg.label} ({speaker})" if speaker else seg.label
+        who = redact_secrets(seg.who)
         transcript_lines.append(
             f"[{format_timestamp(seg.t_start)}] **{who}**: {redact_secrets(seg.text)}"
         )
@@ -236,25 +263,52 @@ def routes(ctx: AppContext) -> APIRouter:
             raise HTTPException(502, user_message(exc)) from None
         return {"summary": summary_payload(summary)}
 
+    @router.post("/api/meetings/{meeting_id}/speakers")
+    def name_speaker(meeting_id: int, body: SpeakerBody, request: Request) -> dict[str, Any]:
+        """Who a voice is: its phrases, the summary, the unedited issue drafts and the search
+        get the name. Two voices of one person become one when both get the same name."""
+        scope = scope_of(request)
+        channel, name = Channel(body.channel), _speaker_name(body.name)
+
+        def rename(text: str) -> str:
+            return with_speaker_named(text, channel, body.speaker, name)
+
+        with db() as conn:
+            workspace = owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
+            require_change(scope, workspace)
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                said = {(s.channel, s.speaker) for s in load_segments(conn, meeting_id)}
+                if body.speaker is None and any(ch is channel and who for ch, who in said):
+                    raise HTTPException(409, NOT_ONE_PERSON)
+                phrases = rename_speaker(
+                    conn, meeting_id, channel, body.speaker, name, workspace=workspace
+                )
+                if not phrases:
+                    raise HTTPException(404, "Такого участника во встрече нет")
+                rename_in_summary(conn, meeting_id, rename)
+                rename_in_drafts(conn, meeting_id, rename)
+        index_again(meeting_id, workspace)
+        return {"phrases": phrases}
+
+    def index_again(meeting_id: int, workspace: str, glossary: Glossary | None = None) -> int:
+        try:
+            with db() as conn:
+                return reindex_meeting(
+                    conn, models.embedder(), meeting_id, glossary=glossary, workspace=workspace
+                )
+        except NotFoundError:
+            raise HTTPException(404, "Встреча не найдена") from None
+        except KnowledgeBaseError as exc:
+            raise HTTPException(409, user_message(exc)) from None
+
     @router.post("/api/meetings/{meeting_id}/reindex")
     def reindex(meeting_id: int, request: Request, apply_glossary: bool = False) -> dict[str, Any]:
         scope = scope_of(request)
         with db() as conn:
             workspace = owned_row(conn, "meetings", meeting_id, scope, "Встреча")["workspace"]
             require_change(scope, workspace)
-        try:
-            with db() as conn:
-                chunks = reindex_meeting(
-                    conn,
-                    models.embedder(),
-                    meeting_id,
-                    glossary=glossary() if apply_glossary else None,
-                    workspace=workspace,
-                )
-        except NotFoundError:
-            raise HTTPException(404, "Встреча не найдена") from None
-        except KnowledgeBaseError as exc:
-            raise HTTPException(409, user_message(exc)) from None
+        chunks = index_again(meeting_id, workspace, glossary() if apply_glossary else None)
         return {"meeting_id": meeting_id, "chunks": chunks}
 
     def meetings_full(conn, workspace: str) -> bool:
@@ -299,7 +353,11 @@ def routes(ctx: AppContext) -> APIRouter:
                 tracks = load_tracks(stored, split_stereo=split_stereo)
                 engine = models.stt()
                 segments = transcribe_tracks(
-                    tracks, engine, language=settings.stt_language, glossary=glossary()
+                    tracks,
+                    engine,
+                    language=settings.stt_language,
+                    glossary=glossary(),
+                    speakers=models.speakers(),
                 )
                 job.message = "Индексирую…"
                 # Demo: the limit is checked again where the meeting is added, under the

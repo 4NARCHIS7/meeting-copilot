@@ -1,9 +1,8 @@
 """Voice activity detection: the probability that a 32 ms window of audio holds speech.
 
 Silero VAD (MIT, github.com/snakers4/silero-vad) is a 2 MB ONNX model that runs on the
-onnxruntime the project already uses for embeddings. Its weights are neither in git nor in
-the demo image: the first live session downloads one pinned file (the v6.3 release, by
-commit) into ``data/models`` and every load checks its size and SHA-256 first.
+onnxruntime the project already uses for embeddings. The first live session downloads its
+one pinned file (the v6.3 release, by commit; ``pinned``).
 
 ``EnergyVAD`` stands in for it in tests and plumbing checks: loud windows count as speech.
 It cannot tell speech from music or noise, so the server never uses it on its own.
@@ -11,17 +10,13 @@ It cannot tell speech from music or noise, so the server never uses it on its ow
 
 from __future__ import annotations
 
-import hashlib
-import logging
-from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
 from meeting_copilot.constants import SAMPLE_RATE
-
-log = logging.getLogger("meeting_copilot.capture.vad")
+from meeting_copilot.pinned import Downloader, ModelFileError, PinnedModel
 
 WINDOW = 512  # samples per decision: 32 ms at 16 kHz, the only window Silero takes
 _CONTEXT = 64  # Silero also sees the last 64 samples of the previous window
@@ -35,10 +30,8 @@ SILERO_URL = (
 SILERO_SIZE = 2_204_103
 SILERO_SHA256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 
-Downloader = Callable[[str, Path], None]
 
-
-class VADError(RuntimeError):
+class VADError(ModelFileError):
     pass
 
 
@@ -57,51 +50,18 @@ class VADModel(Protocol):
 # ------------------------------------------------------------------------- Silero
 
 
+def _silero() -> PinnedModel:
+    title, name = f"Silero VAD {SILERO_VERSION}", f"silero_vad-{SILERO_VERSION}.onnx"
+    return PinnedModel(title, name, SILERO_URL, SILERO_SIZE, SILERO_SHA256, error=VADError)
+
+
 def silero_path(models_dir: Path) -> Path:
-    return models_dir / f"silero_vad-{SILERO_VERSION}.onnx"
-
-
-def _check(data: bytes, where: str) -> None:
-    if len(data) != SILERO_SIZE or hashlib.sha256(data).hexdigest() != SILERO_SHA256:
-        raise VADError(
-            f"{where} is not Silero VAD {SILERO_VERSION} (size or SHA-256 differs)."
-            " Delete it to download the model again."
-        )
-
-
-def _download(url: str, target: Path) -> None:
-    import httpx
-
-    with httpx.stream("GET", url, timeout=60, follow_redirects=False) as response:
-        response.raise_for_status()
-        size = 0
-        with target.open("wb") as out:
-            for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > SILERO_SIZE:
-                    raise VADError("the Silero VAD download is larger than the pinned file")
-                out.write(chunk)
+    return models_dir / _silero().filename
 
 
 def ensure_silero(models_dir: Path, *, download: Downloader | None = None) -> Path:
     """The model file, downloaded (and checked) first if it is not there yet."""
-    path = silero_path(models_dir)
-    if path.exists():
-        return path
-    models_dir.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
-    log.info("downloading Silero VAD %s from %s", SILERO_VERSION, SILERO_URL)
-    try:
-        (download or _download)(SILERO_URL, part)
-        _check(part.read_bytes(), "the download")
-        part.replace(path)
-    except VADError:
-        raise
-    except Exception as exc:
-        raise VADError(f"cannot download Silero VAD {SILERO_VERSION}: {exc}") from exc
-    finally:
-        part.unlink(missing_ok=True)
-    return path
+    return _silero().ensure(models_dir, download=download)
 
 
 class SileroVAD:
@@ -110,7 +70,7 @@ class SileroVAD:
     def __init__(self, model: bytes):
         import onnxruntime as ort
 
-        _check(model, "the Silero VAD model")
+        _silero().check(model, "the Silero VAD model")
         options = ort.SessionOptions()
         options.inter_op_num_threads = 1
         options.intra_op_num_threads = 1

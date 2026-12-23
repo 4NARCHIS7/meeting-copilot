@@ -110,8 +110,7 @@ def pack(
 
 def transcript_line(seg: StoredSegment) -> str:
     """ "[01:10] Собеседник (Олег): текст" - one utterance as shown and as quoted."""
-    who = seg.label if not seg.speaker else f"{seg.label} ({seg.speaker})"
-    return f"[{format_timestamp(seg.t_start)}] {who}: {seg.text}"
+    return f"[{format_timestamp(seg.t_start)}] {seg.who}: {seg.text}"
 
 
 def chunk_meeting(

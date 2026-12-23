@@ -16,6 +16,7 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
             monkeypatch.delenv(key)
     # Commands that index meetings must not load the real embedding model in unit tests.
     monkeypatch.setenv("MC_EMBEDDING_MODEL", "fake")
+    monkeypatch.setenv("MC_SPEAKERS", "false")  # nor download the voice model
     monkeypatch.chdir(tmp_path)
     return tmp_path
 

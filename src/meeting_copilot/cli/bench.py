@@ -1,8 +1,9 @@
-"""Benchmarks: speech recognition and folder indexing."""
+"""Benchmarks: speech recognition, telling speakers apart and folder indexing."""
 
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from meeting_copilot.cli.common import load_glossary
@@ -35,6 +36,27 @@ def cmd_bench_tts(_settings: Settings, args: argparse.Namespace) -> int:
     from meeting_copilot.bench.tts import synthesize
 
     print(synthesize(args.text, args.out))
+    return 0
+
+
+def cmd_bench_speakers(settings: Settings, args: argparse.Namespace) -> int:
+    from meeting_copilot.bench.speakers import bench_speakers
+    from meeting_copilot.capture.vad import SileroVAD
+    from meeting_copilot.speakers import CamPlusPlus
+
+    if len(args.audio) != len(args.reference):
+        print("Error: give one --reference for each --audio, in the same order", file=sys.stderr)
+        return 2
+    models = settings.data_dir / "models"
+    vad, model = SileroVAD.load(models), CamPlusPlus.load(models)
+    for audio, reference in zip(args.audio, args.reference, strict=True):
+        s = bench_speakers(audio, reference, vad, model)
+        print(
+            f"{audio.name}: speech credited to the wrong person {s.error:.1%}"
+            f" (at best {s.floor:.1%} with one speaker per phrase),"
+            f" phrases right {s.phrases_right:.0%}, without a speaker {s.unlabelled:.1%},"
+            f" voices {s.voices} for {s.people} people, {s.speech_s:.0f} s of speech"
+        )
     return 0
 
 
@@ -71,6 +93,17 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--text", type=Path, default=Path("bench/texts/standup_ru.txt"))
     p.add_argument("--out", type=Path, default=Path("data/bench/tts_milena.wav"))
     p.set_defaults(func=cmd_bench_tts)
+
+    p = sub.add_parser("bench-speakers", help="tell the voices of recordings apart and score it")
+    p.add_argument("--audio", type=Path, action="append", required=True, help="repeatable")
+    p.add_argument(
+        "--reference",
+        type=Path,
+        action="append",
+        required=True,
+        help="who spoke when: RTTM, or CSV with start, end and speaker; one per --audio",
+    )
+    p.set_defaults(func=cmd_bench_speakers)
 
     p = sub.add_parser(
         "bench-folders", help="indexing speed of a connected folder of generated documents"

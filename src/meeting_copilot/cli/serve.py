@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from threading import Thread
 from typing import Any
 
 from meeting_copilot.cli.common import SET_PRICES
@@ -51,13 +52,16 @@ def cmd_serve(settings: Settings, _args: argparse.Namespace) -> int:
 
     remove_orphan_uploads(settings.data_dir)  # audio of jobs a crash took away
     # Local mode keeps connected folders in step while the server runs (ADR 0007).
-    if not (settings.mode is Mode.LOCAL and settings.folders_watch):
-        return _run_server(create_app(settings), settings)
-    app = create_app(settings, watch_folders=True)
+    watch = settings.mode is Mode.LOCAL and settings.folders_watch
+    app = create_app(settings, watch_folders=watch)
+    if settings.mode is Mode.LOCAL and settings.speakers:
+        # Loaded ahead: its first download must not hold up the start of a call.
+        Thread(target=app.state.ctx.models.speakers, daemon=True).start()
     try:
         return _run_server(app, settings)
     finally:
-        app.state.folders.stop()
+        if watch:
+            app.state.folders.stop()
 
 
 def _run_server(app, settings: Settings) -> int:

@@ -84,6 +84,11 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
         print(
             f"Speech engine: {stats['engine_passes']} passes, busy {stats['engine_busy_s']:.1f} s"
         )
+    if stats.get("speakers"):
+        print(
+            f"Voices told apart on the other side: {stats['speakers']}"
+            f" (voice model busy {stats['speakers_busy_s']:.1f} s)"
+        )
     if stats["latency_p50_s"] is not None:
         print(
             f"Latency from end of speech to final text: p50 {stats['latency_p50_s']:.2f} s,"

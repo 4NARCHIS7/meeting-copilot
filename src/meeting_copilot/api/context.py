@@ -29,6 +29,7 @@ from meeting_copilot.kb.search import VectorIndex
 from meeting_copilot.kb.store import EXTENDED_SUFFIXES, SUPPORTED_SUFFIXES
 from meeting_copilot.live import LiveHub, LiveSession
 from meeting_copilot.rag.llm import LLMProvider, create_llm
+from meeting_copilot.speakers import SpeakerModel, load_speakers
 from meeting_copilot.streaming import ClosingStreamingResponse
 from meeting_copilot.stt import SerialSTT, STTEngine, create_engine
 from meeting_copilot.ui_text import user_message
@@ -112,17 +113,19 @@ def not_found(table: str, what: str) -> HTTPException:
 
 
 class Models:
-    """Embedder, language model, STT engine and speech detector: created on first use,
-    shared by requests. The STT engine serves one transcription at a time."""
+    """Embedder, language model, STT engine, speech detector and voice model: created on
+    first use, shared by requests. The STT engine serves one transcription at a time."""
 
-    def __init__(self, settings: Settings, embedder, llm, stt, vad):
+    def __init__(self, settings: Settings, embedder, llm, stt, vad, speakers=None):
         self.settings = settings
         self._embedder: Embedder | None = embedder
         self._llm: LLMProvider | None = llm
         self._stt: STTEngine | None = SerialSTT(stt) if stt is not None else None
         self._vad: VADModel | None = vad
+        self._speakers: SpeakerModel | None = speakers
         self.index = VectorIndex()
         self._lock = threading.Lock()
+        self._speakers_lock = threading.Lock()  # loaded in advance: nothing else waits for it
 
     def embedder(self) -> Embedder:
         with self._lock:
@@ -148,6 +151,13 @@ class Models:
             if self._vad is None:
                 self._vad = SileroVAD.load(self.settings.data_dir / "models")
             return self._vad
+
+    def speakers(self) -> SpeakerModel | None:
+        """The model that tells voices apart; None: turned off (MC_SPEAKERS) or not there."""
+        with self._speakers_lock:
+            if self._speakers is None and self.settings.speakers:
+                self._speakers = load_speakers(self.settings.data_dir)
+            return self._speakers
 
 
 class GlossaryCache:

@@ -44,6 +44,9 @@ from meeting_copilot.ui_text import user_message
 log = logging.getLogger("meeting_copilot.api")
 
 AGENT_START_TIMEOUT_S = 10.0  # the agent's "start" message must come this soon
+NO_SPEAKERS = (
+    "Собеседники не различаются: модель голосов не загрузилась (подробности в логе сервера)"
+)
 AGENT_BUSY = "Агент уже записывает звонок: остановите его, прежде чем начинать новый"
 
 
@@ -102,23 +105,28 @@ def routes(ctx: AppContext, state: State) -> APIRouter:
             vad_model = await anyio.to_thread.run_sync(models.vad)
             engine = await anyio.to_thread.run_sync(models.stt)
             await anyio.to_thread.run_sync(engine.load)
+            speakers = await anyio.to_thread.run_sync(models.speakers)
         except (VADError, EngineUnavailableError) as exc:  # says what to fix; no traceback
             return user_message(exc)
         except Exception:
             log.exception("agent: loading the models failed")
             return "Не удалось загрузить модели распознавания (подробности в логе сервера)"
         try:
-            return AgentCall(
+            call = AgentCall(
                 hub,
                 start,
                 engine=engine,
                 vad=vad_model,
+                speakers=speakers,
                 glossary=glossary,
                 settings=settings,
                 llm_factory=models.llm,
             )
         except LiveError:
             return "Сервер занят другими звонками и воспроизведениями"
+        if speakers is None and settings.speakers:
+            call.session.publish("notice", {"level": "warning", "message": NO_SPEAKERS})
+        return call
 
     async def record(ws: WebSocket, call: AgentCall) -> str | None:
         """Frames until stop, disconnect, a stop from the web or the length limit.

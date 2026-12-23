@@ -221,7 +221,8 @@ Design and alternatives: [ADR 0008](../docs/decisions/0008-menu-bar-app.md).
 
 - System audio is the whole Mac: a video or a song with words playing during the call ends
   up in the transcript as «Собеседник» too (sounds without speech are skipped).
-- All other participants are one channel, «Собеседник»; they are not told apart.
+- All other participants are one channel. The server tells them apart by voice, «Собеседник 1»,
+  «Собеседник 2» (ADR 0013), with mistakes, mostly where people interrupt each other.
 - Text appears about 0.7 s after a phrase ends, up to 3–4 s after a long one: the engine
   transcribes whole phrases (ADR 0006, ADR 0009).
 - With `mc-agent` the permissions belong to the terminal app, because a command-line tool has

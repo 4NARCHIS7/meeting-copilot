@@ -98,10 +98,51 @@ export function Icon({ name }) {
     aria-hidden="true"><path d=${ICONS[name]} /></svg>`;
 }
 
+// ------------------------------------------------------------------ voices
+
+// «Собеседник», «Собеседник 2» for a voice nobody has named, or the name.
+export function speakerName({ label, speaker }) {
+  if (!speaker) return label;
+  return /^\d+$/.test(speaker) ? `${label} ${speaker}` : speaker;
+}
+
+// The people of the meeting other than the user, in the order they first spoke, each with the
+// seconds they talked. `key` names the colour (style.css). A side that is one person keeps the
+// side's own; of several people each gets one of VOICE_COLOURS, and those after them share the
+// neutral "rest" with the lines nobody is known to have said (`speaker` null, not a person).
+const VOICE_COLOURS = 5;
+
+export function voicesOf(segments) {
+  const voices = [];
+  for (const { channel, speaker, label, t_start, t_end } of segments) {
+    if (channel === "me") continue;
+    let voice = voices.find((v) => v.channel === channel && v.speaker === speaker);
+    if (!voice) {
+      voice = { channel, speaker, label, seconds: 0 };
+      voices.push(voice);
+    }
+    voice.seconds += t_end - t_start;
+  }
+  const known = voices.filter((v) => v.speaker);
+  for (const voice of voices) {
+    const side = known.filter((v) => v.channel === voice.channel);
+    const place = side.indexOf(voice);
+    voice.person = place >= 0 || !side.length;
+    if (voice.person && side.length < 2) voice.key = voice.channel;
+    else voice.key = place >= 0 && place < VOICE_COLOURS ? `voice-${place + 1}` : "rest";
+  }
+  return voices;
+}
+
+export const voiceKey = (voices, segment) =>
+  voices.find((v) => v.channel === segment.channel && v.speaker === segment.speaker)?.key ||
+  segment.channel;
+
 // ------------------------------------------------------------------ who spoke when
 
-// Phrases as [channel, start, end] in seconds -> one SVG path per side, whatever their number.
-// "them" (and a one-track recording) on the upper lane, "me" on the lower.
+// Phrases as [channel, start, end, voice] in seconds -> one SVG path per voice (without one,
+// per channel), whatever their number. "them" (and a one-track recording) on the upper lane,
+// "me" on the lower.
 const TAPE_WIDTH = 1000;
 const TAPE_LANE = 10;
 const TAPE_GAP = 4;
@@ -109,13 +150,13 @@ const TAPE_GAP = 4;
 export function tapePaths(spans, duration, seam = 2) {
   const paths = { them: "", me: "", mixed: "" };
   if (!(duration > 0)) return paths;
-  for (const [channel, start, end] of spans) {
-    if (!(channel in paths)) continue;
+  for (const [channel, start, end, voice = channel] of spans) {
+    if (!["them", "me", "mixed"].includes(channel)) continue;
     const x = (Math.min(start, duration) / duration) * TAPE_WIDTH;
     const width = Math.max(((Math.min(end, duration) - start) / duration) * TAPE_WIDTH - seam, 1.5);
     const y = channel === "me" ? TAPE_LANE + TAPE_GAP : 0;
-    paths[channel] +=
-      `M${x.toFixed(1)} ${y}h${width.toFixed(1)}v${TAPE_LANE}h-${width.toFixed(1)}z`;
+    paths[voice] =
+      `${paths[voice] || ""}M${x.toFixed(1)} ${y}h${width.toFixed(1)}v${TAPE_LANE}h-${width.toFixed(1)}z`;
   }
   return paths;
 }
@@ -144,24 +185,29 @@ export function Tape({ spans, duration, label = "Кто когда говори�
   return html`
     <svg class="tape" viewBox=${`0 0 ${TAPE_WIDTH} ${TAPE_LANE * 2 + TAPE_GAP}`}
       preserveAspectRatio="none" role="img" aria-label=${label}>
-      <path class="tape-them" d=${paths.them} />
-      <path class="tape-mixed" d=${paths.mixed} />
-      <path class="tape-me" d=${paths.me} />
+      ${Object.entries(paths).map(([voice, d]) => html`<path class=${`tape-${voice}`} d=${d} />`)}
     </svg>`;
 }
 
 // The big one: lanes with names, marks where something was decided, and a slider over it all,
 // so that a click, a drag or the arrow keys move through the meeting.
-export function TapePanel({ segments, duration, summary, position, onSeek, live }) {
+export function TapePanel({ segments, voices, duration, summary, position, onSeek, live }) {
   if (!segments.length || !(duration > 0)) return null;
-  const spans = segments.map((s) => [s.channel, s.t_start, s.t_end]);
+  const spans = segments.map((s) => [s.channel, s.t_start, s.t_end, voiceKey(voices, s)]);
+  const many = voices.filter((v) => v.channel === "them" && v.person).length > 1;
   const mixed = segments.every((s) => s.channel === "mixed");
   const marks = summary ? [...summary.decisions, ...summary.action_items] : [];
   const at = (t) => `${(Math.min(Math.max(t, 0), duration) / duration) * 100}%`;
   return html`
     <section class=${`tape-panel ${mixed ? "one-lane" : ""}`} aria-label="Лента встречи">
       <div class="tape-names" aria-hidden="true">
-        <span class="speaker-${mixed ? "mixed" : "them"}">${mixed ? "Запись" : "Собеседник"}</span>
+        ${
+          mixed
+            ? html`<span class="speaker-mixed">Запись</span>`
+            : html`<span class=${many ? null : "speaker-them"}>${
+                many ? "Собеседники" : "Собеседник"
+              }</span>`
+        }
         ${mixed ? null : html`<span class="speaker-me">Я</span>`}
       </div>
       <div class="tape-track">
@@ -226,18 +272,12 @@ export function Switch({ label, options, value, onChange }) {
 
 // ------------------------------------------------------------------ transcript, summary
 
-export function Speaker({ segment }) {
-  return html`<span class="speaker speaker-${segment.channel}">${
-    segment.speaker || segment.label
-  }</span>`;
-}
-
-export function SegmentLine({ segment, highlight, onRef }) {
+export function SegmentLine({ segment, voice, highlight, onRef }) {
   const cls = `segment ${highlight ? "highlight" : ""} ${segment.final === false ? "draft" : ""}`;
   return html`
     <li class=${cls} ref=${onRef}>
       <span class="ts">${formatTime(segment.t_start)}</span>
-      <${Speaker} segment=${segment} />
+      <span class=${`speaker speaker-${voice}`}>${speakerName(segment)}</span>
       <span class="text">${segment.text}</span>
     </li>`;
 }
