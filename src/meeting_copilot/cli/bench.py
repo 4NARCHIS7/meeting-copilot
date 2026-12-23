@@ -42,13 +42,13 @@ def cmd_bench_tts(_settings: Settings, args: argparse.Namespace) -> int:
 def cmd_bench_speakers(settings: Settings, args: argparse.Namespace) -> int:
     from meeting_copilot.bench.speakers import bench_speakers
     from meeting_copilot.capture.vad import SileroVAD
-    from meeting_copilot.speakers import CamPlusPlus
+    from meeting_copilot.speakers import CallVoices
 
     if len(args.audio) != len(args.reference):
         print("Error: give one --reference for each --audio, in the same order", file=sys.stderr)
         return 2
     models = settings.data_dir / "models"
-    vad, model = SileroVAD.load(models), CamPlusPlus.load(models)
+    vad, model = SileroVAD.load(models), CallVoices.load(models)
     for audio, reference in zip(args.audio, args.reference, strict=True):
         s = bench_speakers(audio, reference, vad, model)
         print(

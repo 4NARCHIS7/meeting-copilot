@@ -86,8 +86,9 @@ def cmd_live_feed(settings: Settings, args: argparse.Namespace) -> int:
         )
     if stats.get("speakers"):
         print(
-            f"Voices told apart on the other side: {stats['speakers']}"
-            f" (voice model busy {stats['speakers_busy_s']:.1f} s)"
+            f"Voices told apart on the other side: {stats['speakers']},"
+            f" phrases cut where another took over: {stats.get('speaker_turns', 0)}"
+            f" (voice models busy {stats['speakers_busy_s']:.1f} s)"
         )
     if stats["latency_p50_s"] is not None:
         print(

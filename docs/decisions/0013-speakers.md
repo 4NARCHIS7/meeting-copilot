@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-22
+- Extended by [ADR 0014](0014-speaker-turns.md): a phrase is cut where another person takes over
 
 ## Context
 
@@ -82,15 +83,16 @@ The model takes about 0.02 s of a CPU per second of speech, in the cloud and on 
 standup played into a live call on the Mac (GigaAM, `mc live-feed`), without speakers and with
 them: the same text, a phrase after 0.60 s and 0.61 s (median), 3.04 s and 3.28 s (95th
 percentile), and six voices again. In the first call after a start the voice model took 1.2 s
-longer than its usual pace and the sound was taken in 1.3 s late: most likely the model's first
-run, which is now made when the model is loaded. Not measured on the Mac again since.
+longer than its usual pace and the sound was taken in 1.3 s late. The model's first run is now made
+when the model is loaded. Measured again on 2026-12-23, first calls after a start: with that run
+the sound was at most 0.02 s late in four of four, without it 0.29 s once and 0.01 s in three. The
+1.3 s did not come back either way, so its cause is likely but not proven.
 
 ## Consequences
 
 - With four people, one phrase in seven or so has the wrong speaker, more when they interrupt each
   other. The words are right all the same. Most of what is left is inside phrases: one phrase, two
-  people. Cutting phrases where the speaker changes (a segmentation model such as pyannote's)
-  is the next step if this proves too coarse.
+  people. ADR 0014 cuts them.
 - Speakers have numbers per call. «Собеседник 1» today and tomorrow are different people until named.
 - The summary may quote a line before its speaker was known: «Собеседник: …» in a quote matches
   what «Собеседник 2» said, never the other way round (ADR 0003).

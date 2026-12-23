@@ -2,8 +2,8 @@
 
 The recording goes through what a live call uses: speech detection, phrases, ``Voices``.
 Speech-to-text is not needed. A phrase has one label, so where people talk over each other
-or change inside a phrase some speech is always credited to the wrong one: ``floor`` is the
-error of perfect labels on the same phrases, the part no telling apart could avoid.
+(or a change of speaker inside a phrase was missed) some speech is always credited to the
+wrong one: ``floor`` is the error of perfect labels on the same phrases.
 """
 
 from __future__ import annotations
@@ -51,7 +51,8 @@ def read_turns(path: Path) -> list[Turn]:
 def label_phrases(
     samples: np.ndarray, vad: VADModel, model: SpeakerModel
 ) -> list[tuple[int, int, str | None]]:
-    """The phrases of a one-channel recording: first sample, last sample, speaker."""
+    """The phrases of a one-channel recording, cut where the speaker changes: first
+    sample, last sample, speaker."""
     cutter = PhraseCutter(vad.stream())
     phrases = [
         p
@@ -62,8 +63,9 @@ def label_phrases(
     spans: list[tuple[int, int]] = []
     for p in phrases:
         if p.final and len(p.samples):
-            voices.add(len(spans), p.samples)
-            spans.append((p.start, p.start + len(p.samples)))
+            for start, end in voices.turns(p.samples):
+                voices.add(len(spans), p.samples[start:end])
+                spans.append((p.start + start, p.start + end))
     labels = voices.labels()
     return [(start, end, labels[i]) for i, (start, end) in enumerate(spans)]
 

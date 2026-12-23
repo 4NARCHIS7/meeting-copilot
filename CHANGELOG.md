@@ -10,6 +10,9 @@ versions are in `pyproject.toml`. Pull request numbers link to GitHub.
   «Собеседник 2»… in the live transcript, the archive, the summary, the answers and the
   export, and «Спикер 1», «Спикер 2» in uploaded recordings. It runs on this machine with a
   29 MB model, downloaded once; `MC_SPEAKERS=false` turns it off (ADR 0013) (#6).
+- A phrase in which another person takes over without a pause is cut there: each of them gets
+  a line and a label of their own, in a call and in uploaded recordings. It takes a second
+  model, 6 MB, downloaded once (ADR 0014).
 - A meeting's page lists its participants with their share of the talk, and gives them names,
   which the transcript, the search, the summary and the unedited issue drafts then use
   (`POST /api/meetings/{id}/speakers`). One name for two voices joins them.

@@ -33,6 +33,7 @@ import numpy as np
 
 from meeting_copilot.constants import SAMPLE_RATE
 from meeting_copilot.pinned import Downloader, PinnedModel
+from meeting_copilot.turns import Segmentation
 
 log = logging.getLogger("meeting_copilot.speakers")
 
@@ -42,6 +43,7 @@ SPREAD = 0.8  # how far below 1 the likeness of one person falls, per 1/sqrt(sec
 MIN_LIKENESS = 0.5  # and it never falls below this; less is somebody else
 NEW_VOICE_S = 1.5  # a phrase with less speech never starts a new voice
 CONFIRM_S = 5.0  # a voice gets its number after this much speech
+ONE_VOICE = 0.8  # both sides of a change of speaker this alike: there was none
 PART_S = 2.5  # a phrase is compared with itself in parts this long: is it one person?
 
 PADDING_S = 0.4  # silence a phrase carries around its speech (both speech-to-text paths)
@@ -68,6 +70,10 @@ class SpeakerModel(Protocol):
 
     def embed(self, samples: np.ndarray) -> np.ndarray:
         """The voice in 16 kHz mono audio, as a vector of length 1."""
+        ...
+
+    def changes(self, samples: np.ndarray) -> list[int]:
+        """The samples at which another person takes over, in order."""
         ...
 
 
@@ -99,11 +105,35 @@ class CamPlusPlus:
         return vector / (np.linalg.norm(vector) + 1e-9)
 
 
+@dataclass(frozen=True)
+class CallVoices:
+    """Both models a call needs: whose voice it is, and where another one takes over."""
+
+    voice: CamPlusPlus
+    turns: Segmentation | None  # None: a phrase is never cut, as if nobody interrupted
+    name = "campplus"
+
+    @classmethod
+    def load(cls, models_dir: Path) -> CallVoices:
+        voice = CamPlusPlus.load(models_dir)
+        try:
+            return cls(voice, Segmentation.load(models_dir))
+        except Exception:
+            log.warning("phrases of two people will not be cut in two: no model", exc_info=True)
+            return cls(voice, None)
+
+    def embed(self, samples: np.ndarray) -> np.ndarray:
+        return self.voice.embed(samples)
+
+    def changes(self, samples: np.ndarray) -> list[int]:
+        return self.turns.changes(samples) if self.turns else []
+
+
 def load_speakers(data_dir: Path) -> SpeakerModel | None:
-    """The voice model, or None with the reason in the log: a transcript that does not tell
+    """The voice models, or None with the reason in the log: a transcript that does not tell
     people apart is better than none."""
     try:
-        return CamPlusPlus.load(data_dir / "models")
+        return CallVoices.load(data_dir / "models")
     except Exception:
         log.warning("speakers will not be told apart: no voice model", exc_info=True)
         return None
@@ -196,6 +226,31 @@ class Voices:
             return None
         seconds = max(0.1, len(samples) / SAMPLE_RATE - PADDING_S)
         return Heard(self.model.embed(samples) * seconds, seconds)
+
+    def turns(self, samples: np.ndarray) -> list[tuple[int, int]]:
+        """A phrase cut where another person takes over: (first sample, sample after the
+        last) of each part. One part: one person, or nobody can tell."""
+        least = int(MIN_AUDIO_S * SAMPLE_RATE)
+        parts: list[tuple[int, int]] = []
+        start = 0
+        for end in [*self.model.changes(samples), len(samples)]:
+            if end - start < least and end < len(samples):
+                continue
+            parts.append((start, end))
+            start = end
+        joined = parts[:1]
+        for part in parts[1:]:
+            before = joined[-1]
+            if self._alike(samples[slice(*before)], samples[slice(*part)]):
+                joined[-1] = (before[0], part[1])
+            else:
+                joined.append(part)
+        return joined
+
+    def _alike(self, a: np.ndarray, b: np.ndarray) -> bool:
+        """Too alike to cut between them, whatever the segmentation model heard."""
+        one, other = self.hear(a), self.hear(b)
+        return one is None or other is None or likeness(one, other) >= ONE_VOICE
 
     def add(self, phrase: int, samples: np.ndarray, heard: Heard | None = None) -> None:
         """The next phrase. ``heard``: from ``hear`` on the same samples, if already run."""

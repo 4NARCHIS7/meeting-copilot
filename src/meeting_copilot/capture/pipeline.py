@@ -9,8 +9,11 @@ final's audio (``phrases``): when the final comes with the same audio, the draft
 used and the phrase is not transcribed twice.
 
 Speakers (ADR 0013): with a voice model, the other side's phrases are told apart by voice.
-Who said a phrase may become clear only later, when more was heard of its speaker: then its
-final is published again under the same id, with the same text and another ``speaker``.
+A phrase in which another person takes over (ADR 0014) is cut there: each part is
+transcribed by itself and becomes a line of its own. Until the phrase is over its drafts are
+one line, whose id the first part keeps. Who said a phrase may become clear only later, when
+more was heard of its speaker: then its final is published again under the same id, with the
+same text and another ``speaker``.
 
 Echo: with loudspeakers instead of headphones, the microphone also hears the other side.
 Such a "me" phrase overlaps a "them" phrase in time and says nearly the same words. It is
@@ -71,13 +74,21 @@ def is_echo(me: StoredSegment, them: StoredSegment) -> bool:
 
 
 @dataclass
+class _Part:
+    """What one person says in a phrase: mostly all of it."""
+
+    phrase: PhraseAudio  # its audio only
+    text: str
+    raw: str
+    heard: Heard | None = None
+
+
+@dataclass
 class _Ready:
     """What a settled draft leaves for its final: the final has the same audio."""
 
     phrase: PhraseAudio
-    text: str
-    raw: str
-    heard: Heard | None = None
+    parts: list[_Part]
 
 
 @dataclass
@@ -90,6 +101,7 @@ class CaptureStats:
     passes: int = 0  # speech engine runs, drafts and finals: what the drafts cost
     engine_s: float = 0.0  # time the speech engine was busy
     speakers: int = 0  # voices told apart on the other side
+    turns: int = 0  # times a phrase was cut because another person took over
     speakers_s: float = 0.0  # time the voice model was busy
     latencies: list[float] = field(default_factory=list)  # end of speech -> final published
     # Finals and settled drafts that needed the speech engine: how long they waited for it
@@ -111,6 +123,7 @@ class CaptureStats:
             "engine_passes": self.passes,
             "engine_busy_s": round(self.engine_s, 1),
             "speakers": self.speakers,
+            "speaker_turns": self.turns,
             "speakers_busy_s": round(self.speakers_s, 1),
             "latency_p50_s": pct(0.5, lat),
             "latency_p95_s": pct(0.95, lat),
@@ -256,6 +269,32 @@ class LiveCapture:
             return "", raw
         return glossary.apply(raw), raw
 
+    def _listen(self, channel: Channel, phrase: PhraseAudio) -> list[_Part]:
+        """The words of a whole phrase, by who says them; empty: there were none."""
+        parts = [_Part(p, *self._recognize(p.samples)) for p in self._by_person(channel, phrase)]
+        parts = [part for part in parts if part.text]
+        for part in parts:
+            part.heard = self._hear(channel, part.phrase.samples)
+        return parts
+
+    def _by_person(self, channel: Channel, phrase: PhraseAudio) -> list[PhraseAudio]:
+        """The phrase cut where another person takes over."""
+        voices = self._voices.get(channel)
+        if voices is None or not len(phrase.samples):
+            return [phrase]
+        began = self.clock()
+        try:
+            turns = voices.turns(phrase.samples)
+        except Exception:
+            log.exception("a phrase was not cut by speaker")
+            return [phrase]
+        finally:
+            self.stats.speakers_s += self.clock() - began
+        return [
+            replace(phrase, start=phrase.start + start, samples=phrase.samples[start:end])
+            for start, end in turns
+        ]
+
     def _hear(self, channel: Channel, samples: np.ndarray) -> Heard | None:
         """The voice in a phrase; None when it is not told apart (or could not be: the
         text matters more, so a failing voice model costs only the speaker)."""
@@ -271,32 +310,31 @@ class LiveCapture:
         finally:
             self.stats.speakers_s += self.clock() - began
 
-    def _guess(self, key: tuple[Channel, int], phrase: PhraseAudio) -> tuple[Heard | None, str]:
-        """Who is speaking in a draft ("" for unknown), and what was heard if the model ran:
-        until there is an answer, and for a settled draft, whose final needs it."""
-        channel, known = key[0], self._guesses.get(key, "")
+    def _guess(
+        self, key: tuple[Channel, int], phrase: PhraseAudio, heard: Heard | None
+    ) -> str | None:
+        """Who is speaking in a draft, None for unknown. ``heard``: from a settled draft;
+        for the others the model runs until there is an answer."""
+        channel, known = key[0], self._guesses.get(key)
         voices = self._voices.get(channel)
-        if voices is None:
-            return None, ""
-        if not phrase.settled and (known or voices.count < 2):
-            return None, known
-        heard = self._hear(channel, phrase.samples)
+        if voices is None or voices.count < 2:
+            return known
+        if heard is None and known is None:
+            heard = self._hear(channel, phrase.samples)
         guess = (voices.guess(heard) if heard else None) or known
         if guess:
             self._guesses[key] = guess
-        return heard, guess
+        return guess
 
-    def _who_spoke(
-        self, channel: Channel, seg_id: int, phrase: PhraseAudio, heard: Heard | None
-    ) -> str | None:
+    def _who_spoke(self, channel: Channel, seg_id: int, part: _Part) -> str | None:
         """The speaker of a final, which the channel's voices learn from."""
         voices = self._voices.get(channel)
-        heard = heard or self._hear(channel, phrase.samples)
+        heard = part.heard or self._hear(channel, part.phrase.samples)
         if voices is None or heard is None:
             return None
         began = self.clock()
         try:
-            voices.add(seg_id, phrase.samples, heard)
+            voices.add(seg_id, part.phrase.samples, heard)
         except Exception:
             log.exception("the speaker of a phrase was not found")
             return None
@@ -314,8 +352,6 @@ class LiveCapture:
                 if old is None or old.speaker == speaker:
                     continue
                 new = self._finals[seg_id] = replace(old, speaker=speaker)
-                if seg_id in self._recent_finals:
-                    self._recent_finals[seg_id] = new
             self.session.publish_segment(seg_id, new, final=True)
 
     def _draft(self, channel: Channel, key: tuple[Channel, int], queued: float) -> None:
@@ -325,14 +361,17 @@ class LiveCapture:
                 return
         if phrase.settled:
             self.stats.waits.append(self.clock() - queued)
-        text, raw = self._recognize(phrase.samples)
-        heard, speaker = self._guess(key, phrase) if text else (None, "")
-        segment = self._segment(channel, phrase, text, raw, speaker or None)
+            parts = self._listen(channel, phrase)
+        else:
+            text, raw = self._recognize(phrase.samples)
+            parts = [_Part(phrase, text, raw)] if text else []
+        speaker = self._guess(key, phrase, parts[0].heard) if parts else None
+        segment = self._whole(channel, phrase, parts, speaker)
         withdrawn: list[int] = []
         with self._lock:
             if phrase.settled and key not in self._finalized:
-                self._ready[key] = _Ready(phrase, text, raw, heard)
-            if not text or key in self._finalized:  # the final overtook it
+                self._ready[key] = _Ready(phrase, parts)
+            if not parts or key in self._finalized:  # the final overtook it
                 return
             if channel is Channel.ME and self._echoes_them(segment):
                 return  # the loudspeakers: never on screen
@@ -354,15 +393,14 @@ class LiveCapture:
             ready = self._ready.pop(key, None)
             seg_id = self._segment_id(key)
         self._guesses.pop(key, None)
-        heard: Heard | None = None
         try:
             if ready is not None and _same_audio(ready.phrase, phrase):
-                text, raw, heard = ready.text, ready.raw, ready.heard
+                parts = ready.parts
                 self.stats.ready_early += 1
             else:
                 if len(phrase.samples):
                     self.stats.waits.append(self.clock() - queued)
-                text, raw = self._recognize(phrase.samples)
+                parts = self._listen(channel, phrase)
         except Exception:
             # The draft on screen (if any) is the best text there is for this phrase: keep
             # it as the final rather than lose the phrase from the transcript.
@@ -375,7 +413,7 @@ class LiveCapture:
                     "notice", {"level": "warning", "message": "Фраза не распозналась"}
                 )
                 return
-            text, raw = draft.text, draft.text_raw
+            parts = [_Part(phrase, draft.text, draft.text_raw)]
             self.session.publish(
                 "notice",
                 {
@@ -383,28 +421,36 @@ class LiveCapture:
                     "message": "Фраза распозналась не до конца: сохранён черновик",
                 },
             )
-        speaker = self._who_spoke(channel, seg_id, phrase, heard) if text else None
-        segment = self._segment(channel, phrase, text, raw, speaker)
+        # The microphone hears the phrase whole, so its echo is looked for in the whole.
+        whole = self._whole(channel, phrase, parts, None)
+        ids = [seg_id, *(next(self._next_id) for _ in parts[1:])]
+        lines = {
+            i: self._segment(
+                channel, part.phrase, part.text, part.raw, self._who_spoke(channel, i, part)
+            )
+            for i, part in zip(ids, parts, strict=False)
+        }
         withdrawn: list[int] = []
         with self._lock:
             self._on_screen.pop(seg_id, None)
-            if text and channel is Channel.ME and self._echoes_them(segment):
+            if lines and channel is Channel.ME and self._echoes_them(whole):
                 self.stats.echoes += 1
-                text = ""
-            if text and channel is Channel.THEM:
-                withdrawn, finals = self._take_back_echoes(segment)
+                lines = {}
+            if lines and channel is Channel.THEM:
+                withdrawn, finals = self._take_back_echoes(whole)
                 self.stats.echoes += finals
-            if text:
-                self._finals[seg_id] = segment
-                self._recent_finals[seg_id] = segment
             shown = seg_id in self._shown
-            if text:
-                self._shown.add(seg_id)
+            if lines:
+                self._finals.update(lines)
+                self._recent_finals[seg_id] = whole
+                self._shown.update(lines)
         for i in withdrawn:
             self.session.withdraw_segment(i)
-        if text:
+        if lines:
             self.stats.finals += 1
-            self.session.publish_segment(seg_id, segment, final=True)
+            self.stats.turns += len(lines) - 1
+            for i, line in lines.items():
+                self.session.publish_segment(i, line, final=True)
             self._record_latency(channel, phrase.speech_end)
             self._relabel(channel)
             if self.on_final is not None:
@@ -440,6 +486,14 @@ class LiveCapture:
         for i in drafts:
             self._on_screen.pop(i)
         return finals + drafts, len(finals)
+
+    @classmethod
+    def _whole(
+        cls, channel: Channel, phrase: PhraseAudio, parts: list[_Part], speaker: str | None
+    ) -> StoredSegment:
+        """The phrase as one line, whoever speaks in it."""
+        text, raw = " ".join(p.text for p in parts), " ".join(p.raw for p in parts)
+        return cls._segment(channel, phrase, text, raw, speaker)
 
     def _segment_id(self, key: tuple[Channel, int]) -> int:
         if key not in self._ids:
