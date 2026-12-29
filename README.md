@@ -10,14 +10,15 @@ The web part (backend + database + UI) also runs as a public demo on an ordinary
 without a GPU: **[217-30-10-236.sslip.io](https://217-30-10-236.sslip.io/)** (a fictional
 archive; no sign-up).
 
-> Status: **v0.5.0** — speech-to-text and the STT benchmark (1), knowledge base with
+> Status: **v0.6.0** — speech-to-text and the STT benchmark (1), knowledge base with
 > hybrid search and retrieval debugger (2), grounded answers with verified citations and Q&A
 > history/Quick Actions (3), web UI with Live replay, summaries, Obsidian `.md` export and action
 > items (4), the public demo: sandboxes, hard budget, Docker + Caddy (5), live capture of a call
-> on the Mac: ScreenCaptureKit agent, live transcription with speech detection and echo
-> suppression (6), connected folders with Office files, Vision OCR and reasons stored as codes,
-> editable IT glossary with hot-reload, deterministic secret redaction, thin-proxy local read-only
-> MCP server (`mc mcp`), and post-call HITL GitHub Issues agent.
+> on the Mac: ScreenCaptureKit menu-bar & desktop app, live transcription with speech detection,
+> echo suppression, offline speaker diarization and turn cutting (6), connected folders with
+> Office files, Vision OCR and reasons stored as codes, editable IT glossary with hot-reload,
+> deterministic secret redaction, thin-proxy local read-only MCP server (`mc mcp`), and
+> post-call HITL GitHub Issues agent.
 
 **Try it in two minutes**, on any OS, with no models and no keys: deterministic stand-ins
 replace speech-to-text, embeddings and the language model.

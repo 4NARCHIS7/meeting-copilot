@@ -3,20 +3,20 @@
 Notable changes per version. The format follows [Keep a Changelog](https://keepachangelog.com/);
 versions are in `pyproject.toml`. Pull request numbers link to GitHub.
 
-## Unreleased
+## 0.6.0 - 2026-12-29
 
 ### Added
 - The people on the other side of a call are told apart by voice: «Собеседник 1»,
   «Собеседник 2»… in the live transcript, the archive, the summary, the answers and the
   export, and «Спикер 1», «Спикер 2» in uploaded recordings. It runs on this machine with a
-  29 MB model, downloaded once; `MC_SPEAKERS=false` turns it off (ADR 0013) (#6).
+  29 MB model, downloaded once; `MC_SPEAKERS=false` turns it off (ADR 0013) (#6, #44).
 - A phrase in which another person takes over without a pause is cut there: each of them gets
   a line and a label of their own, in a call and in uploaded recordings. It takes a second
-  model, 6 MB, downloaded once (ADR 0014).
+  model, 6 MB, downloaded once (ADR 0014) (#45).
 - A meeting's page lists its participants with their share of the talk, and gives them names,
   which the transcript, the search, the summary and the unedited issue drafts then use
-  (`POST /api/meetings/{id}/speakers`). One name for two voices joins them.
-- `mc bench-speakers` measures it on a recording with a known record of who spoke when.
+  (`POST /api/meetings/{id}/speakers`). One name for two voices joins them (#44).
+- `mc bench-speakers` measures it on a recording with a known record of who spoke when (#44).
 
 ## 0.5.0 - 2026-12-22
 
